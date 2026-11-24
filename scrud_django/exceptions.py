@@ -1,4 +1,4 @@
-from django.urls import NoReverseMatch, reverse
+from django.urls import NoReverseMatch
 
 
 def _drf_is_absent(error: ImportError) -> bool:
@@ -893,20 +893,18 @@ class StoredPolicyReference:
 
     def url(self, request=None):
         """The policy's detail URL (absolute given a `request`), on the API
-        serving `request`: within the URL namespace it was resolved under (a
-        ninja API's ``urls_namespace``) first, as `core.urls.absolute_reverse`
-        links, else by the route's global name (the DRF routes'). ``None``
-        when neither reverses."""
+        serving `request`, as `core.urls.absolute_reverse` links: within the
+        URL namespace it was resolved under (a ninja API's
+        ``urls_namespace``) first, else by the route's global name (the DRF
+        routes'); within an API version, that version's route alone.
+        ``None`` when none reverses."""
+        from scrud_django.core.urls import absolute_reverse
+
         name = self.resource.resource_type.route_name_detail()
-        match = getattr(request, "resolver_match", None)
-        namespace = getattr(match, "namespace", "")
-        for candidate in [f"{namespace}:{name}", name] if namespace else [name]:
-            try:
-                path = reverse(candidate, args=[self.resource.pk])
-            except NoReverseMatch:
-                continue
-            return request.build_absolute_uri(path) if request is not None else path
-        return None
+        try:
+            return absolute_reverse(name, args=[self.resource.pk], request=request)
+        except NoReverseMatch:
+            return None
 
     def _version(self):
         return (self.resource.pk, self.resource.etag)

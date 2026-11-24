@@ -1224,25 +1224,6 @@ requirement of a `ViewLeaf` wrapping an `IsAuthorized` subclass whose
 `has_permission` refuses, as a user holding the list grant; assert
 `AccessDenied` (today it allows).
 
-<a id="ninja-hsr-link-targets"></a>
-## ninja-hsr-link-targets: an API included under an outer namespace cannot describe its links
-
-scrudful builds a route's HTTP Schema Resource without a request (its link
-functions are called with `(None, None)`), and the ninja routers reverse
-those links within the API's own `urls_namespace` first
-(`namespace=urls_namespace`, `core.urls.absolute_reverse`), so a ninja HSR
-names the ninja routes when both front ends are mounted (pinned by
-`tests/test_front_end_parity.py::test_each_front_ends_hsr_links_to_its_own_routes`).
-An API included under an outer namespace
-(`path("v1/", include(([path("api/", api.urls)], "v1")))`) is reversed as
-`v1:<urls_namespace>:<name>`, which the describing code does not know: the
-plain name is tried next, so the HSR names the DRF routes when they are
-mounted, and fails without them (ninja's `ConfigError` from
-`NoReverseMatch: 'json-schema-detail'`, a 500), though the item's own
-`Link`s (reversed with the request) resolve. Test: that URLconf with a
-ninja-only API; GET an item (200), then its HSR link; assert a 200 whose
-links start with `/v1/api/`; it raises today.
-
 <a id="ninja-collection-options-drf-defaults"></a>
 ## ninja-collection-options-drf-defaults: the collection documents' OPTIONS body copies DRF's defaults
 
@@ -1543,20 +1524,6 @@ conditional POST itself), but an app's own route can. Fix: call
 `scrud_error`, or document the divergence for app routers. Test: an app
 route behind `entry` that writes a row and raises a handled error under
 `ATOMIC_REQUESTS=True`; the row should not exist.
-
-<a id="ninja-namespace-fallback-logging"></a>
-## ninja-namespace-fallback-logging: a link that falls back across namespaces is silent
-
-`core.urls.absolute_reverse` reverses `<request namespace>:<name>` first and,
-failing that, the bare name; the docstrings document it. When both front
-ends are mounted, a ninja answer (a `Link`, `Location`, a service catalog
-entry, a workflow error's `policy`) can then point at the DRF mount, with
-nothing logged, and the parity harness would not catch it because both
-mounts route everything. `StoredPolicyReference.url` also returns `None`
-when neither reverses (pre-existing). Fix: log at debug (or warn) on the
-fallback when a namespace was present, or make the fallback opt-in for the
-ninja adapter. Test: reverse a name the namespace lacks and assert the log
-record.
 
 <a id="ninja-entry-write-db"></a>
 ## ninja-entry-write-db: `entry` always writes on scrud's write database
@@ -2491,3 +2458,72 @@ expose the gap: a `TransactionTestCase` (so that autocommit is real) with
 changed ToDo outside any atomic block, and asserts that the exception
 propagates, that the row's new content persists, and that no `OutboxEvent`
 exists; with the fix, the content would be the old one.
+
+<a id="ninja-hsr-link-targets"></a>
+## ninja-hsr-link-targets: an API included under an outer namespace cannot describe its links
+
+scrudful builds a route's HTTP Schema Resource without a request (its link
+functions are called with `(None, None)`), and the ninja routers reverse
+those links within the API's own `urls_namespace` first
+(`namespace=urls_namespace`, `core.urls.absolute_reverse`), so a ninja HSR
+names the ninja routes when both front ends are mounted (pinned by
+`tests/test_front_end_parity.py::test_each_front_ends_hsr_links_to_its_own_routes`).
+An API included under an outer namespace
+(`path("v1/", include(([path("api/", api.urls)], "v1")))`) is reversed as
+`v1:<urls_namespace>:<name>`, which the describing code does not know: the
+plain name is tried next, so the HSR names the DRF routes when they are
+mounted, and fails without them (ninja's `ConfigError` from
+`NoReverseMatch: 'json-schema-detail'`, a 500), though the item's own
+`Link`s (reversed with the request) resolve. Test: that URLconf with a
+ninja-only API; GET an item (200), then its HSR link; assert a 200 whose
+links start with `/v1/api/`; it raises today.
+
+Fixed in the commit "feat: links and HSR documents stay in the serving
+version under any mount", for API versions (`api(version=...)`):
+a version's describe-mode link closures (`ninja.routers._link_namespace`)
+reverse within the version's full namespace (`ApiContext.full_namespace`,
+found from the URLconf when a link is built, outer namespaces included),
+and `core.urls.absolute_reverse` maps a version's short namespace to its
+full one (`core.urls.versioned_namespace`), so a version's HTTP Schema
+Resources name its own routes under any mount and never another version's
+or a global route. An unversioned `api()` keeps its short-namespace
+behaviour, so an unversioned API under an outer namespace still needs
+`api(version=...)` to be described there. A version included twice in one
+namespace is `scrud_django.E010` (naming the version); under two
+namespaces, `scrud_django.E014`. Pinned by
+`tests/test_versioned_links.py::test_hsr_documents_stay_in_the_version`
+(v1 at `/v1/`, v2 at `/x/v2/` under the outer namespace `x`: every link
+target of each list's and item's HTTP Schema Resource is the version's and
+answers 200, the stored type under v2's slug `todo-items` included) and
+`::test_a_versioned_namespace_included_twice_is_e010_not_e014`.
+
+<a id="ninja-namespace-fallback-logging"></a>
+## ninja-namespace-fallback-logging: a link that falls back across namespaces is silent
+
+`core.urls.absolute_reverse` reverses `<request namespace>:<name>` first and,
+failing that, the bare name; the docstrings document it. When both front
+ends are mounted, a ninja answer (a `Link`, `Location`, a service catalog
+entry, a workflow error's `policy`) can then point at the DRF mount, with
+nothing logged, and the parity harness would not catch it because both
+mounts route everything. `StoredPolicyReference.url` also returns `None`
+when neither reverses (pre-existing). Fix: log at debug (or warn) on the
+fallback when a namespace was present, or make the fallback opt-in for the
+ninja adapter. Test: reverse a name the namespace lacks and assert the log
+record.
+
+Fixed in the commit "feat: links and HSR documents stay in the serving
+version under any mount": within an API version, `core.urls.absolute_reverse`
+and `first_absolute_reverse` reverse within the version's full namespace
+only, with no fallback to the bare name or another API's namespace; a
+failure is logged at ERROR on `scrud_django.urls` (naming the version and
+the route) and raises `NoReverseMatch`. Outside versions the order is
+unchanged, and falling back from the namespace to the bare name is logged
+at DEBUG on `scrud_django.urls` (the fallback to the noted namespaces,
+taken only for a request no API serves, such as a UI page's, is not).
+`StoredPolicyReference.url` goes through `absolute_reverse`, so a workflow
+error's `policy` stays in the version (it still answers `None` when nothing
+reverses). Pinned by `tests/test_versioned_links.py`:
+`::test_a_route_missing_from_a_version_is_an_error_not_a_neighbour`,
+`::test_a_version_never_falls_back_to_a_bare_name` (a global route of the
+same name beside the versions), `::test_an_unversioned_bare_name_fallback_is_logged_at_debug`
+and `::test_a_refused_transitions_policy_url_stays_in_the_version`.

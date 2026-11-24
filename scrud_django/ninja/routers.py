@@ -441,6 +441,21 @@ def api_context(ctx, urls_namespace):
     return ApiContext(version=None, urls_namespace=urls_namespace)
 
 
+def _link_namespace(ctx, request):
+    """The namespace the links of `ctx`'s API are reversed within when
+    `request` was resolved under none (scrudful's HTTP Schema Resource,
+    built in its describe mode, calls them as ``func(None, None)``): a
+    version's full namespace (`ApiContext.full_namespace`, outer ones
+    included: ``x:scrud-v2``), found when a link is built, not while the
+    URLconf imports (``None`` when the request's namespace decides); an
+    unversioned API's short ``urls_namespace``, as before versions."""
+    if ctx.version is None:
+        return ctx.urls_namespace
+    if getattr(getattr(request, "resolver_match", None), "namespace", ""):
+        return None
+    return ctx.full_namespace()
+
+
 def _collection_entity(spec, ctx):
     """The entity of `spec`'s list body: the collection documents' Links
     (`collections_router`), within the serving API's namespace (`ctx`'s
@@ -449,7 +464,10 @@ def _collection_entity(spec, ctx):
     def link(name):
         def target(request, obj):
             return absolute_reverse(
-                name, args=[spec.slug], request=request, namespace=ctx.urls_namespace
+                name,
+                args=[spec.slug],
+                request=request,
+                namespace=_link_namespace(ctx, request),
             )
 
         return target
@@ -466,7 +484,9 @@ def _item_entity(spec, ctx):
 
     def targets(request):
         return resources.item_link_targets(
-            request, _resource_type(request, spec), namespace=ctx.urls_namespace
+            request,
+            _resource_type(request, spec),
+            namespace=_link_namespace(ctx, request),
         )
 
     return Entity(
@@ -602,7 +622,9 @@ def _item_operation_options(spec, ctx):
 
     def targets(request):
         return resources.item_link_targets(
-            request, _resource_type(request, spec), namespace=ctx.urls_namespace
+            request,
+            _resource_type(request, spec),
+            namespace=_link_namespace(ctx, request),
         )
 
     def schema_link(request, obj):

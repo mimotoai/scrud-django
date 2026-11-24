@@ -700,34 +700,65 @@ def check_api_namespaces(app_configs, **kwargs):
     ``"scrud"``. Django reverses the namespace's names within its first
     include only, so every scrudful route of the other API fails (a 500:
     scrudful cannot reverse its HTTP Schema Resource route) and links
-    reversed in the namespace point at the first. Registered with Django's
+    reversed in the namespace point at the first. An API version's
+    namespace (``api(version=...)``) included more than once under the
+    same full namespace is reported here too, naming the version: its
+    links are reversed within that namespace, which Django resolves to the
+    first include whichever served the request. A version under several distinct full namespaces
+    (``a:scrud-v1`` and ``b:scrud-v1``) is ``scrud_django.E014`` instead,
+    so neither condition is reported twice. Registered with Django's
     ``urls`` tag."""
     from django.urls import get_resolver
 
     from scrud_django.core.urls import api_namespaces
+    from scrud_django.core.versions import version_for_namespace
 
     # Read first: importing the URLconf builds its APIs, which note their
     # namespaces.
     counts = _namespace_counts(get_resolver().url_patterns)
     noted = {namespace for namespace in api_namespaces() if namespace}
-    return [
-        checks.Error(
-            f"The URL namespace {namespace!r} of a scrud API is included "
-            f"{count} times: Django reverses its names within the first "
-            "include only, so the requests of the other API's routes fail "
-            "(500: their HTTP Schema Resource routes cannot be reversed) and "
-            "links point at the first API.",
-            hint=(
-                "Give each scrud_django.ninja.api() its own urls_namespace; an "
-                "app building its own api() in the default namespace 'scrud' "
-                'replaces include("scrud_django.urls") rather than adding to it.'
-            ),
-            obj=namespace,
-            id="scrud_django.E010",
-        )
-        for namespace, count in counts.items()
-        if count > 1 and namespace.rsplit(":", 1)[-1] in noted
-    ]
+    errors = []
+    for namespace, count in counts.items():
+        short = namespace.rsplit(":", 1)[-1]
+        if count < 2:
+            continue
+        version = version_for_namespace(short)
+        if version is not None:
+            errors.append(
+                checks.Error(
+                    f"The URL namespace {namespace!r} of the scrud API version "
+                    f"{version.label!r} is included {count} times: Django "
+                    "reverses its names within the first include only, so "
+                    "every link and HTTP Schema Resource the version reverses "
+                    "points at the first include, whichever include served the "
+                    "request: a version is served at one location.",
+                    hint=(
+                        "Include each version's api().urls once; serve another "
+                        "location as a version of its own."
+                    ),
+                    obj=namespace,
+                    id="scrud_django.E010",
+                )
+            )
+        elif short in noted:
+            errors.append(
+                checks.Error(
+                    f"The URL namespace {namespace!r} of a scrud API is included "
+                    f"{count} times: Django reverses its names within the first "
+                    "include only, so the requests of the other API's routes fail "
+                    "(500: their HTTP Schema Resource routes cannot be reversed) "
+                    "and links point at the first API.",
+                    hint=(
+                        "Give each scrud_django.ninja.api() its own urls_namespace; "
+                        "an app building its own api() in the default namespace "
+                        "'scrud' replaces include(\"scrud_django.urls\") rather "
+                        "than adding to it."
+                    ),
+                    obj=namespace,
+                    id="scrud_django.E010",
+                )
+            )
+    return errors
 
 
 def _routed_full_namespaces(counts, short):

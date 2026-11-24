@@ -1,6 +1,9 @@
 """Links without DRF: the absolute URL of a named route, and where each
-type's API routes are (`note_api_routes`, `api_route_name`, `api_reverse`)."""
+type's API routes are (`note_api_routes`, `api_route_name`, `api_reverse`).
+A link of an API version is reversed within that version alone
+(`versioned_namespace`); a failure is logged on ``scrud_django.urls``."""
 
+import logging
 import sys
 import threading
 from collections.abc import Iterable
@@ -11,6 +14,9 @@ from django.urls import NoReverseMatch, URLResolver, get_resolver
 from django.urls import reverse as path_reverse
 
 from scrud_django import reverse
+from scrud_django.core.versions import ApiVersion, version_for_namespace
+
+logger = logging.getLogger("scrud_django.urls")
 
 # The slugs of the types whose API routes a front end built, by the URL
 # namespace it named them in (``None``: none, as DRF's registration names
@@ -222,6 +228,65 @@ def api_reverse(
     return path_reverse(name, args=args or None, kwargs=kwargs)
 
 
+def versioned_namespace(
+    request=None, namespace: str | None = None
+) -> tuple[ApiVersion, str] | None:
+    """``(version, full namespace)`` of the API version links are reversed
+    in for `request`, else for `namespace`; ``None`` for no version (an
+    unversioned API's namespace, another, or none).
+
+    A request resolved under a namespace whose last segment is a version's
+    (`scrud_django.core.versions.version_for_namespace`) is in that version,
+    at the full namespace it was resolved under, outer ones included
+    (``x:scrud-v2``: where the request came in, so a link never leaves it).
+    Without one, `namespace` is looked up likewise: a qualified name is kept
+    as it is; a short one (``scrud-v2``) is mapped through `full_namespace`,
+    exactly the one namespace the URLconf routes it in. ``NoReverseMatch``
+    (logged at ERROR on ``scrud_django.urls``) when the URLconf routes that
+    short name in none, or in several (``scrud_django.E014``)."""
+    match = getattr(request, "resolver_match", None)
+    resolved = getattr(match, "namespace", "") or None
+    namespace = resolved or namespace
+    if not namespace:
+        return None
+    short = namespace.rpartition(":")[2]
+    version = version_for_namespace(short)
+    if version is None:
+        return None
+    if resolved or ":" in namespace:
+        return version, namespace
+    try:
+        return version, full_namespace(short)
+    except ImproperlyConfigured as exc:
+        logger.error(
+            "No link of the API version %r can be reversed: %s", version.label, exc
+        )
+        raise NoReverseMatch(str(exc)) from exc
+
+
+def _reverse_in_version(version, full, names, *, args, kwargs, request):
+    """The URL of the first of `names` the API version `version` routes
+    (within its full namespace `full` only); ``NoReverseMatch`` (logged at
+    ERROR) when it routes none: a link of a version never points into
+    another, nor at a global name."""
+    error = None
+    for name in names:
+        qualified = name if ":" in name else f"{full}:{name}"
+        try:
+            return reverse(qualified, args=args or None, kwargs=kwargs, request=request)
+        except NoReverseMatch as exc:
+            error = exc
+    logger.error(
+        "The API version %r (namespace %r) routes no %s: a link of a version "
+        "is reversed within it alone, never another version's or a global "
+        "route.",
+        version.label,
+        full,
+        " or ".join(repr(name) for name in names),
+    )
+    raise error
+
+
 def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None):
     """The URL of the route `name`: absolute when given a `request`, as DRF's
     ``reverse`` gives it (`scrud_django.reverse`, which mirrors it): through
@@ -246,7 +311,20 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
     name, a ninja ``api()``'s in a ninja-only project. A request resolved
     outside any namespace counts as DRF's API once DRF's registration noted
     it (``None``), so an app's own un-namespaced view that is no API gets no
-    fallback either: a name only a ninja API routes raises there."""
+    fallback either: a name only a ninja API routes raises there. Falling
+    back from the namespace to the bare name is logged at DEBUG on
+    ``scrud_django.urls``.
+
+    Within an API version (`versioned_namespace` of the request's
+    namespace, else of `namespace`: a short name mapped to its full one),
+    `name` is reversed within the version's full namespace only, with no
+    fallback: ``NoReverseMatch``, logged at ERROR, when the version does not
+    route it."""
+    versioned = versioned_namespace(request, namespace)
+    if versioned is not None:
+        return _reverse_in_version(
+            *versioned, (name,), args=args, kwargs=kwargs, request=request
+        )
     match = getattr(request, "resolver_match", None)
     namespace = getattr(match, "namespace", "") or namespace
     if namespace and ":" not in name:
@@ -255,7 +333,11 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
                 f"{namespace}:{name}", args=args or None, kwargs=kwargs, request=request
             )
         except NoReverseMatch:
-            pass
+            logger.debug(
+                "%r is not a route of the namespace %r: reversing the bare name.",
+                name,
+                namespace,
+            )
     try:
         return reverse(name, args=args or None, kwargs=kwargs, request=request)
     except NoReverseMatch as error:
@@ -290,20 +372,44 @@ def first_absolute_reverse(
     scoped-rbac's ninja ``scoped-rbac-role-list``) points at the API that
     served the request. ``NoReverseMatch`` when none reverses (or there is
     none); a bare string (one name, not a sequence of them) is a
-    ``TypeError``."""
+    ``TypeError``. Within an API version, as `absolute_reverse`: the first
+    of `names` the version routes, with no global fallback (``NoReverseMatch``
+    logged at ERROR when it routes none); falling back to the bare names is
+    logged at DEBUG."""
     if isinstance(names, str):
         raise TypeError(
             f"first_absolute_reverse takes a sequence of names, not {names!r}."
         )
     names = tuple(names)
+    versioned = versioned_namespace(request, namespace)
+    if versioned is not None:
+        if not names:
+            raise NoReverseMatch(f"None of {names!r} is a route.")
+        return _reverse_in_version(
+            *versioned, names, args=args, kwargs=kwargs, request=request
+        )
     match = getattr(request, "resolver_match", None)
     serving = getattr(match, "namespace", "") or namespace
-    candidates = [f"{serving}:{name}" for name in names] if serving else []
-    candidates.extend(names)
     error = NoReverseMatch(f"None of {names!r} is a route.")
-    for candidate in candidates:
+    if serving:
+        for name in names:
+            try:
+                return reverse(
+                    f"{serving}:{name}",
+                    args=args or None,
+                    kwargs=kwargs,
+                    request=request,
+                )
+            except NoReverseMatch as exc:
+                error = exc
+        logger.debug(
+            "None of %r is a route of the namespace %r: reversing the bare names.",
+            names,
+            serving,
+        )
+    for name in names:
         try:
-            return reverse(candidate, args=args or None, kwargs=kwargs, request=request)
+            return reverse(name, args=args or None, kwargs=kwargs, request=request)
         except NoReverseMatch as exc:
             error = exc
     raise error
