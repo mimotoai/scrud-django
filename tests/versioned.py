@@ -253,7 +253,12 @@ def _read_router(
     detail = f"{name}-detail"
     queryset = model.objects.all()
     etag = _etag_of(schema)
-    ctx.register_documents(iri, schema=schema.json_schema, context=_context_of(schema))
+    ctx.register_documents(
+        iri,
+        schema=schema.json_schema,
+        context=_context_of(schema),
+        input_schema=None if schema_in is None else schema_in.json_schema,
+    )
 
     def href(request, obj):
         return ctx.reverse(detail, kwargs={"pk": obj.pk}, request=request)

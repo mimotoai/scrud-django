@@ -36,6 +36,16 @@ class Post(models.Model):
     state = models.CharField(max_length=20, default="draft")
     rbac_context = models.CharField(max_length=255, default="")
 
+    def to_cel(self):
+        """The fields a grant's condition reads for a saved post: the
+        model's, the same whichever version carries the write."""
+        return {
+            "title": self.title,
+            "body": self.body,
+            "state": self.state,
+            "rbac_context": self.rbac_context,
+        }
+
 
 class Event(models.Model):
     """A model of an adopter's own, governed by a workflow

@@ -1755,6 +1755,30 @@ the row keeps the unversioned registration's. Test: register
 `word_count_v1` for `v1` and `word_count_v2` for `v2` twice; the row's
 schema resource keeps its ETag across the second round (it changes today).
 
+<a id="versioned-rbac-canonical-body"></a>
+## versioned-rbac-canonical-body: grant conditions read each version's raw body
+
+scoped-rbac evaluates a write's grant conditions and reads its target
+contexts from the **raw request body** (`access.body_mapping(content)`,
+`contexts_from(content)`), so they see the version's own shape. Today the
+rule is that `rbac_context` and every body field a type's grants read keep
+the same name, position and meaning in every version that serves the type
+(spec section 3a, option b); `scrud_django.E018` checks only what it can,
+that each version's input schema has `rbac_context` at one path with one
+type. Fields read inside CEL conditions are grants' data and are not
+checked.
+
+Deferred (option a): a per-version mapping from the version's body to one
+canonical form, against which conditions and contexts are evaluated. It
+removes the rule but needs a scoped-rbac API change (a hook between the
+body and its evaluation). Test that would expose the gap: serve one
+own-model type in v1 and v2, v2 renaming a field a condition reads
+(`title` to `headline`), with one grant conditioned on `title != ""`. The
+same write through both versions is decided differently (v2's body has no
+`title`: the condition is undetermined, so denied); the test fails until a
+canonical body is evaluated. `tests/test_versioned_rbac.py` shows the
+passing case, a condition on `rbac_context`.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

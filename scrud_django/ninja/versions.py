@@ -67,9 +67,13 @@ class ApiContext:
         *,
         schema: documents.Document | None = None,
         context: documents.Document | None = None,
+        input_schema: documents.Document | None = None,
     ) -> None:
         """Register the JSON Schema (`schema`) and JSON-LD context
-        (`context`) of the type `iri` as this API generates them (each a
+        (`context`) of the type `iri` as this API generates them, and the
+        JSON Schema of the body it accepts (`input_schema`, which
+        ``scrud_django.E018`` compares across versions, falling back to
+        `schema`; a version's only, never served) (each a
         mapping, or a callable of no arguments returning one, called each
         time it is served; ``None``: none), which `schema_link` and
         `context_link` name. Call it from an own-model router factory,
@@ -106,7 +110,12 @@ class ApiContext:
                 "of one URL segment to serve its type's documents under."
             )
         documents.register_documents(
-            self.version, iri, slug=slug, schema=schema, context=context
+            self.version,
+            iri,
+            slug=slug,
+            schema=schema,
+            context=context,
+            input_schema=input_schema,
         )
 
     def schema_link(self, iri: str):

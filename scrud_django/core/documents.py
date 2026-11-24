@@ -28,11 +28,14 @@ class TypeDocuments:
     """The documents a version generates for one type: the `slug` its
     ``type-documents/`` routes serve them under, its JSON Schema (`schema`)
     and its JSON-LD context (`context`), either ``None`` when it has
-    none."""
+    none. `input_schema` is the JSON Schema of the body it accepts, when
+    that is not its `schema` (the representation it returns); it is not
+    served, it is what the checks compare across versions."""
 
     slug: str
     schema: Document | None = None
     context: Document | None = None
+    input_schema: Document | None = None
 
 
 #: The route serving each document of a version's type, by its
@@ -63,10 +66,11 @@ def register_documents(
     slug: str,
     schema: Document | None = None,
     context: Document | None = None,
+    input_schema: Document | None = None,
 ) -> None:
     """Register the documents the version `label` generates for the type
     `iri`, served under `slug`, replacing those it registered for `iri`
-    before. ``ImproperlyConfigured`` for a slug the version serves another
+    before (`input_schema`: the body it accepts, kept for the checks). ``ImproperlyConfigured`` for a slug the version serves another
     type's documents under, or a type whose documents it serves under
     another slug."""
     with _lock:
@@ -84,7 +88,7 @@ def register_documents(
                 f"{slug!r}."
             )
         _DOCUMENTS[(label, iri)] = TypeDocuments(
-            slug=slug, schema=schema, context=context
+            slug=slug, schema=schema, context=context, input_schema=input_schema
         )
         _SLUG_IRIS[(label, slug)] = iri
 
@@ -96,6 +100,23 @@ def documents_for(label: str | None, iri: str) -> TypeDocuments | None:
         return None
     with _lock:
         return _DOCUMENTS.get((label, iri))
+
+
+def versions_documents(iri: str) -> dict[str, TypeDocuments]:
+    """The documents of the type `iri` by version label, for each version
+    that registered any."""
+    with _lock:
+        return {
+            label: registered
+            for (label, other), registered in _DOCUMENTS.items()
+            if other == iri
+        }
+
+
+def registered_iris() -> list[str]:
+    """The type IRIs any version registered documents for, in order."""
+    with _lock:
+        return list(dict.fromkeys(iri for _, iri in _DOCUMENTS))
 
 
 def documents_for_slug(label: str | None, slug: str) -> TypeDocuments | None:

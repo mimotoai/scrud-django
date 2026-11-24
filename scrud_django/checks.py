@@ -856,6 +856,102 @@ def check_version_slugs(app_configs, **kwargs):
     return errors
 
 
+def _property_types(schema, root=None, *, _path=(), _seen=()):
+    """Every property of the JSON Schema `schema` named ``rbac_context``,
+    as ``{"a.b": "string"}`` (its dotted path from the body, its JSON
+    Schema type): local ``$ref``s (also under ``allOf``, as a nested model
+    with a default is written) followed, each once per path."""
+    root = schema if root is None else root
+    found = {}
+    for name, sub in (schema.get("properties") or {}).items():
+        path = (*_path, name)
+        if name == "rbac_context":
+            kind = sub.get("type")
+            if kind is None:
+                kind = sorted(
+                    str(option.get("type")) for option in sub.get("anyOf") or ()
+                )
+            found[".".join(path)] = kind if isinstance(kind, str) else str(kind)
+            continue
+        for target, seen in _subschemas(sub, root, _seen):
+            found.update(_property_types(target, root, _path=path, _seen=seen))
+    return found
+
+
+def _subschemas(sub, root, seen):
+    """`sub` and what it names by a local ``$ref`` or wraps in ``allOf``, as
+    ``(schema, refs followed)``."""
+    yield sub, seen
+    ref = sub.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
+        target = root
+        for part in ref[2:].split("/"):
+            target = target.get(part, {}) if isinstance(target, dict) else {}
+        yield from _subschemas(target, root, (*seen, ref))
+    for wrapped in sub.get("allOf") or ():
+        yield from _subschemas(wrapped, root, seen)
+
+
+def check_rbac_context_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E018``) for each own-model type IRI that
+    the API versions the project's URLconf (``ROOT_URLCONF``) routes serve
+    with ``rbac_context`` at different places, or of different JSON Schema
+    types, in their input schemas (``ApiContext.register_documents(...,
+    input_schema=...)``, else their ``schema``): a grant's condition reads
+    the body's fields, and ``rbac_context`` is the one every version names
+    alike, so one grant answers alike whichever version carries a request.
+    The fields a CEL condition reads are not checked statically.
+    Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.core import documents
+    from scrud_django.ninja.versions import built_versions
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    routed = {
+        label
+        for label, built in built_versions().items()
+        if _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
+    }
+    errors = []
+    for iri in documents.registered_iris():
+        placed = {}
+        for label, registered in documents.versions_documents(iri).items():
+            document = registered.input_schema or registered.schema
+            if label not in routed or document is None:
+                continue
+            placed[label] = _property_types(documents.resolved(document))
+        if len({tuple(sorted(found.items())) for found in placed.values()}) < 2:
+            continue
+
+        def describe(found):
+            return (
+                ", ".join(f"{path} ({kind})" for path, kind in sorted(found.items()))
+                or "none"
+            )
+
+        labels = list(placed)
+        names = ", ".join(f"'{label}'" for label in labels[:-1])
+        errors.append(
+            checks.Error(
+                f"The type {iri} is served by the API versions {names} and "
+                f"'{labels[-1]}' with rbac_context at different places or "
+                "types in their input schemas ("
+                + "; ".join(f"'{label}': {describe(placed[label])}" for label in labels)
+                + "): a grant's condition reads the same fields in every "
+                "version, so one grant would answer differently.",
+                hint=(
+                    "Keep rbac_context at the top of every version's input, "
+                    "with the same type."
+                ),
+                obj=iri,
+                id="scrud_django.E018",
+            )
+        )
+    return errors
+
+
 def check_stored_type_versions(app_configs, **kwargs):
     """An Error (``scrud_django.E016``) for each stored type the API
     versions the project's URLconf (``ROOT_URLCONF``) routes serve with
