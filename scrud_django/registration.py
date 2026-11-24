@@ -464,7 +464,8 @@ def resource_type_urls(slug, viewset_class):
 # that registration commits.
 _PENDING_REGISTRATIONS = {}
 # The same, of the registrations of API versions, by type IRI (the row they
-# store is the type's, whatever slug a version serves it under): retried by
+# store is the type's, whatever slug a version serves it under): the first
+# version's of each, which stores the row with its slug; retried by
 # `retry_registration_of`, from `get_resource_type_for_iri`.
 _PENDING_IRIS = {}
 # Database alias -> what `probe` found there: True (reachable and migrated),
@@ -559,7 +560,9 @@ def register_or_defer(
             if version is None:
                 _PENDING_REGISTRATIONS[slug] = retry or register
             else:
-                _PENDING_IRIS[type_uri] = retry or register
+                # The first version's registration stays pending: the row
+                # takes the slug of the first registration (spec §2).
+                _PENDING_IRIS.setdefault(type_uri, retry or register)
         if register_service:
             services.add_service(type_uri, slug)
         return (urls_func or resource_type_urls)(slug, viewset_class)
@@ -613,35 +616,15 @@ def migrated_and_reachable(alias):
 
 def retry_registration(slug):
     """Register the resource type `slug` if its registration is pending
-    (`register_or_defer`), in a transaction on `type_db` (a savepoint inside
-    the caller's), raising its error if it fails again. It is forgotten as
-    pending once that transaction commits, and logged then: if the caller's
-    is rolled back (a refused write), so is the registration, and it is
-    retried on the next read. A retry also forgets what `probe` found on
-    `type_db`: a registration that fails after it asks again.
-
-    The process lock guards `_PENDING_REGISTRATIONS` (and `_PROBED`) only;
-    the registration runs without it. Its row locks last until the caller's
-    transaction commits, so under the lock a thread waiting for them in the
-    database would hold it while the thread holding them waited for it
-    (reading another pending type): a deadlock the database cannot detect.
-    Two threads of a process may then register the same type at once, as
-    two processes may (``type-registration-race`` in
-    ``docs/follow-ups.md``).
+    (`register_or_defer`; `_retry_pending` of `_PENDING_REGISTRATIONS`).
 
     A pending type registered under another slug (its stored row's, kept
     outside ``DEBUG``) than the one its routes were built for raises
     ``ImproperlyConfigured``: its routes would read a type that is not
     there."""
-    with _PENDING_LOCK:
-        register = _PENDING_REGISTRATIONS.get(slug)
-    if register is None:
-        return
-    db = type_db()
-    with _PENDING_LOCK:
-        _PROBED.pop(db, None)
-    with transaction.atomic(using=db):
-        registered = register().resource_type
+
+    def check(registration):
+        registered = registration.resource_type
         if registered.slug != slug:
             raise ImproperlyConfigured(
                 f"The resource type {registered.type_uri!r} is stored with "
@@ -650,39 +633,55 @@ def retry_registration(slug):
                 "DEBUG to store the new one."
             )
 
-        def forget():
-            with _PENDING_LOCK:
-                if _PENDING_REGISTRATIONS.get(slug) is not register:
-                    return
-                del _PENDING_REGISTRATIONS[slug]
-            logger.info("Registered resource type %r, which was pending.", slug)
-
-        transaction.on_commit(forget, using=db)
+    _retry_pending(_PENDING_REGISTRATIONS, slug, check=check)
 
 
 def retry_registration_of(type_uri):
     """Register the resource type `type_uri` if an API version's
-    registration of it is pending (`register_or_defer` with a `version`),
-    as `retry_registration` registers a slug's: in a transaction on
-    `type_db`, raising its error if it fails again, forgotten as pending
-    once that transaction commits. Its stored row's slug is not compared
-    with any: a version reads its type by IRI."""
+    registration of it is pending (`register_or_defer` with a `version`;
+    `_retry_pending` of `_PENDING_IRIS`). Its stored row's slug is not
+    compared with any: a version reads its type by IRI."""
+    _retry_pending(_PENDING_IRIS, type_uri)
+
+
+def _retry_pending(pending, key, check=None):
+    """Run the registration pending in `pending` (`_PENDING_REGISTRATIONS`
+    by slug, or `_PENDING_IRIS` by IRI) under `key`, if any, in a
+    transaction on `type_db` (a savepoint inside the caller's), raising its
+    error if it fails again; ``check(registration)`` (when given) is asked
+    of what it returns inside that transaction, and may raise. It is
+    forgotten as pending once that transaction commits, and logged then:
+    if the caller's is rolled back (a refused write), so is the
+    registration, and it is retried on the next read. A retry also forgets
+    what `probe` found on `type_db`: a registration that fails after it
+    asks again.
+
+    The process lock guards `pending` (and `_PROBED`) only; the
+    registration runs without it. Its row locks last until the caller's
+    transaction commits, so under the lock a thread waiting for them in the
+    database would hold it while the thread holding them waited for it
+    (reading another pending type): a deadlock the database cannot detect.
+    Two threads of a process may then register the same type at once, as
+    two processes may (``type-registration-race`` in
+    ``docs/follow-ups.md``)."""
     with _PENDING_LOCK:
-        register = _PENDING_IRIS.get(type_uri)
+        register = pending.get(key)
     if register is None:
         return
     db = type_db()
     with _PENDING_LOCK:
         _PROBED.pop(db, None)
     with transaction.atomic(using=db):
-        register()
+        registration = register()
+        if check is not None:
+            check(registration)
 
         def forget():
             with _PENDING_LOCK:
-                if _PENDING_IRIS.get(type_uri) is not register:
+                if pending.get(key) is not register:
                     return
-                del _PENDING_IRIS[type_uri]
-            logger.info("Registered resource type %r, which was pending.", type_uri)
+                del pending[key]
+            logger.info("Registered resource type %r, which was pending.", key)
 
         transaction.on_commit(forget, using=db)
 

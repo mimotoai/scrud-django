@@ -237,25 +237,34 @@ def _unreachable(execute, sql, params, many, context):
 def test_a_versioned_registration_is_deferred_by_iri(
     monkeypatch, django_capture_on_commit_callbacks
 ):
-    iri, slug = "tests://DeferredVersioned", "deferred-items"
+    iri, first, later = "tests://DeferredVersioned", "deferred", "deferred-items"
     for name in ("_VERSIONED_OPTIONS", "_VERSIONED_SLUG_IRIS", "_VERSIONED_IRI_SLUGS"):
         monkeypatch.setattr(types, name, {})
+    monkeypatch.setattr(types, "_TYPE_SLUGS", set())
     monkeypatch.setattr(services, "versioned", {})
     monkeypatch.setattr(registration, "_PENDING_IRIS", {})
     monkeypatch.setattr(registration, "_PROBED", {})
-    spec = registration.json_resource_type_spec(iri, "deferred")
-    renamed = spec.with_slug(slug)
+    spec = registration.json_resource_type_spec(iri, first)
+    renamed = spec.with_slug(later)
+    # The database is unreachable while both versions register the type
+    # (a URLconf imported then), the first under its own slug.
     with connections[registration.type_db()].execute_wrapper(_unreachable):
-        assert renamed.register(urls_func=lambda s: [s], version="r2") == [slug]
-    # Pending by IRI (the row is the type's), not by the version's slug.
-    assert iri in registration._PENDING_IRIS
-    assert slug not in registration._PENDING_REGISTRATIONS
-    assert iri in services.versioned["r2"] and iri not in services.services
+        assert spec.register(urls_func=lambda s: [s], version="r1") == [first]
+        assert renamed.register(urls_func=lambda s: [s], version="r2") == [later]
+    # Pending by IRI (the row is the type's), not by either version's slug.
+    assert list(registration._PENDING_IRIS) == [iri]
+    assert first not in registration._PENDING_REGISTRATIONS
+    assert later not in registration._PENDING_REGISTRATIONS
+    assert iri in services.versioned["r1"] and iri in services.versioned["r2"]
+    assert iri not in services.services
     assert not ResourceType.objects.filter(type_uri=iri).exists()
     with django_capture_on_commit_callbacks(execute=True):
         registered = registration.get_resource_type_for_iri(iri)
     assert registered.type_uri == iri
-    assert registered.slug == slug
+    # The row takes the first version's slug, as it does when the database
+    # is reachable.
+    assert registered.slug == first
+    assert ResourceType.objects.get(type_uri=iri).slug == first
     assert iri not in registration._PENDING_IRIS
     assert registration.get_resource_type_for_iri("tests://Missing") is None
 
@@ -264,6 +273,7 @@ def test_a_versioned_registration_is_deferred_by_iri(
 def test_a_later_version_keeps_the_rows_slug_under_debug(settings, monkeypatch):
     for name in ("_VERSIONED_OPTIONS", "_VERSIONED_SLUG_IRIS", "_VERSIONED_IRI_SLUGS"):
         monkeypatch.setattr(types, name, {})
+    monkeypatch.setattr(types, "_TYPE_SLUGS", set())
     monkeypatch.setattr(services, "versioned", {})
     settings.DEBUG = True
     iri = "tests://DebugVersioned"
