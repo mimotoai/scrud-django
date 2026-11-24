@@ -24,14 +24,21 @@ from scrud_django.core import lists, resources, writes
 from scrud_django.core.bodies import check_body
 from scrud_django.core.collections import collection_context, collection_schema
 from scrud_django.core.errors import precondition_answer
-from scrud_django.core.types import SAFE_METHODS, mark_route, requirement_for
+from scrud_django.core.types import (
+    SAFE_METHODS,
+    mark_route,
+    requirement_for,
+    versioned_type_iri,
+)
 from scrud_django.core.urls import absolute_reverse
+from scrud_django.core.versions import serving_label
 from scrud_django.ninja import negotiation
 from scrud_django.ninja.entry import entry
 from scrud_django.ninja.versions import ApiContext
 from scrud_django.registration import (
     TypeSpec,
     get_resource_type_for,
+    get_resource_type_for_iri,
     type_db,
     write_db,
 )
@@ -344,7 +351,7 @@ def collections_router() -> Router:
 def _document_operation(document, media_type):
     def collection_document(request, slug: str, response: HttpResponse):
         try:
-            resource_type = get_resource_type_for(slug)
+            resource_type = _resource_type_of_slug(slug)
         except Http404 as exc:
             # DRF answers a Http404 with its message.
             raise HttpError(404, str(exc)) from exc
@@ -624,15 +631,42 @@ def _resource_type(request, spec):
     """The resource type of `spec` for `request` (read once per request): on
     `type_db` for an unsafe method, as DRF reads it for a write. `request`
     is ``None`` when scrudful builds its HTTP Schema Resource: the type is
-    then read on the default database."""
+    then read on the default database. Serving an API version, the type is
+    read by its IRI (a version may serve it under a slug of its own, not
+    its row's); otherwise by its slug, as before versions."""
     if request is None:
-        return get_resource_type_for(spec.slug)
+        return _read_type(spec, None)
     rtype = getattr(request, TYPE_ATTR, None)
     if rtype is None:
         using = None if request.method in SAFE_METHODS else type_db()
-        rtype = get_resource_type_for(spec.slug, using=using)
+        rtype = _read_type(spec, using)
         setattr(request, TYPE_ATTR, rtype)
     return rtype
+
+
+def _read_type(spec, using):
+    if serving_label() is None:
+        return get_resource_type_for(spec.slug, using=using)
+    return _type_or_404(get_resource_type_for_iri(spec.resource_type_uri, using))
+
+
+def _resource_type_of_slug(slug):
+    """The resource type of the slug `slug` (a collection document's): the
+    type the serving API version serves under it, read by its IRI
+    (`get_resource_type_for_iri`), else the type stored with that slug
+    (`get_resource_type_for`). ``Http404`` when none is."""
+    type_iri = versioned_type_iri(slug, serving_label())
+    if type_iri is None:
+        return get_resource_type_for(slug)
+    return _type_or_404(get_resource_type_for_iri(type_iri))
+
+
+def _type_or_404(resource_type):
+    """`resource_type`, else ``Http404`` with the message
+    `get_resource_type_for` gives (``get_list_or_404``'s)."""
+    if resource_type is None:
+        raise Http404("No ResourceType matches the given query.")
+    return resource_type
 
 
 def _body_present(request) -> bool:

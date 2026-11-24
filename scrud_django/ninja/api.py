@@ -399,8 +399,10 @@ def api(
             for name, (_, media_type) in router_kinds.COLLECTION_ROUTES.items()
         },
     }
+    # A version's types are registered as its own (their hooks, slugs and
+    # catalog entries); an unversioned API's as before (`version` None).
     for spec in specs:
-        spec.register()
+        spec.register(version=version)
     # Each router is built afresh for each API, a version's for it: ninja
     # 1.7.3 binds a router to each API it is mounted on (cloning its
     # operations), but a router's link closures are its API's (`ctx`), so
@@ -426,7 +428,7 @@ def api(
     # (errors.answer_natively_when_off), as on DRF.
     with errors.building_with_uniform_errors_on():
         scrud_api.add_router("", scoped_rbac_router())
-    registration.register_role_services()
+    registration.register_role_services(version=version)
     for spec in specs:
         if spec.kind == "computed":
             router = computed.computed_router(spec, ctx=ctx)

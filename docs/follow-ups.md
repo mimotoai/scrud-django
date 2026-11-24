@@ -1669,6 +1669,20 @@ when given.
 - Two `api()` calls in one process may register one IRI under two slugs
   (rows keep the first, routes use the second). Part C's process-wide
   registry (R7) is already planned; noted only.
+- Confirmed for API versions (`api(version=...)`, which register a type's
+  hooks, slug and catalog entry per version: `core.types.type_options`,
+  `slug_for`, `route_name`): versioned routing no longer reads the
+  `ResourceType.slug` column. A version's routes read their type by IRI
+  (`registration.get_resource_type_for_iri`), and its links name the
+  version's own routes (`route_name`), so one IRI is served as `todo-lists`
+  in v1 and `todo-items` in v2 while its row keeps the first registration's
+  slug (a versioned registration never rewrites it, under `DEBUG` too;
+  `tests/test_versioned_registries.py`); a computed type's `compute` is
+  found by the slug the serving version serves it under
+  (`core.types.served_slug`). Unversioned routing still reads a type by
+  its slug (`get_resource_type_for`), as before versions, and the UI's
+  pages still start from the slug in their URL (Part B binds the UI to a
+  version).
 
 <a id="scoped-rbac-checks-before-405"></a>
 ## scoped-rbac-checks-before-405: proposal, catch `AuthenticationError` from `resolve_user` before a 405

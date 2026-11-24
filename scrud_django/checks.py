@@ -825,6 +825,43 @@ def check_version_slugs(app_configs, **kwargs):
     return errors
 
 
+def check_stored_type_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E016``) for each stored type the API
+    versions the project's URLconf (``ROOT_URLCONF``) routes serve with
+    different specs (their hooks, ``TypeOptions``, or the schema and
+    context functions and other arguments it is stored with;
+    `scrud_django.ninja.versions.representation_conflicts`): a stored
+    type's representation is its stored document, one row whichever version
+    writes it, so a version may serve it under a slug of its own, include
+    it or omit it, nothing else. Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.ninja.versions import built_versions, representation_conflicts
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    served = {
+        label: built.scrud_specs
+        for label, built in built_versions().items()
+        if _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
+    }
+    return [
+        checks.Error(
+            f"{problem[:1].upper()}{problem[1:]}: a stored type's "
+            "representation is its stored document, the same in every "
+            "version.",
+            hint=(
+                "Serve one spec of a stored type in every version "
+                "(spec.with_slug(...) serves it under another slug), or give "
+                "the new representation a type IRI of its own, or a computed "
+                "type or own-model router."
+            ),
+            id="scrud_django.E016",
+        )
+        for problem in representation_conflicts(served)
+    ]
+
+
 #: The routes of the built-in types the links of a DRF-registered type
 #: reverse by bare name (its schema and context), which
 #: ``scrud_django.drf.urls`` routes.

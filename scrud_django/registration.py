@@ -23,6 +23,8 @@ from django.utils import timezone
 from scrud_django import services
 from scrud_django.core.types import (
     TypeOptions,
+    _same_hook_values,
+    _same_hooks,
     mark_route,
     note_type_slug,
     register_type_options,
@@ -182,6 +184,25 @@ def get_resource_type_for(slug, using=None):
     return get_list_or_404(queryset[:1])[0]
 
 
+def get_resource_type_for_iri(type_uri, using=None):
+    """The latest revision of the resource type `type_uri` (``None`` if
+    none), read on database `using` as `get_resource_type_for` reads a slug's
+    (its documents with it), its rows ordered the same way
+    (`latest_revision_first`). An API version reads its types by IRI: it
+    may serve a type under a slug of its own, not the row's (which keeps the
+    slug of its first registration).
+
+    A type whose registration by an API version is pending
+    (`register_or_defer` with a `version`) is registered first
+    (`retry_registration_of`), and that registration's error raised if it
+    fails again."""
+    retry_registration_of(type_uri)
+    queryset = latest_revision_first(ResourceType.objects.filter(type_uri=type_uri))
+    if using is not None:
+        queryset = queryset.using(using).select_related(*TYPE_DOCUMENTS)
+    return next(iter(queryset[:1]), None)
+
+
 def get_locked_resource(resource_type, slug, using):
     """The `Resource` of `resource_type` with primary key `slug` (404 if
     none), read on database `using` with its row locked
@@ -215,6 +236,7 @@ class ResourceTypeRegistration:
         uses_reversion: bool = True,
         register_service: bool = True,
         build_urls: bool = True,
+        keep_stored_slug: bool = False,
     ):
         """
         Register resource type model.
@@ -224,6 +246,11 @@ class ResourceTypeRegistration:
         without, `urls` is empty and nothing of DRF is loaded, for a front
         end that builds its own routes (`TypeSpec.register`); a
         `viewset_class` would serve nothing then, and is a ``TypeError``.
+
+        With `keep_stored_slug` (an API version's registration, which may
+        serve the type under a slug of its own), a stored row keeps its slug
+        under ``DEBUG`` too: the row keeps the slug of its first
+        registration.
         """
         if not build_urls and viewset_class is not None:
             raise TypeError(
@@ -265,7 +292,7 @@ class ResourceTypeRegistration:
                 type_uri=resource_type_uri,
                 schema_uri=schema_uri,
                 context_uri=context_uri,
-                slug=slug,
+                slug=stored.slug if keep_stored_slug else slug,
                 etag=stored.etag,
                 modified_at=stored.modified_at,
                 uses_reversion=uses_reversion,
@@ -436,6 +463,10 @@ def resource_type_urls(slug, viewset_class):
 # (`retry_registration`, from `get_resource_type_for`) and forgotten here once
 # that registration commits.
 _PENDING_REGISTRATIONS = {}
+# The same, of the registrations of API versions, by type IRI (the row they
+# store is the type's, whatever slug a version serves it under): retried by
+# `retry_registration_of`, from `get_resource_type_for_iri`.
+_PENDING_IRIS = {}
 # Database alias -> what `probe` found there: True (reachable and migrated),
 # False (unreachable, or not migrated) or None (it could not be told: the
 # probe failed otherwise). Kept while registrations keep failing, as at a
@@ -454,6 +485,7 @@ def register_or_defer(
     register_service=True,
     retry=None,
     urls_func=None,
+    version=None,
 ):
     """The routes of the resource type `slug` that `register` registers (a
     function returning its `ResourceTypeRegistration`), run in a
@@ -470,7 +502,9 @@ def register_or_defer(
     a process that started while the database was unreachable serves the
     type once it is back, without a restart. Until then a request for the
     type fails with the retry's error (a 500), not a 404. The retry calls
-    `retry` (default: `register`).
+    `retry` (default: `register`). A registration by an API `version` is
+    left pending by its IRI (`_PENDING_IRIS`), which the version reads its
+    type by (`get_resource_type_for_iri`).
 
     The failure is logged as a warning while the database is unreachable,
     not migrated, or its migration state cannot be read (a database error;
@@ -522,7 +556,10 @@ def register_or_defer(
                 db,
             )
         with _PENDING_LOCK:
-            _PENDING_REGISTRATIONS[slug] = retry or register
+            if version is None:
+                _PENDING_REGISTRATIONS[slug] = retry or register
+            else:
+                _PENDING_IRIS[type_uri] = retry or register
         if register_service:
             services.add_service(type_uri, slug)
         return (urls_func or resource_type_urls)(slug, viewset_class)
@@ -619,6 +656,33 @@ def retry_registration(slug):
                     return
                 del _PENDING_REGISTRATIONS[slug]
             logger.info("Registered resource type %r, which was pending.", slug)
+
+        transaction.on_commit(forget, using=db)
+
+
+def retry_registration_of(type_uri):
+    """Register the resource type `type_uri` if an API version's
+    registration of it is pending (`register_or_defer` with a `version`),
+    as `retry_registration` registers a slug's: in a transaction on
+    `type_db`, raising its error if it fails again, forgotten as pending
+    once that transaction commits. Its stored row's slug is not compared
+    with any: a version reads its type by IRI."""
+    with _PENDING_LOCK:
+        register = _PENDING_IRIS.get(type_uri)
+    if register is None:
+        return
+    db = type_db()
+    with _PENDING_LOCK:
+        _PROBED.pop(db, None)
+    with transaction.atomic(using=db):
+        register()
+
+        def forget():
+            with _PENDING_LOCK:
+                if _PENDING_IRIS.get(type_uri) is not register:
+                    return
+                del _PENDING_IRIS[type_uri]
+            logger.info("Registered resource type %r, which was pending.", type_uri)
 
         transaction.on_commit(forget, using=db)
 
@@ -1118,6 +1182,14 @@ class TypeSpec:
                     "no hooks, nor another IRI, slug or media type."
                 )
 
+    def with_slug(self, slug: str) -> "TypeSpec":
+        """This spec served under `slug`: the same type (IRI, hooks, stored
+        documents), as a version serves it under a slug of its own
+        (``api(version=..., replace={"todos": spec.with_slug("tasks")})``).
+        Its ``ResourceType`` row keeps the slug it was first registered
+        with. A built-in type keeps its own slug (``ImproperlyConfigured``)."""
+        return replace(self, slug=slug)
+
     def _registration_arguments(self) -> Mapping[str, Any]:
         """What `ResourceTypeRegistration` takes to store the type: its IRI
         and slug, with its kind's arguments and its own."""
@@ -1130,19 +1202,27 @@ class TypeSpec:
             "slug": self.slug,
         }
 
-    def _register_row(self, force=False) -> "ResourceTypeRegistration":
+    def _register_row(self, force=False, *, versioned=False):
         """Store the type's row (`ResourceTypeRegistration`): a built-in
         type's through its module-level cache, registered again when
-        `force`."""
+        `force`. An API version's (`versioned`) adds nothing to the
+        unversioned service catalog (`_register_type` adds the version's
+        entry) and keeps a stored row's slug."""
         if self._built_in:
             built_in = _BUILT_INS[self.slug]
             built_in.register(force=force)
             return globals()[built_in.registration_name]
-        return ResourceTypeRegistration(
-            **self._registration_arguments(), build_urls=False
-        )
+        arguments = dict(self._registration_arguments())
+        if versioned:
+            arguments.update(register_service=False, keep_stored_slug=True)
+        return ResourceTypeRegistration(**arguments, build_urls=False)
 
-    def register(self, *, urls_func: Callable[[str], list] | None = None) -> list:
+    def register(
+        self,
+        *,
+        urls_func: Callable[[str], list] | None = None,
+        version: str | None = None,
+    ) -> list:
         """Register the type: record its hooks (`register_type_options`,
         replacing any registered for its IRI before; a different set logs a
         warning; not for a built-in type), then store its row and add it to
@@ -1151,18 +1231,64 @@ class TypeSpec:
         error the registration is left pending, and retried when the type
         is next read). Nothing of a front end is built here.
 
+        With a `version` (an API version's label, as ``api(version=...)``
+        registers its types), the hooks and the catalog entry are that
+        version's, under this spec's slug, and nothing unversioned is
+        recorded; the type's row is the type's, by IRI: a stored row keeps
+        its slug (the slug of the type's first registration).
+
         Returns its routes, ``urls_func(slug)`` (built when it registers, or
         when its registration is deferred), or ``[]`` without `urls_func`."""
+        register_row = self._register_row
+        if version is not None:
+            register_row = functools.partial(self._register_row, versioned=True)
         return _register_type(
             self.resource_type_uri,
             self.slug,
             None if self._built_in else self.options,
-            self._register_row,
+            register_row,
             register_service=self._registration_arguments().get(
                 "register_service", True
             ),
             urls_func=urls_func,
+            version=version,
         )
+
+
+def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
+    """What of `spec` and `other` (two specs of one stored type) differs but
+    their slug: ``"options"`` (their hooks), ``"document_media_type"``, and
+    each argument they store the type with (``"schema_func"``,
+    ``"context_func"``, ``"revision"``, ...), sorted after them. Empty when
+    they are one representation, served under any slugs. Functions (hooks,
+    document functions) are the same when they are one by name and by the
+    values they close over and default to (each call of a spec helper
+    builds new, equal closures), as `register_type_options` compares them."""
+    names = []
+    if not _same_hooks(spec.options, other.options, same=_same_hook_values):
+        names.append("options")
+    if spec.document_media_type != other.document_media_type:
+        names.append("document_media_type")
+    if spec.kind != other.kind or spec._built_in != other._built_in:
+        names.append("kind")
+    mine, theirs = spec._storage, other._storage
+    names.extend(
+        sorted(
+            name
+            for name in set(mine) | set(theirs)
+            if not _same_value(mine.get(name, _ABSENT), theirs.get(name, _ABSENT))
+        )
+    )
+    return names
+
+
+_ABSENT = object()
+
+
+def _same_value(value, other) -> bool:
+    if callable(value) and callable(other):
+        return _same_hook_values(value, other)
+    return value == other
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1179,15 +1305,26 @@ class _BuiltTypeSpec(TypeSpec):
 
 
 def _register_type(
-    resource_type_uri, slug, options, register_row, *, register_service, urls_func
+    resource_type_uri,
+    slug,
+    options,
+    register_row,
+    *,
+    register_service,
+    urls_func,
+    version=None,
 ):
     """Register the type `resource_type_uri` (`TypeSpec.register`): record
     its hooks `options` (unless ``None``), then store its row with
     `register_row`, ``(force=False) -> ResourceTypeRegistration``
-    (`register_or_defer`, which retries it with ``force=True``). Returns
+    (`register_or_defer`, which retries it with ``force=True``). With a
+    `version`, the hooks and the catalog entry (when `register_service`)
+    are that version's, under `slug`, whatever slug the row keeps. Returns
     ``urls_func(slug)``, or ``[]`` without `urls_func`."""
     if options is not None:
-        register_type_options(resource_type_uri, options, slug=slug)
+        register_type_options(resource_type_uri, options, slug=slug, version=version)
+    if version is not None and register_service:
+        services.add_service(resource_type_uri, slug, version=version)
 
     def urls(slug, viewset_class=None):
         return [] if urls_func is None else urls_func(slug)
@@ -1202,7 +1339,7 @@ def _register_type(
         resource_type_uri,
         slug,
         None,
-        register_service=register_service,
+        register_service=register_service and version is None,
         # A retry registers the type again rather than return a built-in
         # one cached: one registered (as another type's document type) in
         # a transaction that was then rolled back is cached but not
@@ -1210,6 +1347,7 @@ def _register_type(
         # try.
         retry=functools.partial(register_row, force=True),
         urls_func=urls,
+        version=version,
     )
 
 
@@ -1545,11 +1683,12 @@ ROLE_LIST_ROUTES = MappingProxyType(
 )
 
 
-def register_role_services():
+def register_role_services(*, version=None):
     """Add scoped-rbac's roles and role assignments to the service catalog
     (by their collection type URIs), each on the front end serving the
     request (`ROLE_LIST_ROUTES`): ``scrud_django.drf.urls`` and the ninja API
-    (``scrud_django.ninja.api``), which mount them, both call it."""
+    (``scrud_django.ninja.api``), which mount them, both call it; a
+    versioned API to its `version`'s catalog."""
     from scoped_rbac.models import Role, RoleAssignment
 
     from scrud_django import collection_type_uri_for
@@ -1558,6 +1697,7 @@ def register_role_services():
         services.add_service(
             collection_type_uri_for(model.resource_type.iri),
             ROLE_LIST_ROUTES[model.__name__],
+            version=version,
         )
 
 

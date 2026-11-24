@@ -30,7 +30,14 @@ from scrud_django.ninja.versions import (
 )
 
 from .models import Note, Post
-from .versioned import folders_spec, posts_v1, todo_lists_spec
+from .versioned import (
+    folders_spec,
+    posts_v1,
+    tags_spec,
+    todo_lists_spec,
+    word_count_v1,
+    word_count_v2,
+)
 
 VERSIONED = pytest.mark.urls("tests.versioned_urls")
 
@@ -46,12 +53,14 @@ def admin(client):
 @pytest.fixture
 def served(db):
     """`tests.versioned_urls` loaded, and the types its versions serve
-    registered in the test's transaction, in its order: an earlier test may
-    have imported it, and its registrations been rolled back."""
+    registered in the test's transaction, each for its version, in its
+    order: an earlier test may have imported it, and its registrations been
+    rolled back."""
     from tests.versioned_urls import V1, V2
 
-    for spec in [*V1.scrud_declaration.types, *V2.scrud_declaration.types]:
-        spec.register()
+    for api in (V1, V2):
+        for spec in api.scrud_declaration.types:
+            spec.register(version=api.scrud_version.label)
 
 
 def _rows():
@@ -72,24 +81,24 @@ def _in_namespace(path, namespace):
 @VERSIONED
 def test_each_version_serves_its_own_resources(admin, served):
     _rows()
-    served = {
+    serving = {
         "scrud-v1": ["/v1/notes/", "/v1/posts/", "/v1/folders/", "/v1/todo-lists/"],
         "x:scrud-v2": [
             "/x/v2/comments/",
             "/x/v2/tags/",
             "/x/v2/posts/",
             "/x/v2/folders/",
-            "/x/v2/todo-lists/",
+            "/x/v2/todo-items/",
         ],
     }
-    for namespace, paths in served.items():
+    for namespace, paths in serving.items():
         for path in paths:
             assert _in_namespace(path, namespace), path
             response = admin.get(path)
             assert response.status_code == 200, (path, response.content)
     unserved = {
         "scrud-v1": ["/v1/comments/", "/v1/tags/"],
-        "x:scrud-v2": ["/x/v2/notes/"],
+        "x:scrud-v2": ["/x/v2/notes/", "/x/v2/todo-lists/"],
     }
     for namespace, paths in unserved.items():
         for path in paths:
@@ -115,14 +124,15 @@ def test_a_carried_forward_resource_is_built_for_the_new_version():
     from tests.versioned_urls import V1, V2
 
     assert folders_spec in V2.scrud_declaration.types
-    assert V2.scrud_declaration.types == (
-        todo_lists_spec,
-        folders_spec,
-        V2.scrud_declaration.types[2],
-        V2.scrud_declaration.types[3],
-    )
-    assert V2.scrud_declaration.types[2].slug == "word-count"
-    assert V2.scrud_declaration.types[3].slug == "tags"
+    # Carried forward in place: folders as it is, the to-do lists and the
+    # word count replaced where they were, tags added last.
+    todo_items, folders, word_count, tags = V2.scrud_declaration.types
+    assert todo_items == todo_lists_spec.with_slug("todo-items")
+    assert todo_items.slug == "todo-items"
+    assert folders is folders_spec
+    assert word_count is word_count_v2
+    assert tags is tags_spec
+    assert V1.scrud_declaration.types == (todo_lists_spec, folders_spec, word_count_v1)
     assert list(V2.scrud_declaration.routers) == ["posts/", "comments/"]
     # One declaration, two routers: each version builds its own.
     assert V1.scrud_routers["folders/"] is not V2.scrud_routers["folders/"]

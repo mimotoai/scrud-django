@@ -23,6 +23,7 @@ class ScrudConfig(AppConfig):
             check_isolation_level,
             check_list_filters,
             check_overlong_contexts,
+            check_stored_type_versions,
             check_stored_workflow_policies,
             check_version_slugs,
             check_workflow_action_types,
@@ -43,6 +44,7 @@ class ScrudConfig(AppConfig):
         checks.register(check_api_namespaces, checks.Tags.urls)
         checks.register(check_api_versions, checks.Tags.urls)
         checks.register(check_version_slugs, checks.Tags.urls)
+        checks.register(check_stored_type_versions, checks.Tags.urls)
         checks.register(check_drf_registrations_routed, checks.Tags.urls)
         checks.register(
             check_drf_settings_on_ninja, checks.Tags.urls, checks.Tags.security

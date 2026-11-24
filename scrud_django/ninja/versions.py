@@ -19,7 +19,7 @@ from django.urls import get_resolver
 from scrud_django import reverse as scrud_reverse
 from scrud_django.core import urls as core_urls
 from scrud_django.core.versions import ApiVersion, serving_as
-from scrud_django.registration import TypeSpec
+from scrud_django.registration import TypeSpec, representation_differences
 
 
 @dataclass(frozen=True)
@@ -190,6 +190,35 @@ def slug_conflicts(
                 f"the type {iri} is served under the slugs "
                 f"{', '.join(repr(slug) for slug in slugs)}"
             )
+    return problems
+
+
+def representation_conflicts(served: Mapping[str, Iterable[TypeSpec]]) -> list[str]:
+    """The stored types several API versions serve with different specs:
+    `served` maps each version's label to the specs it serves (in order).
+    A stored (json) type's representation is its stored document, the same
+    in every version: a version may serve it under a slug of its own
+    (`TypeSpec.with_slug`), include it or omit it, nothing else
+    (`scrud_django.registration.representation_differences`). One sentence
+    for each version whose spec differs from the first version's serving
+    the type, in order; a computed type's representation is each
+    version's own."""
+    first: dict[str, tuple[str, TypeSpec]] = {}
+    problems = []
+    for label, specs in served.items():
+        for spec in specs:
+            if spec.kind != "json":
+                continue
+            earlier = first.setdefault(spec.resource_type_uri, (label, spec))
+            if earlier[0] == label:
+                continue
+            differing = representation_differences(earlier[1], spec)
+            if differing:
+                problems.append(
+                    f"the stored type {spec.resource_type_uri} is served by "
+                    f"the API versions {earlier[0]!r} and {label!r} with "
+                    f"different {', '.join(differing)}"
+                )
     return problems
 
 

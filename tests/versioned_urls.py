@@ -1,7 +1,9 @@
 """Versions of one scrud ninja API side by side (`tests.versioned`):
 ``v1`` at ``/v1/`` (namespace ``scrud-v1``) and ``v2``, declared as v1
-with its posts and word count replaced, ``tags`` and ``comments/`` added
-and ``notes/`` removed, at ``/x/v2/`` under the outer namespace ``x``
+with its posts and word count replaced, its to-do lists served under the
+slug ``todo-items`` (one type, one IRI, one row: the row keeps v1's slug),
+``tags`` and ``comments/`` added and ``notes/`` removed, at ``/x/v2/``
+under the outer namespace ``x``
 (``x:scrud-v2``); a plain ``NinjaAPI`` at ``/v0/`` (namespace ``legacy``,
 not scrud's); scoped-rbac's semantic documents; and the UI at ``/``."""
 
@@ -33,7 +35,11 @@ V1 = scrud_django.ninja.api(
 V2 = scrud_django.ninja.api(
     version="v2",
     based_on=V1,
-    replace={"posts/": posts_v2, "word-count": word_count_v2},
+    replace={
+        "posts/": posts_v2,
+        "word-count": word_count_v2,
+        "todo-lists": todo_lists_spec.with_slug("todo-items"),
+    },
     add=[tags_spec],
     add_routers={"comments/": comments_v2},
     remove=["notes/"],

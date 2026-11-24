@@ -21,7 +21,7 @@ from django.utils.encoding import force_str
 from django.utils.functional import Promise
 from scoped_rbac import access
 
-from scrud_django.core.types import type_options_for_slug
+from scrud_django.core.types import served_slug, type_options_for_slug
 from scrud_django.headers import get_context_uri_for, get_schema_uri_for
 
 #: The relations and media types of a computed resource's Links, in order.
@@ -113,7 +113,9 @@ def computed_answer(
     ``PermissionDenied``; content that is not a mapping is a ``TypeError``,
     never served."""
     if compute is None:
-        compute = type_options_for_slug(resource_type.slug).compute
+        # The slug the serving version serves the type under (the row's,
+        # outside a version that registered it).
+        compute = type_options_for_slug(served_slug(resource_type)).compute
         if compute is None:
             raise NotImplementedError
     content = compute(request, key)
