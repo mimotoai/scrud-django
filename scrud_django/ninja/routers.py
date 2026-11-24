@@ -5,7 +5,7 @@ import functools
 import inspect
 from contextlib import contextmanager
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.core.paginator import InvalidPage
 from django.http import Http404, HttpResponse, HttpResponseNotAllowed
 from django.utils.cache import patch_vary_headers
@@ -21,6 +21,7 @@ from scrudful.conditional import http_timestamp, quote_etag
 from scrudful.ninja import Entity, ScrudfulRouter, described, scrudful
 
 from scrud_django.core import lists, resources, writes
+from scrud_django.core import urls as core_urls
 from scrud_django.core.bodies import check_body
 from scrud_django.core.collections import collection_context, collection_schema
 from scrud_django.core.errors import precondition_answer
@@ -444,14 +445,24 @@ def api_context(ctx, urls_namespace):
 def _link_namespace(ctx, request):
     """The namespace the links of `ctx`'s API are reversed within when
     `request` was resolved under none (scrudful's HTTP Schema Resource,
-    built in its describe mode, calls them as ``func(None, None)``): a
-    version's full namespace (`ApiContext.full_namespace`, outer ones
-    included: ``x:scrud-v2``), found when a link is built, not while the
-    URLconf imports (``None`` when the request's namespace decides); an
-    unversioned API's short ``urls_namespace``, as before versions."""
+    built in its describe mode, calls them as ``func(None, None)``): the
+    API's full namespace, outer ones included (``x:scrud-v2``), found when a
+    link is built, not while the URLconf imports (``None`` when the
+    request's namespace decides). A version's is
+    `ApiContext.full_namespace`; an unversioned API's is
+    `scrud_django.core.urls.full_namespace` of its ``urls_namespace``, else
+    that short name, as before, when the URLconf routes it in none or
+    several namespaces (the request's namespace deciding there too)."""
+    resolved = getattr(getattr(request, "resolver_match", None), "namespace", "")
     if ctx.version is None:
-        return ctx.urls_namespace
-    if getattr(getattr(request, "resolver_match", None), "namespace", ""):
+        short = ctx.urls_namespace
+        if resolved or not short:
+            return short
+        try:
+            return core_urls.full_namespace(short)
+        except ImproperlyConfigured:
+            return short
+    if resolved:
         return None
     return ctx.full_namespace()
 

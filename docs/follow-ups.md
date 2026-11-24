@@ -2486,16 +2486,24 @@ found from the URLconf when a link is built, outer namespaces included),
 and `core.urls.absolute_reverse` maps a version's short namespace to its
 full one (`core.urls.versioned_namespace`), so a version's HTTP Schema
 Resources name its own routes under any mount and never another version's
-or a global route. An unversioned `api()` keeps its short-namespace
-behaviour, so an unversioned API under an outer namespace still needs
-`api(version=...)` to be described there. A version included twice in one
-namespace is `scrud_django.E010` (naming the version); under two
-namespaces, `scrud_django.E014`. Pinned by
+or a global route. An unversioned `api()` nested under outer namespaces
+is described there too, by the commit "fix(ninja): an unversioned API
+under an outer namespace describes its HSR links there": its closures
+reverse within `core.urls.full_namespace` of its `urls_namespace` (the
+short name, as before, for an API routed at the top level, not yet
+routed, or routed in several namespaces), and `absolute_reverse` treats a
+qualified `namespace=` whose last segment is a noted API's as that API's,
+so a name it lacks raises rather than falling back into another API. A
+flat unversioned API is described exactly as before. A version included
+twice in one namespace is `scrud_django.E010` (naming the version); under
+two namespaces, `scrud_django.E014`. Pinned by
 `tests/test_versioned_links.py::test_hsr_documents_stay_in_the_version`
 (v1 at `/v1/`, v2 at `/x/v2/` under the outer namespace `x`: every link
 target of each list's and item's HTTP Schema Resource is the version's and
-answers 200, the stored type under v2's slug `todo-items` included) and
-`::test_a_versioned_namespace_included_twice_is_e010_not_e014`.
+answers 200, the stored type under v2's slug `todo-items` included),
+`::test_an_unversioned_api_under_outer_namespaces_describes_its_links_there`
+(`tests.nested_api_urls`: an unversioned API at `a:b:inner`, `/a/b/api/`)
+and `::test_a_versioned_namespace_included_twice_is_e010_not_e014`.
 
 <a id="ninja-namespace-fallback-logging"></a>
 ## ninja-namespace-fallback-logging: a link that falls back across namespaces is silent

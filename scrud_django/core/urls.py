@@ -304,9 +304,10 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
     A name neither reverses within is reversed within each namespace an
     API's routes are named in (`api_namespaces`), in turn, unless an API
     serves the request (`serving_api_namespace`, DRF's routes outside any
-    namespace included) or the `namespace` given is a noted one
-    (``NoReverseMatch`` then: a link always points at the API that served
-    the request, never into another): a UI page (resolved in the UI's
+    namespace included) or the `namespace` given is a noted one, by its
+    last segment (an API nested in outer namespaces describes its links in
+    its full one) (``NoReverseMatch`` then: a link always points at the API
+    that served the request, never into another): a UI page (resolved in the UI's
     namespace) or a request with no route links to the API that routes the
     name, a ninja ``api()``'s in a ninja-only project. A request resolved
     outside any namespace counts as DRF's API once DRF's registration noted
@@ -344,7 +345,7 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
         namespaces = api_namespaces()
         if (
             ":" in name
-            or (namespace and namespace in namespaces)
+            or (namespace and namespace.rpartition(":")[2] in namespaces)
             or serving_api_namespace(request) is not _NO_API
         ):
             raise

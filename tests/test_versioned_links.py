@@ -404,3 +404,29 @@ def test_a_versioned_namespace_included_twice_is_e010_not_e014():
     assert errors[0].obj == "scrud-dup"
     assert "API version 'dup'" in errors[0].msg, errors[0].msg
     assert check_api_versions(None) == []
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+def test_an_unversioned_api_under_outer_namespaces_describes_its_links_there(admin):
+    # An unversioned api() nested at a:b:inner (/a/b/api/): its HTTP Schema
+    # Resources, built without a request, name its own routes under that
+    # mount (they were a 500 before: follow-up ninja-hsr-link-targets).
+    from tests.nested_api_urls import API
+
+    for spec in API.scrud_specs:
+        spec.register()
+    base = "http://testserver/a/b/api/"
+    created = _create(admin, "/a/b/api/todos/", {"title": "Chores"})
+    _assert_in(f"{base}todos/", [created["Location"]])
+    listed = admin.get("/a/b/api/todos/")
+    assert listed.status_code == 200, listed.content
+    list_targets = _walk_hsr(admin, base, listed)
+    assert f"{base}collections-json-schema/todos/" in list_targets, list_targets
+    assert f"{base}collections-json-ld/todos/" in list_targets, list_targets
+    item = admin.get(created["Location"])
+    assert item.status_code == 200, item.content
+    _assert_in(base, _link_targets(item).values())
+    item_targets = _walk_hsr(admin, base, item)
+    assert any("/json-schema/" in url for url in item_targets), item_targets
+    assert any("/json-ld/" in url for url in item_targets), item_targets
