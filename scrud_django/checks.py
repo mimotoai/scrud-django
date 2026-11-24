@@ -859,8 +859,9 @@ def check_version_slugs(app_configs, **kwargs):
 def _property_types(schema, root=None, *, _path=(), _seen=()):
     """Every property of the JSON Schema `schema` named ``rbac_context``,
     as ``{"a.b": "string"}`` (its dotted path from the body, its JSON
-    Schema type): local ``$ref``s (also under ``allOf``, as a nested model
-    with a default is written) followed, each once per path."""
+    Schema type): local ``$ref``s (also under ``allOf``, ``anyOf`` and
+    ``oneOf``, as a nested model with a default, or an optional one, is
+    written) followed, each once per path."""
     root = schema if root is None else root
     found = {}
     for name, sub in (schema.get("properties") or {}).items():
@@ -879,8 +880,8 @@ def _property_types(schema, root=None, *, _path=(), _seen=()):
 
 
 def _subschemas(sub, root, seen):
-    """`sub` and what it names by a local ``$ref`` or wraps in ``allOf``, as
-    ``(schema, refs followed)``."""
+    """`sub` and what it names by a local ``$ref`` or wraps in ``allOf``,
+    ``anyOf`` or ``oneOf``, as ``(schema, refs followed)``."""
     yield sub, seen
     ref = sub.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
@@ -888,8 +889,34 @@ def _subschemas(sub, root, seen):
         for part in ref[2:].split("/"):
             target = target.get(part, {}) if isinstance(target, dict) else {}
         yield from _subschemas(target, root, (*seen, ref))
-    for wrapped in sub.get("allOf") or ():
-        yield from _subschemas(wrapped, root, seen)
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        for wrapped in sub.get(keyword) or ():
+            yield from _subschemas(wrapped, root, seen)
+
+
+def _describe_placement(found):
+    return ", ".join(f"{path} ({kind})" for path, kind in sorted(found.items())) or (
+        "none"
+    )
+
+
+def rbac_context_placements(routed):
+    """For each type IRI, the ``rbac_context`` placements
+    (`_property_types`) of the input schema (else schema) of each of the
+    versions in `routed` that registered one: ``{iri: {label: {path:
+    type}}}``."""
+    from scrud_django.core import documents
+
+    result = {}
+    for iri in documents.registered_iris():
+        placed = {}
+        for label, registered in documents.versions_documents(iri).items():
+            document = registered.input_schema or registered.schema
+            if label in routed and document is not None:
+                placed[label] = _property_types(documents.resolved(document))
+        if placed:
+            result[iri] = placed
+    return result
 
 
 def check_rbac_context_versions(app_configs, **kwargs):
@@ -900,11 +927,12 @@ def check_rbac_context_versions(app_configs, **kwargs):
     input_schema=...)``, else their ``schema``): a grant's condition reads
     the body's fields, and ``rbac_context`` is the one every version names
     alike, so one grant answers alike whichever version carries a request.
-    The fields a CEL condition reads are not checked statically.
-    Registered with Django's ``urls`` tag."""
+    A nullable ``rbac_context`` (``str | None``, whose type is the list
+    of its options) is a different type from a plain string. The fields a
+    CEL condition reads are not checked statically. Registered with
+    Django's ``urls`` tag."""
     from django.urls import get_resolver
 
-    from scrud_django.core import documents
     from scrud_django.ninja.versions import built_versions
 
     # Read first: importing the URLconf builds its versions.
@@ -915,21 +943,9 @@ def check_rbac_context_versions(app_configs, **kwargs):
         if _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
     }
     errors = []
-    for iri in documents.registered_iris():
-        placed = {}
-        for label, registered in documents.versions_documents(iri).items():
-            document = registered.input_schema or registered.schema
-            if label not in routed or document is None:
-                continue
-            placed[label] = _property_types(documents.resolved(document))
+    for iri, placed in rbac_context_placements(routed).items():
         if len({tuple(sorted(found.items())) for found in placed.values()}) < 2:
             continue
-
-        def describe(found):
-            return (
-                ", ".join(f"{path} ({kind})" for path, kind in sorted(found.items()))
-                or "none"
-            )
 
         labels = list(placed)
         names = ", ".join(f"'{label}'" for label in labels[:-1])
@@ -938,7 +954,10 @@ def check_rbac_context_versions(app_configs, **kwargs):
                 f"The type {iri} is served by the API versions {names} and "
                 f"'{labels[-1]}' with rbac_context at different places or "
                 "types in their input schemas ("
-                + "; ".join(f"'{label}': {describe(placed[label])}" for label in labels)
+                + "; ".join(
+                    f"'{label}': {_describe_placement(placed[label])}"
+                    for label in labels
+                )
                 + "): a grant's condition reads the same fields in every "
                 "version, so one grant would answer differently.",
                 hint=(

@@ -71,12 +71,11 @@ class ApiContext:
     ) -> None:
         """Register the JSON Schema (`schema`) and JSON-LD context
         (`context`) of the type `iri` as this API generates them, and the
-        JSON Schema of the body it accepts (`input_schema`, which
-        ``scrud_django.E018`` compares across versions, falling back to
-        `schema`; a version's only, never served) (each a
-        mapping, or a callable of no arguments returning one, called each
-        time it is served; ``None``: none), which `schema_link` and
-        `context_link` name. Call it from an own-model router factory,
+        JSON Schema of the body it accepts (`input_schema`: never served,
+        it is what ``scrud_django.E018`` compares across versions, falling
+        back to `schema`). Each is a mapping, or a callable of no
+        arguments returning one, called each time it is served; ``None``:
+        none. `schema_link` and `context_link` name the first two. Call it from an own-model router factory,
         which ``api()`` calls with this context.
 
         A version's are its own (`scrud_django.core.documents`), served at
