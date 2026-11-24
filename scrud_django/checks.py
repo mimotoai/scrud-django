@@ -730,6 +730,101 @@ def check_api_namespaces(app_configs, **kwargs):
     ]
 
 
+def _routed_full_namespaces(counts, short):
+    """The full namespaces (``outer:inner``) of `counts` (`_namespace_counts`)
+    whose last segment is `short`, sorted."""
+    return sorted(full for full in counts if full.rpartition(":")[2] == short)
+
+
+def check_api_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E014``) for each API version
+    (``api(version=...)``, `scrud_django.core.versions.versions`) whose
+    namespace the project's URLconf (``ROOT_URLCONF``) routes under two or
+    more namespaces (``a:scrud-v1`` and ``b:scrud-v1``: which one its links
+    and documents name is undecided), and for each version the URLconf
+    declared (built while it imported,
+    `scrud_django.ninja.versions.declared_in`) but does not route at all.
+    Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.core.versions import versions
+    from scrud_django.ninja.versions import declared_in
+
+    resolver = get_resolver()
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(resolver.url_patterns)
+    errors = []
+    for label, version in versions().items():
+        routed = _routed_full_namespaces(counts, version.urls_namespace)
+        if len(routed) > 1:
+            errors.append(
+                checks.Error(
+                    f"The API version {label!r} (namespace "
+                    f"{version.urls_namespace!r}) is routed under "
+                    f"{len(routed)} namespaces, {', '.join(routed)}: a "
+                    "version is served at one location, which its links and "
+                    "documents name.",
+                    hint=(
+                        "Include each version's api().urls once; serve "
+                        "another location as a version of its own."
+                    ),
+                    obj=label,
+                    id="scrud_django.E014",
+                )
+            )
+        elif not routed and declared_in(label) == resolver.urlconf_name:
+            errors.append(
+                checks.Error(
+                    f"The API version {label!r} (namespace "
+                    f"{version.urls_namespace!r}) is declared by the URLconf "
+                    "but not routed: none of its routes is served, and no "
+                    "link into it reverses.",
+                    hint=(
+                        "Include the version's api().urls in the URLconf, or "
+                        "do not declare it."
+                    ),
+                    obj=label,
+                    id="scrud_django.E014",
+                )
+            )
+    return errors
+
+
+def check_version_slugs(app_configs, **kwargs):
+    """An Error (``scrud_django.E015``) for each slug one API version the
+    project's URLconf (``ROOT_URLCONF``) routes serves twice (two of its
+    types, a type and an own-model router's prefix, or either and a route
+    of scrud's own, ``ninja.api.RESERVED_SLUGS``), and for each type IRI it
+    serves under two slugs (`scrud_django.ninja.versions.slug_conflicts`):
+    within a version, a slug names one resource and a resource one slug.
+    Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.ninja.versions import built_versions, slug_conflicts
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    errors = []
+    for label, built in built_versions().items():
+        if not _routed_full_namespaces(counts, built.scrud_context.urls_namespace):
+            continue
+        for problem in slug_conflicts(
+            built.scrud_specs, built.scrud_declaration.routers
+        ):
+            errors.append(
+                checks.Error(
+                    f"In the API version {label!r}, {problem}.",
+                    hint=(
+                        "Give each type and each router of a version a slug "
+                        "of its own, and each type IRI one slug."
+                    ),
+                    obj=label,
+                    id="scrud_django.E015",
+                )
+            )
+    return errors
+
+
 #: The routes of the built-in types the links of a DRF-registered type
 #: reverse by bare name (its schema and context), which
 #: ``scrud_django.drf.urls`` routes.

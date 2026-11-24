@@ -27,7 +27,9 @@ from scrud_django.ninja.routers import (
     _resource_type,
     _serving_api,
     _wrap_patterns,
+    api_context,
 )
+from scrud_django.ninja.versions import ApiContext
 from scrud_django.registration import TypeSpec
 
 #: The methods a computed route serves; any other is a 405 (after the
@@ -51,7 +53,12 @@ views do. Any method but GET, HEAD and OPTIONS is a 405.""",
 }
 
 
-def computed_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> Router:
+def computed_router(
+    spec: TypeSpec,
+    *,
+    ctx: ApiContext | None = None,
+    urls_namespace: str | None = None,
+) -> Router:
     """A router serving `spec`'s computed type at ``"/{slug}/"`` (named
     ``<slug>-detail``; no list), as ``ComputedResourceViewSet`` serves it, to
     an authenticated requester only (DRF's ``IsAuthenticated``; the
@@ -60,8 +67,10 @@ def computed_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> Rou
     - GET and HEAD: the content `spec`'s ``compute`` gives for the key and
       the requester (``core.computed.computed_answer``), with its strong
       ETag, a 304 for an ``If-None-Match`` naming it, and the type's schema
-      and context ``Link`` (within the serving API's namespace,
-      `urls_namespace` without a request);
+      and context ``Link`` (within the serving API's namespace, that of
+      `ctx`, the API's context, without a request; `urls_namespace` alone
+      stands for an unversioned API's, as ``routers.type_router`` takes
+      it);
     - OPTIONS: the DRF view's metadata (`COMPUTED_OPTIONS`), a CORS
       preflight's too, as the DRF view answers it;
     - any other method: 405, once the requester is authenticated (the API
@@ -71,6 +80,7 @@ def computed_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> Rou
     Resource). Every operation passes `entry` first. The API gives every
     answer the DRF view's ``Allow`` (``routers.as_drf_api_views``) and varies
     it on ``Accept`` (``routers.vary_on_accept``)."""
+    ctx = api_context(ctx, urls_namespace)
     router = Router()
     router.add_decorator(entry, mode="view")
     router.add_decorator(_noting_serving_api, mode="view")
@@ -95,7 +105,7 @@ def computed_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> Rou
             response = _serving_api(request).create_response(
                 request, served_content(content), status=200
             )
-            link = computed_link(request, rtype, namespace=urls_namespace)
+            link = computed_link(request, rtype, namespace=ctx.urls_namespace)
             if link:
                 response["Link"] = link
         response["ETag"] = etag

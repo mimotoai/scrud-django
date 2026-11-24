@@ -13,6 +13,7 @@ class ScrudConfig(AppConfig):
 
         from scrud_django.checks import (
             check_api_namespaces,
+            check_api_versions,
             check_base_url_for_ninja,
             check_context_drift,
             check_default_policy_conditions,
@@ -23,6 +24,7 @@ class ScrudConfig(AppConfig):
             check_list_filters,
             check_overlong_contexts,
             check_stored_workflow_policies,
+            check_version_slugs,
             check_workflow_action_types,
             check_workflow_actions,
             check_write_routing,
@@ -39,6 +41,8 @@ class ScrudConfig(AppConfig):
         checks.register(check_isolation_level, checks.Tags.database)
         checks.register(check_list_filters, checks.Tags.urls)
         checks.register(check_api_namespaces, checks.Tags.urls)
+        checks.register(check_api_versions, checks.Tags.urls)
+        checks.register(check_version_slugs, checks.Tags.urls)
         checks.register(check_drf_registrations_routed, checks.Tags.urls)
         checks.register(
             check_drf_settings_on_ninja, checks.Tags.urls, checks.Tags.security

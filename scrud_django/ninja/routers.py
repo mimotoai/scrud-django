@@ -28,6 +28,7 @@ from scrud_django.core.types import SAFE_METHODS, mark_route, requirement_for
 from scrud_django.core.urls import absolute_reverse
 from scrud_django.ninja import negotiation
 from scrud_django.ninja.entry import entry
+from scrud_django.ninja.versions import ApiContext
 from scrud_django.registration import (
     TypeSpec,
     get_resource_type_for,
@@ -112,16 +113,23 @@ DRF_PARSES = (
 )
 
 
-def type_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> ScrudfulRouter:
+def type_router(
+    spec: TypeSpec,
+    *,
+    ctx: ApiContext | None = None,
+    urls_namespace: str | None = None,
+) -> ScrudfulRouter:
     """A router serving the resources of `spec`'s type: its list route
     ``"/"`` (named ``<slug>-list``), GET and HEAD (a page of the list) and
     POST (a create), and its detail route ``"/{slug}/"`` (named
     ``<slug>-detail``), GET and HEAD, PUT and DELETE, as the DRF routes serve
     them (PATCH is not routed: 405). The type is read per request, by its
-    slug, so a deferred registration is served as on DRF. Build one per API:
-    a ninja router is mounted on one API only; `urls_namespace` is that
-    API's, which the links its HTTP Schema Resource describes (without a
-    request) are reversed in.
+    slug, so a deferred registration is served as on DRF. Build one per API
+    (per version: its link closures are the version's): `ctx` is that
+    API's context (`scrud_django.ninja.versions.ApiContext`), whose
+    namespace the links its HTTP Schema Resource describes (without a
+    request) are reversed in; `urls_namespace` alone stands for the context
+    of an unversioned API in it (``None``: no namespace).
 
     A type whose hooks name the methods it serves (``TypeOptions.methods``:
     a UI branch version's, GET, HEAD and OPTIONS) has routes for those
@@ -144,12 +152,13 @@ def type_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> Scrudfu
     responses on ``Accept`` (`vary_on_accept`) and answers its errors as
     uniform errors are for each request
     (`scrud_django.ninja.errors.answer_natively_when_off`)."""
+    ctx = api_context(ctx, urls_namespace)
     router = ScrudfulRouter()
     router.add_decorator(entry, mode="view")
     router.add_decorator(_noting_serving_api, mode="view")
     slug = spec.slug
     url_name = f"{slug}-detail"
-    item = _item_operation_options(spec, urls_namespace)
+    item = _item_operation_options(spec, ctx)
     list_name = f"{slug}-list"
     served = _served_methods(spec)
 
@@ -162,7 +171,7 @@ def type_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> Scrudfu
         return router.api_operation(methods, path, **kwargs)
 
     @operation(["GET", "HEAD"], "/", url_name=list_name, operation_id=f"{slug}_list")
-    @described(_collection_entity(spec, urls_namespace))
+    @described(_collection_entity(spec, ctx))
     def list_resources(request, response: HttpResponse):
         rtype = _resource_type(request, spec)
         requirement = requirement_for(rtype)
@@ -189,7 +198,7 @@ def type_router(spec: TypeSpec, *, urls_namespace: str | None = None) -> Scrudfu
         return lists.list_body(request, rtype, page)
 
     @operation(["POST"], "/", url_name=list_name, operation_id=f"{slug}_create")
-    @described(_item_entity(spec, urls_namespace))
+    @described(_item_entity(spec, ctx))
     def create(request):
         rtype = _resource_type(request, spec)
         requirement = requirement_for(rtype)
@@ -415,14 +424,25 @@ def _method_not_allowed(api, view):
     return answered
 
 
-def _collection_entity(spec, urls_namespace):
+def api_context(ctx, urls_namespace):
+    """`ctx`, else the context of an unversioned API named in
+    `urls_namespace` (``None``: none); ``TypeError`` for both."""
+    if ctx is not None:
+        if urls_namespace is not None:
+            raise TypeError("Pass ctx or urls_namespace, not both.")
+        return ctx
+    return ApiContext(version=None, urls_namespace=urls_namespace)
+
+
+def _collection_entity(spec, ctx):
     """The entity of `spec`'s list body: the collection documents' Links
-    (`collections_router`), within the serving API's namespace."""
+    (`collections_router`), within the serving API's namespace (`ctx`'s
+    without a request)."""
 
     def link(name):
         def target(request, obj):
             return absolute_reverse(
-                name, args=[spec.slug], request=request, namespace=urls_namespace
+                name, args=[spec.slug], request=request, namespace=ctx.urls_namespace
             )
 
         return target
@@ -433,13 +453,13 @@ def _collection_entity(spec, urls_namespace):
     )
 
 
-def _item_entity(spec, urls_namespace):
+def _item_entity(spec, ctx):
     """The entity of a resource of `spec`'s type (a create's answer): its
     type's schema and JSON-LD context Links."""
 
     def targets(request):
         return resources.item_link_targets(
-            request, _resource_type(request, spec), namespace=urls_namespace
+            request, _resource_type(request, spec), namespace=ctx.urls_namespace
         )
 
     return Entity(
@@ -529,7 +549,7 @@ def _item_write(request, spec, obj, body):
     )
 
 
-def _item_operation_options(spec, urls_namespace):
+def _item_operation_options(spec, ctx):
     """The ``@scrudful`` arguments of `spec`'s item operations."""
 
     def before(request, **path_params):
@@ -575,7 +595,7 @@ def _item_operation_options(spec, urls_namespace):
 
     def targets(request):
         return resources.item_link_targets(
-            request, _resource_type(request, spec), namespace=urls_namespace
+            request, _resource_type(request, spec), namespace=ctx.urls_namespace
         )
 
     def schema_link(request, obj):

@@ -144,12 +144,15 @@ _full_lock = threading.Lock()
 
 def _urlconf_importing(resolver) -> bool:
     """Whether the resolver's URLconf module is imported but not finished
-    (it has no ``urlpatterns`` yet): a call made from inside it."""
+    (it has no ``urlpatterns`` yet): a call made from inside it. Read from
+    the module's namespace, not with ``getattr``: a URLconf that builds its
+    ``urlpatterns`` in a module ``__getattr__`` on first use is not
+    finished until it has, and asking it would build it again."""
     name = resolver.urlconf_name
     if not isinstance(name, str):
         return False
     module = sys.modules.get(name)
-    return module is not None and not hasattr(module, "urlpatterns")
+    return module is not None and "urlpatterns" not in vars(module)
 
 
 def full_namespace(short: str) -> str:

@@ -24,3 +24,14 @@ class Article(models.Model):
     title = models.CharField(max_length=200, default="")
     state = models.CharField(max_length=20, default="draft")
     rbac_context = models.CharField(max_length=255, default="")
+
+
+class Post(models.Model):
+    """A model of an adopter's own, served by every version of
+    ``tests.versioned_urls`` through its own-model router factories
+    (`tests.versioned`), each representing it its own way."""
+
+    title = models.CharField(max_length=200, default="")
+    body = models.TextField(default="")
+    state = models.CharField(max_length=20, default="draft")
+    rbac_context = models.CharField(max_length=255, default="")
