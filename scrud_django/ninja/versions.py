@@ -245,34 +245,67 @@ class ScrudNinjaAPI(ninja.NinjaAPI):
     def urls_namespace(self, value: str) -> None:
         self._scrud_urls_namespace = value
 
+    def get_openapi_schema(self, *, path_prefix=None, path_params=None):
+        """ninja's OpenAPI document, with ``deprecated: true`` on every
+        operation of a deprecated version."""
+        schema = super().get_openapi_schema(
+            path_prefix=path_prefix, path_params=path_params
+        )
+        if self.scrud_version is not None and self.scrud_version.deprecated:
+            for item in schema["paths"].values():
+                for operation in item.values():
+                    # A path item's operations carry "responses"; its other
+                    # keys (shared parameters, a summary) are not operations.
+                    if isinstance(operation, dict) and "responses" in operation:
+                        operation["deprecated"] = True
+        return schema
+
 
 def serve_version(api: ScrudNinjaAPI) -> None:
     """Have every URL pattern of the versioned `api` (its operations, its
     405s, its HTTP Schema Resources, its docs) answer serving its version's
-    label (`scrud_django.core.versions.serving_as`). Call it after every
-    other wrapping but the route marks
-    (``routers.mark_core_routes``, which mark the outermost view), before
-    ``api.urls`` is read."""
-    label = api.scrud_version.label
+    label (`scrud_django.core.versions.serving_as`), and, when the version
+    is deprecated, carrying its ``Deprecation``, ``Sunset`` and ``Link``
+    headers (`ApiVersion.headers`). Call it after every other wrapping but
+    the route marks (``routers.mark_core_routes``, which mark the outermost
+    view), before ``api.urls`` is read.
+
+    Not covered: Django's 404 for a path that matches no route of the
+    version, and an exception that escapes as a 500 outside DEBUG: neither
+    reaches a pattern's callback as a return value."""
+    version = api.scrud_version
+    label = version.label
+    headers = version.headers()
     get_urls = api._get_urls
 
     @functools.wraps(get_urls)
     def _get_urls():
         patterns = get_urls()
         for pattern in patterns:
-            pattern.callback = _serving(pattern.callback, label)
+            pattern.callback = _serving(pattern.callback, label, headers)
         return patterns
 
     api._get_urls = _get_urls
 
 
-def _serving(view, label):
+def _serving(view, label, headers):
     @functools.wraps(view)
     def served(request, *args, **kwargs):
         with serving_as(label):
-            return view(request, *args, **kwargs)
+            response = view(request, *args, **kwargs)
+        for name, value in headers:
+            _add_header(response, name, value)
+        return response
 
     return served
+
+
+def _add_header(response, name, value):
+    """Set the header `name` on `response`; a ``Link`` is appended, with
+    ``", "``, to the relations it already carries."""
+    if name == "Link" and response.headers.get("Link"):
+        value = f"{response.headers['Link']}, {value}"
+    response.headers[name] = value
 
 
 def router_slug(prefix: str) -> str:

@@ -17,6 +17,7 @@ its representation gives them (v2's ``headline`` and ``status``)."""
 
 import functools
 import hashlib
+from datetime import UTC, datetime
 
 from django.http import HttpResponse, JsonResponse
 from ninja import Router, Schema
@@ -47,6 +48,12 @@ NOTE = "tests://VersionedNote"
 FOLDER = "tests://Folder"
 TAG = "tests://Tag"
 WORD_COUNT = "tests://WordCount"
+
+#: The deprecation of v1 in `tests.deprecated_urls`.
+DEPRECATED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+SUNSET_AT = datetime(2027, 6, 1, tzinfo=UTC)
+DEPRECATION_LINK = "https://example.org/docs/v1-deprecation"
+SUNSET_LINK = "https://example.org/docs/v1-sunset"
 
 
 def _stored_documents(iri, title, *properties):
