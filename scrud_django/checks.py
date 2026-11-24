@@ -3,6 +3,7 @@
 from django.core import checks
 
 from scrud_django.conf import DefaultWorkflowPolicies
+from scrud_django.core.urls import _namespace_counts
 
 HINT = 'Fix SCRUD_WORKFLOW["DEFAULT_WORKFLOW_POLICIES"].'
 
@@ -688,24 +689,6 @@ def check_list_filters(app_configs, **kwargs):
     from django.urls import get_resolver
 
     return list_filter_errors(get_resolver().url_patterns)
-
-
-def _namespace_counts(patterns, outer="", counts=None):
-    """How many includes of the URL `patterns` (walked recursively) are named
-    each namespace, qualified by the namespaces they are nested in
-    (``outer:inner``), as Django reverses them."""
-    from django.urls import URLResolver
-
-    counts = {} if counts is None else counts
-    for entry in patterns:
-        if not isinstance(entry, URLResolver):
-            continue
-        namespace = outer
-        if entry.namespace:
-            namespace = f"{outer}:{entry.namespace}" if outer else entry.namespace
-            counts[namespace] = counts.get(namespace, 0) + 1
-        _namespace_counts(entry.url_patterns, namespace, counts)
-    return counts
 
 
 def check_api_namespaces(app_configs, **kwargs):

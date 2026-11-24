@@ -1,11 +1,13 @@
 """Links without DRF: the absolute URL of a named route, and where each
 type's API routes are (`note_api_routes`, `api_route_name`, `api_reverse`)."""
 
+import sys
 import threading
 from collections.abc import Iterable
 from typing import Literal
 
-from django.urls import NoReverseMatch
+from django.core.exceptions import ImproperlyConfigured
+from django.urls import NoReverseMatch, URLResolver, get_resolver
 from django.urls import reverse as path_reverse
 
 from scrud_django import reverse
@@ -106,12 +108,91 @@ def serving_api_namespace(request):
     a ninja ``api()``'s ``urls_namespace``, or ``None`` for a route outside
     any namespace once DRF's registration noted that (``None``) one;
     `_NO_API` for a request resolved elsewhere (the UI's ``scrud_ui``, the
-    studio's ``scrud-studio``, a namespace no API noted) or not resolved."""
+    studio's ``scrud-studio``, a namespace no API noted) or not resolved.
+    Noted names are short; an API nested under outer includes resolves in
+    ``outer:inner``, so the last segment is the one compared."""
     match = getattr(request, "resolver_match", None)
     if match is None:
         return _NO_API
     namespace = getattr(match, "namespace", "") or None
-    return namespace if namespace in api_namespaces() else _NO_API
+    if namespace is None:
+        return None if None in api_namespaces() else _NO_API
+    short = namespace.rpartition(":")[2]
+    return short if short in api_namespaces() else _NO_API
+
+
+def _namespace_counts(patterns, outer="", counts=None):
+    """How many includes of the URL `patterns` (walked recursively) are named
+    each namespace, qualified by the namespaces they are nested in
+    (``outer:inner``), as Django reverses them."""
+    counts = {} if counts is None else counts
+    for entry in patterns:
+        if not isinstance(entry, URLResolver):
+            continue
+        namespace = outer
+        if entry.namespace:
+            namespace = f"{outer}:{entry.namespace}" if outer else entry.namespace
+            counts[namespace] = counts.get(namespace, 0) + 1
+        _namespace_counts(entry.url_patterns, namespace, counts)
+    return counts
+
+
+# The resolver the answers below were found in, and them by short name.
+_full_cache: tuple[object, dict[str, str]] | None = None
+_full_lock = threading.Lock()
+
+
+def _urlconf_importing(resolver) -> bool:
+    """Whether the resolver's URLconf module is imported but not finished
+    (it has no ``urlpatterns`` yet): a call made from inside it."""
+    name = resolver.urlconf_name
+    if not isinstance(name, str):
+        return False
+    module = sys.modules.get(name)
+    return module is not None and not hasattr(module, "urlpatterns")
+
+
+def full_namespace(short: str) -> str:
+    """The full namespace (``outer:inner``) the short API namespace `short`
+    is routed in by the URLconf in use, found by walking it. Answers are
+    cached per resolver, so a swapped ``ROOT_URLCONF`` is walked afresh. A
+    call made while the URLconf is still importing answers `short` and
+    caches nothing. ``ImproperlyConfigured`` when none or several routed
+    namespaces end in `short`."""
+    global _full_cache
+    resolver = get_resolver()
+    if _urlconf_importing(resolver):
+        return short
+    with _full_lock:
+        if _full_cache is None or _full_cache[0] is not resolver:
+            _full_cache = (resolver, {})
+        found = _full_cache[1].get(short)
+    if found is not None:
+        return found
+    matches = [
+        full
+        for full in _namespace_counts(resolver.url_patterns)
+        if full.rpartition(":")[2] == short
+    ]
+    if len(matches) != 1:
+        raise ImproperlyConfigured(
+            f"The URLconf routes {len(matches)} namespaces ending in "
+            f"{short!r} ({matches}); expected exactly one."
+        )
+    with _full_lock:
+        if _full_cache is not None and _full_cache[0] is resolver:
+            _full_cache[1][short] = matches[0]
+    return matches[0]
+
+
+def known_full_namespace(short: str) -> str:
+    """The answer `full_namespace` cached for `short` under the URLconf in
+    use, else `short`. It never walks the URLconf."""
+    with _full_lock:
+        cache = _full_cache
+    if cache is not None and cache[0] is get_resolver():
+        return cache[1].get(short, short)
+    return short
 
 
 def _reverses(name, args) -> bool:

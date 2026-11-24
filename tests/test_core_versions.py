@@ -1,0 +1,169 @@
+"""The version registry, the serving label and full-namespace discovery."""
+
+from datetime import UTC, datetime
+
+import pytest
+from django.core.exceptions import ImproperlyConfigured
+from django.test import RequestFactory
+from django.urls import resolve
+
+from scrud_django.core import urls as core_urls
+from scrud_django.core import versions as versions_module
+from scrud_django.core.versions import (
+    ApiVersion,
+    register_version,
+    serving_as,
+    serving_label,
+    version_for_namespace,
+    versions,
+)
+
+
+@pytest.fixture
+def clean_registry(monkeypatch):
+    monkeypatch.setattr(versions_module, "_versions", {})
+
+
+def test_a_deprecated_versions_headers():
+    v = ApiVersion(
+        "v1",
+        "scrud-v1",
+        deprecated=datetime(2027, 1, 1, tzinfo=UTC),
+        sunset=datetime(2027, 6, 30, tzinfo=UTC),
+        deprecation_link="https://example.org/deprecation",
+    )
+    assert v.headers() == [
+        ("Deprecation", "@1798761600"),
+        ("Sunset", "Wed, 30 Jun 2027 00:00:00 GMT"),
+        (
+            "Link",
+            '<https://example.org/deprecation>; rel="deprecation"; type="text/html"',
+        ),
+    ]
+
+
+def test_a_sunset_link_follows_the_deprecation_link():
+    v = ApiVersion(
+        "v1",
+        "scrud-v1",
+        deprecated=datetime(2027, 1, 1, tzinfo=UTC),
+        sunset=datetime(2027, 6, 30, tzinfo=UTC),
+        deprecation_link="https://example.org/d",
+        sunset_link="https://example.org/s",
+    )
+    assert [h for h in v.headers() if h[0] == "Link"] == [
+        ("Link", '<https://example.org/d>; rel="deprecation"; type="text/html"'),
+        ("Link", '<https://example.org/s>; rel="sunset"; type="text/html"'),
+    ]
+
+
+def test_a_version_not_deprecated_has_no_headers():
+    assert ApiVersion("v1", "scrud-v1").headers() == []
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"deprecated": datetime(2027, 1, 1)},  # naive
+        {"sunset": datetime(2027, 1, 1, tzinfo=UTC)},  # sunset alone
+        {
+            "deprecated": datetime(2027, 2, 1, tzinfo=UTC),
+            "sunset": datetime(2027, 1, 1, tzinfo=UTC),
+        },
+        {
+            "sunset_link": "https://example.org/s",
+            "deprecated": datetime(2027, 1, 1, tzinfo=UTC),
+        },
+        {"deprecation_link": "https://example.org/d"},
+    ],
+)
+def test_a_misconfigured_version_is_refused(kwargs):
+    with pytest.raises(ImproperlyConfigured):
+        ApiVersion("v1", "scrud-v1", **kwargs)
+
+
+@pytest.mark.parametrize("label", ["", "V1", "-v1", "v 1", "v/1"])
+def test_a_bad_label_is_refused(label):
+    with pytest.raises(ImproperlyConfigured):
+        ApiVersion(label, "scrud-v1")
+
+
+def test_a_label_keeps_its_namespace(clean_registry):
+    register_version(ApiVersion("v1", "scrud-v1"))
+    replacement = ApiVersion(
+        "v1", "scrud-v1", deprecated=datetime(2027, 1, 1, tzinfo=UTC)
+    )
+    register_version(replacement)
+    assert versions()["v1"] is replacement
+    assert version_for_namespace("scrud-v1") is replacement
+    assert version_for_namespace("nope") is None
+    with pytest.raises(ImproperlyConfigured, match="scrud-v1.*other|other.*scrud-v1"):
+        register_version(ApiVersion("v1", "other"))
+
+
+def test_versions_keep_registration_order(clean_registry):
+    register_version(ApiVersion("v2", "n2"))
+    register_version(ApiVersion("v1", "n1"))
+    assert list(versions()) == ["v2", "v1"]
+
+
+def test_serving_as_nests_and_restores():
+    assert serving_label() is None
+    with serving_as("v1"):
+        assert serving_label() == "v1"
+        with serving_as("v2"):
+            assert serving_label() == "v2"
+        assert serving_label() == "v1"
+    assert serving_label() is None
+
+
+def test_serving_as_restores_after_an_error():
+    with pytest.raises(RuntimeError):
+        with serving_as("v1"):
+            raise RuntimeError
+    assert serving_label() is None
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+def test_a_nested_namespace_is_found_in_full():
+    assert core_urls.known_full_namespace("inner") == "inner"
+    assert core_urls.full_namespace("inner") == "a:b:inner"
+    assert core_urls.known_full_namespace("inner") == "a:b:inner"
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+def test_an_unknown_namespace_is_refused():
+    with pytest.raises(ImproperlyConfigured):
+        core_urls.full_namespace("nowhere")
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.two_ninja_apis_urls")
+def test_the_answer_follows_the_urlconf_in_use():
+    assert core_urls.full_namespace("ninja-a") == "ninja-a"
+    assert core_urls.known_full_namespace("inner") == "inner"
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+def test_a_nested_unversioned_api_is_recognised_as_serving():
+    core_urls.full_namespace("inner")  # builds the URLconf, noting the API
+    request = RequestFactory().get("/a/b/api/services/")
+    request.resolver_match = resolve("/a/b/api/services/")
+    assert request.resolver_match.namespace == "a:b:inner"
+    assert core_urls.serving_api_namespace(request) == "inner"
+
+
+def test_a_call_while_the_urlconf_imports_answers_the_short_name(monkeypatch):
+    import sys
+    import types
+
+    partial = types.ModuleType("tests._importing_urls")  # no urlpatterns yet
+    monkeypatch.setitem(sys.modules, "tests._importing_urls", partial)
+    resolver = types.SimpleNamespace(urlconf_name="tests._importing_urls")
+    monkeypatch.setattr(core_urls, "get_resolver", lambda *a: resolver)
+    monkeypatch.setattr(core_urls, "_full_cache", None)
+    assert core_urls.full_namespace("inner") == "inner"
+    assert core_urls._full_cache is None
