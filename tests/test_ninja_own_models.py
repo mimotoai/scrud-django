@@ -16,7 +16,10 @@ from scoped_rbac import access
 from scrud_django.core import transitions
 from scrud_django.core.authz import _workflow_authorized
 from scrud_django.core.signals import scrud_post_delete, scrud_post_save
-from scrud_django.exceptions import HiddenWorkflowTransitionError
+from scrud_django.exceptions import (
+    CheckedBodyMismatch,
+    HiddenWorkflowTransitionError,
+)
 from scrud_django.ninja import ModelWorkflow, workflow_check
 from scrud_django.ninja.errors import PROBLEM_JSON
 from scrud_django.registration import (
@@ -575,12 +578,14 @@ def test_a_model_in_no_context_reports_under_the_default_policy(
     assert kwargs["transition_error"] is None
 
 
-def test_a_save_writing_other_than_the_checked_values_warns(
+def test_a_save_writing_other_than_the_checked_values_is_refused(
     calls, django_capture_on_commit_callbacks, caplog
 ):
     # The workflow check passed draft -> published; the router's save (or a
-    # Model.save override) writes archived instead, which the checked save
-    # does not log at pre-save: the toolkit logs it once the row is saved.
+    # Model.save override) writes archived instead. Until 0.18 that was
+    # saved and logged as a skipped check; the checked body must be the
+    # saved body now: CheckedBodyMismatch, the write rolled back, nothing
+    # sent and nothing logged.
     workflow = own_models().ARTICLE_WORKFLOW
     request = put_request(assign_role(WRITER, "a"))
     article = draft_in_a()
@@ -592,27 +597,46 @@ def test_a_save_writing_other_than_the_checked_values_warns(
 
     with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
         with django_capture_on_commit_callbacks(execute=True):
+            with pytest.raises(CheckedBodyMismatch) as raised:
+                workflow.save_checked(
+                    request,
+                    instance=article,
+                    values={"state": "published"},
+                    save=archived,
+                )
+    assert f"tests.Article pk {article.pk}" in str(raised.value)
+    assert "differs in state" in str(raised.value)
+    assert raised.value.status_code == 500
+    assert raised.value.saved["state"] == "archived"
+    assert raised.value.checked["state"] == "published"
+    assert [r for r in caplog.records if r.name == "scrud_django.workflow"] == []
+    assert Article.objects.get(pk=article.pk).state == "draft"
+    assert calls == []
+    # The request's workflow mark is consumed all the same.
+    assert not _workflow_authorized(request, type_iri=ARTICLE, stored_pk=article.pk)
+
+
+def test_a_save_writing_another_checked_value_in_the_same_state_is_refused(
+    calls, django_capture_on_commit_callbacks
+):
+    # The same transitions (draft -> draft), another title than the checked
+    # one: the saved body is not the checked body.
+    workflow = own_models().ARTICLE_WORKFLOW
+    request = put_request(assign_role(WRITER, "a"))
+    article = draft_in_a()
+
+    def retitled():
+        article.title = "not checked"
+        article.save()
+        return article
+
+    with django_capture_on_commit_callbacks(execute=True):
+        with pytest.raises(CheckedBodyMismatch, match="differs in title"):
             workflow.save_checked(
-                request,
-                instance=article,
-                values={"state": "published"},
-                save=archived,
+                request, instance=article, values={"title": "u"}, save=retitled
             )
-    found = [
-        record.getMessage()
-        for record in caplog.records
-        if record.name == "scrud_django.workflow" and record.levelno == logging.WARNING
-    ]
-    assert len(found) == 1, found
-    assert found[0].startswith(
-        f"Saving tests.Article pk {article.pk} of tests://Article skipped the "
-        "workflow check, which it fails in context 'a'"
-    )
-    # Saved, and reported as for a resource: the signal names the error.
-    assert Article.objects.get(pk=article.pk).state == "archived"
-    [(_, kwargs)] = calls
-    assert kwargs["transition_data"] is None
-    assert kwargs["transition_error"] is not None
+    assert Article.objects.get(pk=article.pk).title == "t"
+    assert calls == []
 
 
 def test_a_save_must_return_one_instance(calls, django_capture_on_commit_callbacks):
@@ -667,9 +691,10 @@ def test_an_own_model_create_sends_the_checked_decision(writer, reported):
     assert decision.transition_data.transition == "__INITIALIZE__"
 
 
-def test_an_own_model_save_that_wrote_another_state_sends_the_recomputed_decision(
-    reported, caplog
-):
+def test_an_own_model_save_that_wrote_another_state_sends_nothing(reported, caplog):
+    # Until 0.18 the decision recomputed from the saved state (checked
+    # false) was sent and the invalid context logged; the save is refused
+    # now (CheckedBodyMismatch), so nothing is sent or logged.
     workflow = own_models().ARTICLE_WORKFLOW
     request = put_request(assign_role(WRITER, "a"))
     article = draft_in_a()
@@ -680,25 +705,13 @@ def test_an_own_model_save_that_wrote_another_state_sends_the_recomputed_decisio
         return article
 
     with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
-        workflow.save_checked(
-            request, instance=article, values={"state": "published"}, save=archived
-        )
-    [kwargs] = reported
-    decision = kwargs["decision"]
-    assert decision.checked is False
-    assert decision.proposed["state"] == "archived"
-    # The saved state (draft -> archived) is invalid in context "a": no
-    # transition there, and the error is the one reported.
-    assert dict(kwargs["transitions"]) == {"a": None}
-    assert set(decision.errors) == {"a"}
-    assert kwargs["transition_error"] is decision.errors["a"]
-    assert kwargs["transitions"] == decision.transitions
-    assert kwargs["transition_data"] is None
-    assert kwargs["transition_error"] is not None
-    assert any(
-        r.name == "scrud_django.workflow" and r.levelno == logging.WARNING
-        for r in caplog.records
-    )
+        with pytest.raises(CheckedBodyMismatch):
+            workflow.save_checked(
+                request, instance=article, values={"state": "published"}, save=archived
+            )
+    assert reported == []
+    assert [r for r in caplog.records if r.name == "scrud_django.workflow"] == []
+    assert Article.objects.get(pk=article.pk).state == "draft"
 
 
 def test_an_own_model_update_leaving_a_context_sends_the_checked_decision(reported):
@@ -752,14 +765,15 @@ def test_an_own_model_superuser_override_is_reported_and_logged(
     assert decision.get("a").overridden.message in message
 
 
-def test_an_own_model_override_whose_save_drifted_sends_the_recomputed_decision(
+def test_an_own_model_override_whose_save_drifted_is_refused(
     admin_login, reported, caplog
 ):
     # The superuser's override checked draft -> archived in "a" (refused by
     # the policy); the save wrote another invalid state there (draft ->
-    # bogus): another error than the one overridden, so another write. The
-    # recompute is sent, unchecked, and the context logged as a skipped
-    # check, not as an override.
+    # bogus): another write than the one overridden. Until 0.18 the
+    # recompute was sent, unchecked, and logged as a skipped check; it is
+    # refused now (CheckedBodyMismatch), and neither the override nor a
+    # skipped check is logged.
     workflow = own_models().ARTICLE_WORKFLOW
     request = put_request(admin_login)
     article = draft_in_a()
@@ -770,19 +784,13 @@ def test_an_own_model_override_whose_save_drifted_sends_the_recomputed_decision(
         return article
 
     with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
-        workflow.save_checked(
-            request, instance=article, values={"state": "archived"}, save=bogus
-        )
-    [kwargs] = reported
-    decision = kwargs["decision"]
-    assert decision.checked is False
-    assert decision.proposed["state"] == "bogus"
-    assert decision.overrides == ()
-    assert dict(kwargs["transitions"]) == {"a": None}
-    assert set(decision.errors) == {"a"}
-    records = [r for r in caplog.records if r.name == "scrud_django.workflow"]
-    assert [r.levelno for r in records] == [logging.WARNING]
-    assert "skipped the workflow check" in records[0].getMessage()
+        with pytest.raises(CheckedBodyMismatch, match="differs in state"):
+            workflow.save_checked(
+                request, instance=article, values={"state": "archived"}, save=bogus
+            )
+    assert reported == []
+    assert [r for r in caplog.records if r.name == "scrud_django.workflow"] == []
+    assert Article.objects.get(pk=article.pk).state == "draft"
 
 
 @pytest.fixture

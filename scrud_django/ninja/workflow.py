@@ -12,8 +12,17 @@ and object checks run inside `ModelWorkflow.covering` (scoped-rbac's hooks
 wrapped with `ModelWorkflow.covered`), so that a grant conditioned on the
 ``scrud_workflow`` operator allows the writes the workflow check covers, as
 on scrud's resource routes.
+
+Any other ninja route (a hand-written API's, such as a plain ``NinjaAPI``
+serving a legacy version beside scrud's) writes the model through
+`ModelWorkflow.write` and `ModelWorkflow.delete`, which make the RBAC checks
+a scrud own-model route makes for that write (a create as a POST to the
+list, an update as a PUT to the item, whatever the route's method) and then
+the checked save or delete, raising the same errors, for the route to answer
+in its own shapes.
 """
 
+import contextlib
 import copy
 import functools
 from collections.abc import Callable, Mapping, Sequence
@@ -25,8 +34,11 @@ import pydantic
 from django.db import router, transaction
 from django.db.models import Model, QuerySet
 from scoped_rbac import access
+from scoped_rbac.ninja import authorize_write, default_contexts_from, resolve_user
 from scoped_rbac.ninja import save_checked as rbac_save_checked
+from scoped_rbac.policy import Permission
 
+from scrud_django.core import transitions
 from scrud_django.core.authz import _consume_workflow_mark, request_actor
 from scrud_django.core.decisions import same_transitions
 from scrud_django.core.resources import COVERED_ITEM_METHOD, COVERED_LIST_METHOD
@@ -40,12 +52,12 @@ from scrud_django.core.transitions import (
     checked_save,
     govern,
     log_overrides,
-    log_skipped_check,
     transitions_between,
 )
-from scrud_django.core.versions import serving_label
+from scrud_django.core.versions import serving_as, serving_label
 from scrud_django.core.workflow import Create, Update, authorizing_write
 from scrud_django.core.workflow import workflow_check as check_write
+from scrud_django.exceptions import CheckedBodyMismatch
 
 __all__ = ["ModelWorkflow", "workflow_check"]
 
@@ -54,12 +66,14 @@ __all__ = ["ModelWorkflow", "workflow_check"]
 class ModelWorkflow:
     """The workflow of `model`, governed by the policies of the type `iri`:
     the content they read of an instance is ``state_of(instance)`` (`state`),
-    its contexts ``contexts_for(instance)``. Built by `workflow_check`."""
+    its contexts ``contexts_for(instance)``. Built by `workflow_check`, for
+    the API `version` (``None``: unversioned)."""
 
     iri: str
     model: type[Model]
     state_of: Callable[[Model], Mapping]
     contexts_for: Callable[[Model], Sequence[str]]
+    version: str | None = None
 
     def state(self, obj: Model) -> Mapping:
         """``state_of(obj)``: the content the workflow policies read of `obj`.
@@ -71,6 +85,27 @@ class ModelWorkflow:
                 f"must return a Mapping, not {type(found).__name__}."
             )
         return found
+
+    def _governing(
+        self,
+    ) -> tuple[Callable[[Model], Mapping], Callable[[Model], Sequence[str]]]:
+        """The state and contexts functions a write of `model` is checked
+        with, read at each write: for a workflow built for an API version, or
+        of a model an API version governs (a hand-written API's beside
+        versions), the governing registration's
+        (``core.transitions._GOVERNED``: the first version's), whatever this
+        workflow's own are; else (an unversioned app, as before versions)
+        its own `state` and `contexts_for`. So a transition is decided alike
+        whichever version (or hand-written route) carries the write, even
+        when versions register different states, which ``scrud_django.E017``
+        reports only where system checks run (not under WSGI or ASGI). A
+        registry no longer naming the model under `iri` (a test's reset)
+        leaves this workflow's own."""
+        if self.version is not None or self.model in transitions._SERVED_BY:
+            governed = transitions._GOVERNED.get(self.model)
+            if governed is not None and governed.iri == self.iri:
+                return governed.state_of, governed.contexts_for
+        return self.state, self.contexts_for
 
     def covering(self, request, *, item: bool):
         """The block in which a request or object check of `request` (on an
@@ -145,28 +180,36 @@ class ModelWorkflow:
            requires the request to be marked workflow-authorized for this
            write (``authorizing_write``); the save is not logged as skipping
            the workflow check (``checked_save``);
-        3. ``scrud_post_save``, with the check's decision (``decision``) when
-           the save wrote what it checked (the same transitions; where the
-           check overrode, the same error), else the decision recomputed from
-           the stored state to ``state(saved)``
-           (``core.transitions.transitions_between``; in the settings
-           default's context ``None`` for an object in no context, as the
-           workflow check applied it), whose workflow actions run once the
-           write commits. The request's user acts (``acting_as``) for the
-           whole write, the receivers' saves included. `save` must return one instance of the model
-           (``TypeError`` otherwise: a list of many is scoped-rbac's, not a
-           workflow write). Should it have written other than the checked
-           values (a ``Model.save`` override, say), each context where the
-           saved state is invalid is logged as a WARNING on the
-           ``scrud_django.workflow`` logger (``log_skipped_check``), as an
-           unchecked save is. A context the check overrode (a
-           superuser's write) is logged as an override instead
-           (``log_overrides``).
+        3. the saved body must be the checked one: ``CheckedBodyMismatch``
+           (rolled back) when the state of the object `save` returns is not
+           the state of that object with the checked `values` set on it (it
+           wrote other values than those checked; a value the database
+           assigns, such as a create's primary key, is not compared), or
+           when the transitions recomputed from the stored state to it
+           (``core.transitions.transitions_between``) are not those the
+           check authorized (``core.decisions.same_transitions``: it wrote
+           something else the policies read, a ``Model.save`` override, say);
+        4. ``scrud_post_save``, with the check's decision (``decision``),
+           whose workflow actions run once the write commits. A context the
+           check overrode (a superuser's write) is logged as an override
+           (``log_overrides``). The save is checked: nothing is logged as
+           skipping the workflow check.
+
+        The request's user acts (``acting_as``) for the whole write, the
+        receivers' saves included. `save` must return one instance of the
+        model (``TypeError`` otherwise: a list of many is scoped-rbac's, not a
+        workflow write).
+
+        The state and contexts the check reads are this workflow's own
+        `state` and `contexts_for`, unless it was built for an API version
+        or its model is governed by one: then the governing registration's
+        (`_governing`), the same through every version.
 
         Any failure rolls the write back and sends nothing. The request's
         workflow mark is removed however it ends. Returns what
         ``scoped_rbac.ninja.save_checked`` returns."""
         model = self.model
+        state_of, contexts_for = self._governing()
         db = router.db_for_write(model, instance=instance)
         try:
             # The request's user acts for the save and for what the
@@ -177,15 +220,15 @@ class ModelWorkflow:
                 applied = model() if instance is None else copy.copy(instance)
                 for name, value in values.items():
                     setattr(applied, name, value)
-                proposed = self.state(applied)
-                contexts_after = list(self.contexts_for(applied))
+                proposed = state_of(applied)
+                contexts_after = list(contexts_for(applied))
                 if instance is None:
                     prior = None
                     contexts_before = []
                     write = Create(proposed, contexts_after=contexts_after)
                 else:
-                    prior = self.state(instance)
-                    contexts_before = list(self.contexts_for(instance))
+                    prior = state_of(instance)
+                    contexts_before = list(contexts_for(instance))
                     write = Update(
                         prior,
                         proposed,
@@ -196,8 +239,6 @@ class ModelWorkflow:
                         contexts_before=contexts_before,
                         contexts_after=contexts_after,
                     )
-                # What the check decided; the recompute below, sent as
-                # before, describes the same write (its resource and actor).
                 decision = check_write(request, type_iri=self.iri, write=write)
                 stored_pk = None if instance is None else instance.pk
                 with (
@@ -216,7 +257,7 @@ class ModelWorkflow:
                         instance=instance,
                         save=save,
                         model=model,
-                        contexts_for=self.contexts_for,
+                        contexts_for=contexts_for,
                         queryset=queryset,
                     )
                 if not isinstance(obj, model):
@@ -226,57 +267,88 @@ class ModelWorkflow:
                         f"save must return one {model._meta.label}, not "
                         f"{type(obj).__name__} (save_checked writes one object)."
                     )
-                recomputed = transitions_between(
-                    self.iri,
+                self._check_saved_body(
+                    obj,
+                    values,
+                    state_of=state_of,
+                    contexts_for=contexts_for,
+                    decision=decision,
                     prior=prior,
-                    proposed=self.state(obj),
                     contexts_before=contexts_before,
-                    # In no context before or after: the settings default
-                    # under None, as the workflow check applied it.
-                    contexts_after=list(self.contexts_for(obj)),
-                    stored_pk=decision.stored_pk,
-                    actor=decision.actor,
                 )
-                # What the check decided when the save wrote what it
-                # checked (same transitions), else what the save wrote.
-                found = (
-                    decision if same_transitions(decision, recomputed) else recomputed
-                )
-                # The checked values were valid; a `save` (or a Model.save
-                # override) that wrote another state is logged, as an
-                # unchecked save is (checked_save kept the receiver quiet).
-                subject = f"{model._meta.label} pk {obj.pk}"
-                # A context the sent decision overrode errors in the
-                # recompute (it carries no override): logged as an
-                # override, not as a skipped check.
-                log_skipped_check(
-                    {
-                        context: error
-                        for context, error in recomputed.errors.items()
-                        if context not in found.overrides
-                    },
-                    subject=subject,
-                    type_iri=self.iri,
-                )
-                log_overrides(found, subject=subject)
+                log_overrides(decision, subject=f"{model._meta.label} pk {obj.pk}")
                 scrud_post_save.send(
                     sender=model,
                     instance=obj,
                     update_fields=None,
                     using=db,
                     resource_type_uri=self.iri,
-                    transition_data=found.transition_data,
-                    transition_error=found.transition_error,
-                    transitions=found.transitions,
-                    decision=found,
-                    user=found.actor,
-                    prior_content=found.prior,
+                    transition_data=decision.transition_data,
+                    transition_error=decision.transition_error,
+                    transitions=decision.transitions,
+                    decision=decision,
+                    user=decision.actor,
+                    prior_content=decision.prior,
                     action="CREATE" if instance is None else "UPDATE",
-                    api_label=found.api_label,
+                    api_label=decision.api_label,
                 )
                 return obj
         finally:
             _consume_workflow_mark(request)
+
+    def _check_saved_body(
+        self,
+        obj: Model,
+        values: Mapping[str, Any],
+        *,
+        state_of,
+        contexts_for,
+        decision,
+        prior,
+        contexts_before,
+    ) -> None:
+        """``CheckedBodyMismatch`` unless `obj`, what the save wrote, is
+        what `decision` checked: its state is that of `obj` with `values`
+        set on it, and the transitions from the stored state to it are the
+        decision's (`save_checked`, step 3)."""
+        saved = state_of(obj)
+        as_checked = copy.copy(obj)
+        for name, value in values.items():
+            setattr(as_checked, name, value)
+        checked = state_of(as_checked)
+        recomputed = transitions_between(
+            self.iri,
+            prior=prior,
+            proposed=saved,
+            contexts_before=contexts_before,
+            # In no context before or after: the settings default under
+            # None, as the workflow check applied it.
+            contexts_after=list(contexts_for(obj)),
+            stored_pk=decision.stored_pk,
+            actor=decision.actor,
+        )
+        if saved == checked and same_transitions(decision, recomputed):
+            return
+        label = self.model._meta.label
+        differing = sorted(
+            str(key)
+            for key in set(saved) | set(checked)
+            if saved.get(key) != checked.get(key)
+        )
+        detail = (
+            f"its state differs in {', '.join(differing)}"
+            if differing
+            else "it takes other workflow transitions"
+        )
+        raise CheckedBodyMismatch(
+            f"The save of {label} pk {obj.pk} ({self.iri}) wrote other content "
+            f"than the workflow check authorized: {detail}. A checked save "
+            "writes exactly the checked values (no Model.save override or "
+            "save callable may change what the workflow reads); the write is "
+            "rolled back.",
+            checked=decision.proposed,
+            saved=saved,
+        )
 
     def _lock_current(self, instance: Model, db: str) -> None:
         """Read `instance`'s row again on `db`, locked until the transaction
@@ -324,6 +396,147 @@ class ModelWorkflow:
                 user=acting_user(),
                 api_label=serving_label(),
             )
+
+    def write(
+        self,
+        request,
+        *,
+        instance: Model | None,
+        values: Mapping[str, Any],
+        save: Callable[[], Model],
+        queryset: QuerySet | None = None,
+        api_label: str | None = None,
+    ) -> Model:
+        """Create (`instance` ``None``) or update `instance` from `values`
+        (the validated body, by model field) by calling `save`, from any
+        ninja route (a hand-written API's, a plain ``NinjaAPI`` beside
+        scrud's), with every check a scrud own-model route applies to that
+        write, whatever the route's own method:
+
+        1. the user is resolved (``scoped_rbac.ninja.resolve_user``), and
+           the write is authorized as a create is, a POST to the list, or as
+           an update is, a PUT to the item: for a create,
+           ``scoped_rbac.ninja.authorize_write`` in the contexts `values`
+           writes (its ``rbac_context``; the default ``""`` when it names
+           none) with `values` as the resource; for an update, the PUT in
+           the contexts `values` writes (any, when it names none: the row
+           keeps its own), then on the stored row in its contexts
+           (``access.check_object_access``; a row in a reserved context is
+           missing). These run inside `covering`, so a grant conditioned on
+           ``scrud_workflow`` allows them, the workflow check deciding;
+        2. `save_checked`: the workflow check, the save, the post-save RBAC
+           check and the checked-body check, then ``scrud_post_save`` and
+           the workflow actions on commit.
+
+        Every check reads a copy of `request` whose method is ``"POST"`` (a
+        create) or ``"PUT"`` (an update), as scoped-rbac's post-save check
+        reads the method; `request` itself is left as it was. With
+        `api_label`, the write is served as that label (``serving_as``):
+        its decision, ``scrud_post_save`` and outbox event carry it, for
+        audit (a legacy API's ``"v0"``, say); without one, the label of the
+        API serving the request, if any.
+
+        It raises what scrud's own-model routes raise for the same refusals,
+        untranslated, for the route to answer in its own shapes: an RBAC
+        refusal is ``scoped_rbac.access.AccessDenied`` (``ObjectNotFound``
+        for a row the user may not read or that is gone, ``ReservedContext``
+        for a reserved one, the ``access.AccessError`` family), a workflow
+        refusal ``scrud_django.exceptions.WorkflowTransitionError`` (or a
+        subclass, ``HiddenWorkflowTransitionError`` for a requester who may
+        not read the policy or the row), and a save that wrote other content
+        than it checked ``CheckedBodyMismatch``. Nothing is saved or sent
+        then. Returns the saved object."""
+        method = COVERED_LIST_METHOD if instance is None else COVERED_ITEM_METHOD
+        checked = copy.copy(request)
+        checked.method = method
+        labelled = (
+            contextlib.nullcontext() if api_label is None else serving_as(api_label)
+        )
+        with labelled:
+            resolve_user(checked)
+            with self.covering(checked, item=instance is not None):
+                self._authorize(checked, instance=instance, values=values)
+            return self.save_checked(
+                checked,
+                instance=instance,
+                values=values,
+                save=save,
+                queryset=queryset,
+            )
+
+    def _authorize(
+        self, request, *, instance: Model | None, values: Mapping[str, Any]
+    ) -> None:
+        """`write`'s RBAC check of `request` (already a POST or a PUT), as
+        ``tests.own_models``' create (``authorize_write``) and update
+        (``rbac_load`` with ``post_save_checked``) make it."""
+        body = access.contexts_body(dict(values))
+        contexts = access.call_contexts_from(
+            default_contexts_from,
+            body,
+            where=f"{request.method} of {self.iri}",
+        )
+        if instance is None:
+            authorize_write(request, self.iri, contexts, access.body_mapping(body))
+            return
+        permission = Permission(access.action_iri_for(request.method), self.iri)
+        contexts, resource, written = access.request_contexts(
+            request.method, body, contexts, put_keeps_context=True
+        )
+
+        def stored():
+            if access.stored_in_reserved_context(instance):
+                raise access.ObjectNotFound()
+            return instance
+
+        _, contexts_for = self._governing()
+        access.authorized_object(
+            request,
+            permission,
+            stored,
+            contexts_for,
+            contexts=contexts,
+            resource=resource,
+            written=written,
+        )
+
+    def delete(
+        self,
+        request,
+        *,
+        instance: Model,
+        delete: Callable[[], object] | None = None,
+        api_label: str | None = None,
+    ) -> None:
+        """Delete `instance` from any ninja route, with the checks a scrud
+        own-model route's DELETE applies: the user resolved, the RBAC check
+        of a DELETE (``http.DELETE`` on the IRI, then on the row in its
+        contexts: ``access.AccessDenied``, or ``ObjectNotFound`` for a row
+        the user may not read, untranslated, as `write` raises them), then
+        `delete_checked`. No workflow check: a delete runs none, as an
+        own-model or resource delete does not (follow-up
+        ``delete-no-workflow-check``, decided). The checks read a copy of
+        `request` whose method is ``"DELETE"``; with `api_label`, the
+        delete is served as that label (``scrud_post_delete`` carries
+        it)."""
+        checked = copy.copy(request)
+        checked.method = "DELETE"
+        labelled = (
+            contextlib.nullcontext() if api_label is None else serving_as(api_label)
+        )
+        with labelled:
+            resolve_user(checked)
+            permission = Permission(access.action_iri_for("DELETE"), self.iri)
+
+            def stored():
+                if access.stored_in_reserved_context(instance):
+                    raise access.ObjectNotFound()
+                return instance
+
+            _, contexts_for = self._governing()
+            with self.covering(checked, item=True):
+                access.authorized_object(checked, permission, stored, contexts_for)
+            self.delete_checked(checked, instance=instance, delete=delete)
 
 
 def _dumped(schema_out: type[ninja.Schema]) -> Callable[[Model], Mapping]:
@@ -387,8 +600,12 @@ def workflow_check(
     `contexts_for`. The first registration governs the model; a version
     registering another (each version's own `schema_out`, say) is
     ``scrud_django.E017`` and does not replace it
-    (``core.transitions.govern``). Unversioned, the last registration
-    governs, as before versions."""
+    (``core.transitions.govern``). A versioned workflow, and any workflow of
+    a model a version governs, checks its writes with the governing
+    registration's state and contexts, not its own, so a transition is
+    decided alike whichever route carries it, whether or not the system
+    checks ran. Unversioned, the last registration governs, as before
+    versions, and each workflow checks with its own."""
     if (schema_out is None) == (state_of is None):
         raise TypeError(
             "workflow_check takes exactly one of schema_out (the state is its "
@@ -399,6 +616,7 @@ def workflow_check(
         model=model,
         state_of=_dumped(schema_out) if state_of is None else state_of,
         contexts_for=access.object_contexts if contexts_for is None else contexts_for,
+        version=version,
     )
     govern(
         model,

@@ -18,7 +18,8 @@ its representation gives them (v2's ``headline`` and ``status``)."""
 import functools
 import hashlib
 
-from ninja import Schema
+from django.http import HttpResponse, JsonResponse
+from ninja import Router, Schema
 from scoped_rbac import access
 from scoped_rbac.ninja import (
     authorize_write,
@@ -34,7 +35,9 @@ from scoped_rbac.ninja import (
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from scrud_django import registration
+from scrud_django.exceptions import ScrudException
 from scrud_django.ninja import workflow_check
+from scrud_django.ninja.entry import entry
 
 from .models import Note, Post
 from .resource_types import TODO_LISTS_TYPE
@@ -392,3 +395,91 @@ def notes_v1(ctx):
 def comments_v2(ctx):
     """v2 serves v1's notes as comments (one type, one IRI)."""
     return _read_router(ctx, model=Note, iri=NOTE, schema=NoteOut, name="comment")
+
+
+#: The legacy body of each refusal's code (scoped-rbac's
+#: ``AccessError.code``), else 400.
+LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
+
+
+def _legacy_answer(status, write):
+    """The legacy API's answer to `write()`: the post it returns as
+    `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
+    `ModelWorkflow.write` and ``.delete`` raise as the legacy body
+    ``{"error": <code>, "message": <str>}``."""
+    try:
+        post = write()
+    except access.AccessError as error:
+        return JsonResponse(
+            {"error": error.code, "message": error.message},
+            status=LEGACY_STATUS.get(error.code, 400),
+        )
+    except ScrudException as error:
+        # A workflow refusal (WorkflowTransitionError) or a save that wrote
+        # what it did not check (CheckedBodyMismatch).
+        return JsonResponse(
+            {"error": error.default_code, "message": str(error)},
+            status=error.status_code,
+        )
+    if post is None:
+        return HttpResponse(status=204)
+    return JsonResponse(PostOutV1.from_orm(post).model_dump(mode="json"), status=status)
+
+
+def legacy_posts(workflow):
+    """The legacy API's posts (a plain ninja ``Router``, scrud's `entry`
+    resolving the user): a create is a POST to the list (``post-list``), an
+    update a POST to an item (``post-detail``, deliberately not a PUT), and
+    a delete a DELETE of it, each written through `workflow`'s
+    ``write`` and ``delete`` (`scrud_django.ninja.ModelWorkflow`), labelled
+    ``"v0"``, with the model's own field names (`PostInV1`)."""
+    router = Router()
+    router.add_decorator(entry, mode="view")
+
+    def found(pk):
+        return Post.objects.filter(pk=pk).first()
+
+    def missing():
+        return JsonResponse({"error": "not_found", "message": "Not found."}, status=404)
+
+    @router.post("/", url_name="post-list", operation_id="legacy_post_create")
+    def create_post(request, payload: PostInV1):
+        values = payload.model_dump(exclude_unset=True)
+        return _legacy_answer(
+            201,
+            lambda: workflow.write(
+                request,
+                instance=None,
+                values=values,
+                save=lambda: Post.objects.create(**values),
+                api_label="v0",
+            ),
+        )
+
+    @router.post("/{pk}/", url_name="post-detail", operation_id="legacy_post_update")
+    def update_post(request, pk: int, payload: PostInV1):
+        post = found(pk)
+        if post is None:
+            return missing()
+        values = payload.model_dump(exclude_unset=True)
+        return _legacy_answer(
+            200,
+            lambda: workflow.write(
+                request,
+                instance=post,
+                values=values,
+                save=_updater(post, values),
+                api_label="v0",
+            ),
+        )
+
+    @router.delete("/{pk}/", url_name="post-detail", operation_id="legacy_post_delete")
+    def delete_post(request, pk: int):
+        post = found(pk)
+        if post is None:
+            return missing()
+        return _legacy_answer(
+            204, lambda: workflow.delete(request, instance=post, api_label="v0")
+        )
+
+    return router

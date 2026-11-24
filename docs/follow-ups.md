@@ -1188,6 +1188,23 @@ published by "publish" and a user holding `may_stay_json_ld()` in "a",
 `update_locked` save of a body publishing it; assert it is refused and
 the row unchanged (today it saves).
 
+**Closed for own models; open for Resource types.** An app's own model's
+checked save, `ModelWorkflow.save_checked` (and `ModelWorkflow.write`,
+the entry point of a hand-written route, which calls it), refuses a save
+whose body is not the checked one since "feat(workflow):
+ModelWorkflow.write/delete for hand-written routes; a mismatched checked
+body is refused": `CheckedBodyMismatch` (500, rolled back, nothing sent)
+when the saved state is not the state of the saved row with the checked
+`values` set on it, or when its transitions from the stored state are not
+the ones the check authorized (a field outside `values` that the policies
+read). A value the database assigns (a create's primary key) is not
+compared. Before, it sent the recomputed decision and logged a WARNING.
+Tested in `tests/test_ninja_own_models.py`
+(`test_a_save_writing_other_than_the_checked_values_is_refused`,
+`test_a_save_writing_another_checked_value_in_the_same_state_is_refused`)
+and `tests/test_versioned_v0.py`. The Resource path, `core.writes`'
+`save_checked`, still trusts the mark: its test above still stands.
+
 <a id="core-write-no-recheck"></a>
 ## core-write-no-recheck: the facade's `create` and `update` take no `recheck`
 

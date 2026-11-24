@@ -1057,3 +1057,24 @@ class WorkflowAmbiguousStateError(WorkflowInvalidStateError):
         data = super().response_data(context)
         data["matching_states"] = list(self.matching_states)
         return data
+
+
+class CheckedBodyMismatch(ScrudException):
+    """A checked save (``ModelWorkflow.save_checked``, ``.write``) whose
+    `save` wrote other content than the workflow check authorized: the
+    state it saved (``checked`` and ``saved``, the workflow states) is not
+    the checked values', or it takes other transitions. The write is
+    rolled back and nothing is sent. It is the route's error (its `save`,
+    or a ``Model.save`` override, writing what was not checked), not the
+    client's: a 500, whose message names the model, the primary key and
+    the fields of the state that differ, not their values."""
+
+    status_code = 500
+    default_detail = "The save wrote other content than the workflow check authorized."
+    default_code = "checked_body_mismatch"
+    title = "Checked body mismatch"
+
+    def __init__(self, message=None, *, checked=None, saved=None):
+        super().__init__(message)
+        self.checked = checked
+        self.saved = saved

@@ -248,6 +248,38 @@ def test_differing_schema_out_without_state_of_is_e017(isolated, monkeypatch):
 
 
 @pytest.mark.django_db
+@pytest.mark.urls(CONFLICT_URLS)
+def test_a_conflicting_version_writes_under_the_governing_state(
+    isolated, monkeypatch, post_policy, writer
+):
+    # E017 is a system check, which Django runs under neither WSGI nor ASGI:
+    # whatever it reports, a write through state-b (whose own state is
+    # PostOutV2's JSON, without "state" or "title") is decided on the
+    # governing state, state-a's (PostOutV1's JSON), as through state-a.
+    monkeypatch.delitem(sys.modules, CONFLICT_URLS, raising=False)
+    importlib.import_module(CONFLICT_URLS)
+    assert transitions._GOVERNED[Post].source is PostOutV1
+    assert list(transitions._CONFLICTS[Post]) == ["state-b"]
+
+    for title, status in (("t", 200), ("", 400)):
+        with transitions.checked_save(Post):
+            post = Post.objects.create(title=title, state="draft", rbac_context="a")
+        path = f"/state-b/posts/{post.pk}/"
+        response = writer.put(
+            path,
+            {"headline": title, "status": "published", "rbac_context": "a"},
+            content_type="application/json",
+            HTTP_IF_MATCH=writer.get(path)["ETag"],
+        )
+        assert response.status_code == status, (title, response.content)
+        expected = "published" if status == 200 else "draft"
+        assert Post.objects.get(pk=post.pk).state == expected
+    # The refusal is the policy's on the governing state: a title is
+    # required to publish.
+    assert response.json()["type"] == WORKFLOW_ERROR
+
+
+@pytest.mark.django_db
 def test_versions_agreeing_on_the_state_are_no_conflict(isolated):
     first = workflow_check(POST, model=Post, state_of=post_state, version="agree-a")
     workflow_check(POST, model=Post, state_of=post_state, version="agree-b")

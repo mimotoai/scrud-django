@@ -506,12 +506,12 @@ def destroy_article(request, pk: str, obj):
   computed from `state_of`, as for a resource. The outbox records an own
   model's writes too: its `content` is the decision's proposed state (`None`
   for a delete). `save_checked` sends the workflow check's decision (`checked`
-  true) when the transitions recomputed for the saved object equal the
-  authorized ones. When they differ, because `save` wrote something other than
-  the checked values (a `Model.save` override, say), it sends the recomputed
-  decision (`checked` false). Each context where the saved state is invalid is
-  logged as a WARNING on the `scrud_django.workflow` logger, as for an
-  unchecked save. An instance in no context, `contexts_for` giving none, is
+  true). The saved body must be the checked one: when `save` wrote something
+  other than the checked values (a `Model.save` override, say), so that the
+  saved state is not the checked values' or its transitions are not the
+  authorized ones, it raises `scrud_django.exceptions.CheckedBodyMismatch`
+  (a 500), rolls the write back and sends nothing. A value the database
+  assigns, such as a create's primary key, is not compared. An instance in no context, `contexts_for` giving none, is
   checked and reported under the settings default, in context `None`. `save`
   must return the one instance it saved (a `TypeError` otherwise).
   `delete_checked` locks the row the same way

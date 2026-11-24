@@ -5,7 +5,9 @@ slug ``todo-items`` (one type, one IRI, one row: the row keeps v1's slug),
 ``tags`` and ``comments/`` added and ``notes/`` removed, at ``/x/v2/``
 under the outer namespace ``x``
 (``x:scrud-v2``); a plain ``NinjaAPI`` at ``/v0/`` (namespace ``legacy``,
-not scrud's); scoped-rbac's semantic documents; and the UI at ``/``."""
+not scrud's), whose hand-written ``posts/`` write through
+``ModelWorkflow.write`` and ``.delete`` (`tests.versioned.legacy_posts`);
+scoped-rbac's semantic documents; and the UI at ``/``."""
 
 import ninja
 from django.urls import include, path
@@ -13,8 +15,10 @@ from django.urls import include, path
 import scrud_django.ninja
 
 from .versioned import (
+    POST_WORKFLOW,
     comments_v2,
     folders_spec,
+    legacy_posts,
     notes_v1,
     posts_v1,
     posts_v2,
@@ -46,6 +50,13 @@ V2 = scrud_django.ninja.api(
     docs_url="/docs",
     openapi_url="/openapi.json",
 )
+
+#: The legacy API's workflow of posts: unversioned (the legacy API is no
+#: scrud version). It registers the versions' one state (`post_state`), and
+#: as Post is governed by versions, its writes are checked with the
+#: governing registration's state, as v1's and v2's are.
+V0_POST_WORKFLOW = POST_WORKFLOW()
+V0.add_router("posts/", legacy_posts(V0_POST_WORKFLOW))
 
 urlpatterns = [
     path("v0/", V0.urls),

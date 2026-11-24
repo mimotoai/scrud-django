@@ -124,3 +124,15 @@ transition_valid = {
 transition_string = {
     "tests://ToDo": {"on_transition": "tests.workflow_actions.record_start"}
 }
+
+
+# The ``on_transition`` actions of ``tests://Post`` (`tests.versioned`) that
+# ran, as ``(transition, kwargs)``; a test clears it first.
+post_calls = []
+
+
+def record_publish(sender, **kwargs):
+    post_calls.append(("publish", kwargs))
+
+
+posts = {"tests://Post": {"on_transition": {"publish": record_publish}}}
