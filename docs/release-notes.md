@@ -1,5 +1,136 @@
 # Change Log
 
+## Unreleased
+
+This release adds API versioning to the ninja front end: several versions
+of one scrud API served side by side by one process, each mounted where the
+app chooses, with its links, documents, OpenAPI document and deprecation
+headers its own, while a resource served by several versions stays one
+resource under one set of rules. A hand-written ninja API (a legacy `/v0`,
+say) writes governed models through the same workflow check. An unversioned
+`api()` answers as before. Some changes are breaking: read Breaking changes
+before you upgrade, and run `migrate` (the outbox app has a new migration).
+
+### Breaking changes
+
+* **`ModelWorkflow.save_checked` raises `CheckedBodyMismatch` where it
+  logged a warning.** When an own model's checked save wrote something other
+  than it checked (a field of `values` holds another value in the saved
+  row, compared as the field stores both, or the saved row takes other
+  transitions than the authorized ones: a `save` callable or a
+  `Model.save` override changing what the policies read), it raises
+  `scrud_django.exceptions.CheckedBodyMismatch` (500, code
+  `checked_body_mismatch`), rolls the write back and sends nothing. Before,
+  it sent the recomputed decision (`checked` false) and logged a WARNING.
+  What a checked save guarantees is that the checked values are saved,
+  field by field as the field stores them, and that the transitions are the
+  authorized ones. See the README's "Your own models with workflow (ninja)".
+* **Within a versioned API a failed reverse never falls back to another
+  API's route.** A link a version emits (an `href`, `Location`, a `Link`,
+  the catalog, an HTTP Schema Resource, a workflow policy's URL) is
+  reversed within the version's full namespace only: when it does not
+  reverse there, `scrud_django.core.urls.absolute_reverse` and
+  `first_absolute_reverse` log at ERROR on `scrud_django.urls` and raise
+  `NoReverseMatch`, rather than trying the bare name and every other API's
+  namespace.
+* **The UI's and `absolute_reverse`'s last-resort fallbacks never pick a
+  version's namespace.** A reverse with no request, or for a request no API
+  serves, tries the other noted namespaces as before, but never a
+  version's: a version's route is found by naming the version (the UI's
+  `SCRUD_UI["API_VERSION"]`), never by trial. Processes with no version see
+  no change.
+
+### Added
+
+* **Versioned APIs.** `scrud_django.ninja.api()` takes `version` (a label,
+  the namespace `scrud-<version>` unless `urls_namespace` names one),
+  `routers` (own-model router factories, `callable(ctx) -> Router`, by
+  prefix; an unversioned API also takes `ninja.Router` instances),
+  `based_on` (an earlier API's declaration carried forward) with `add`,
+  `add_routers`, `replace` and `remove`, and `deprecated`, `sunset`,
+  `deprecation_link` and `sunset_link`. A stored type is served under a
+  slug of its own in a version with `TypeSpec.with_slug(slug)`. Links,
+  HTTP Schema Resources and the service catalog stay in the version that
+  serves the request, under any prefix and outer namespace. See the
+  README's "Versioned APIs".
+* **`ApiContext`.** `scrud_django.ninja.versions.ApiContext`, the context a
+  router factory is called with: `version`, `urls_namespace`,
+  `full_namespace()`, `reverse(...)`, `register_documents(...)`,
+  `schema_link(iri)` and `context_link(iri)`. `ScrudNinjaAPI` describes a
+  built API (`scrud_version`, `scrud_context`, `scrud_declaration`,
+  `scrud_specs`, `scrud_routers`).
+* **Version-local documents.** A version serves the JSON Schema and JSON-LD
+  context of its computed and own-model types as its own code generates
+  them, at `type-documents/<slug>/json-schema/` and
+  `type-documents/<slug>/json-ld/` under its mount, and their `Link`s name
+  them (`scrud_django.core.documents`).
+* **Deprecation headers.** A deprecated version's responses carry
+  `Deprecation` (RFC 9745), `Sunset` (RFC 8594) and `Link` relations
+  `deprecation` and `sunset` (appended to the relations a response already
+  links), and its OpenAPI document marks every operation `deprecated`. Its
+  OpenAPI `info.version` is the label.
+* **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
+  through and links into. Unset, the UI binds to the one scrud API the
+  URLconf routes. See `docs/ui.md`, "Enabling the app".
+* **`ModelWorkflow.write` and `ModelWorkflow.delete`.** A hand-written ninja
+  route (a plain `NinjaAPI`'s) writes and deletes a governed model with
+  every check a scrud own-model route applies, authorized as a POST to the
+  list, a PUT to the item or a DELETE whatever the route's method, raising
+  the same errors untranslated. `workflow_check` takes `version`.
+  `scrud_django.core.transitions.governing(model, iri, *, versioned=False)`
+  gives the registration that governs a model's workflow state.
+* **`api_label`.** `WorkflowDecision.api_label`, and the keyword argument
+  `api_label` of `scrud_post_save` and `scrud_post_delete`: the label of the
+  API version that carried the write (`None` for an unversioned API or
+  server code; a hand-written route's own with `write(..., api_label=...)`),
+  for audit only.
+* **`OutboxEvent.api_label`.** The outbox records the label too. The
+  migration `scrud_django_outbox.0002_outboxevent_api_label` adds the
+  column: run `migrate`.
+* **System checks `scrud_django.E014` to `E019` and
+  `scrud_django_ui.E003`.** `E014`: a version routed under several
+  namespaces, or declared by the URLconf and not routed. `E015`: within a
+  version, a slug served twice or a type IRI under two slugs. `E016`: a
+  stored type served by versions with different specs. `E017`: an own
+  model governed by versions with different states (`state_of`,
+  `schema_out` or `contexts_for`). `E018`: an own-model type whose
+  versions place `rbac_context` differently in their input schemas.
+  `E019`: a routed version whose types' routes do not reverse within its
+  namespace as scrud reverses its links (a prefix that captures a path
+  parameter, say). `scrud_django_ui.E003`: the UI cannot bind to one API
+  (several, one a version, and no `API_VERSION`; an `API_VERSION` naming no
+  routed version; a bound version not serving the UI's types). `E010` also
+  reports a version's namespace included twice in one full namespace.
+
+### Changed
+
+* **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
+  ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
+  `None`, which is `scrud` (a version's `scrud-<version>`).
+* **A workflow policy's URL in an error body goes through
+  `absolute_reverse`.** `StoredPolicyReference.url` keeps DRF's `?format=`
+  and versioning on the DRF routes, stays in the version that serves the
+  request, and falls back to a noted ninja namespace where it used to be
+  `None`.
+* **`api()` returns a `ScrudNinjaAPI`**, a `NinjaAPI` subclass, for an
+  unversioned API too.
+* **The bare-name fallback of `absolute_reverse` is logged at DEBUG** on the
+  `scrud_django.urls` logger, outside versions (the order is unchanged).
+
+### Fixed
+
+* **An API under an outer namespace serves its HTTP Schema Resources and
+  docs** (follow-up `ninja-hsr-link-targets`), versioned or not:
+  `path("v1/", include(([path("api/", api.urls)], "v1")))` no longer
+  answers 500 on its HTTP Schema Resource links, and its interactive docs
+  and OpenAPI document reverse under the outer namespace.
+* **Nested unversioned APIs are recognised as serving.** A request resolved
+  under an outer namespace (`a:b:scrud`) is found to be the API's, so its
+  links stay in that API.
+* **A link that falls back across namespaces is no longer silent**
+  (follow-up `ninja-namespace-fallback-logging`): an error within a
+  version, a DEBUG record outside one.
+
 ## 0.18.0
 
 This release reworks workflow decisions. A write's workflow check now

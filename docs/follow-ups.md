@@ -1191,7 +1191,7 @@ the row unchanged (today it saves).
 **Closed for own models; open for Resource types.** An app's own model's
 checked save, `ModelWorkflow.save_checked` (and `ModelWorkflow.write`,
 the entry point of a hand-written route, which calls it), refuses a save
-whose body is not the checked one since "feat(workflow):
+that wrote other than what it checked since "feat(workflow):
 ModelWorkflow.write/delete for hand-written routes; a mismatched checked
 body is refused": `CheckedBodyMismatch` (500, rolled back, nothing sent)
 when a field `values` names holds another value in the saved row (compared
@@ -1199,7 +1199,11 @@ as the field stores both, in Python: an aware datetime at another offset or
 a decimal at another scale is the same value), or when its transitions from
 the stored state are not the ones the check authorized (a field outside
 `values` that the policies read). A value the database assigns (a create's
-primary key) is not compared. Before, it sent the recomputed decision and logged a WARNING.
+primary key) is not compared. So what is guaranteed is that the checked
+values are saved, field by field as the field stores them, and that the
+transitions are the authorized ones; not that the saved row is the checked
+body (a field outside `values` that no policy reads is not compared).
+Before, it sent the recomputed decision and logged a WARNING.
 Tested in `tests/test_ninja_own_models.py`
 (`test_a_save_writing_other_than_the_checked_values_is_refused`,
 `test_a_save_writing_another_checked_value_in_the_same_state_is_refused`,
@@ -2596,3 +2600,10 @@ reverses). Pinned by `tests/test_versioned_links.py`:
 `::test_a_version_never_falls_back_to_a_bare_name` (a global route of the
 same name beside the versions), `::test_an_unversioned_bare_name_fallback_is_logged_at_debug`
 and `::test_a_refused_transitions_policy_url_stays_in_the_version`.
+The statically reversible case is a system check: `scrud_django.E019`
+reports a routed version whose types' routes (`<slug>-list`,
+`<slug>-detail`) do not reverse within its full namespace as scrud
+reverses its links (a list with no arguments, an item with its key alone),
+as under a prefix that captures a path parameter
+(`tests/test_versioned_api.py::test_a_version_whose_type_routes_do_not_reverse_is_an_error`).
+An own-model router's route names are the app's and are not reversed.

@@ -73,8 +73,10 @@ urlpatterns = [
 ]
 ```
 
-* The factory is `scrud_django.ninja.api(*, types=(), urls_namespace="scrud",
-  ui_types=True, **ninja_kwargs)`. `types` are `TypeSpec`s, from
+* The factory is `scrud_django.ninja.api(*, types=(), urls_namespace=None,
+  ui_types=True, **ninja_kwargs)`, in the URL namespace `scrud` unless
+  `urls_namespace` names one (its versioning keywords are under
+  [Versioned APIs](#versioned-apis)). `types` are `TypeSpec`s, from
   `registration.json_resource_type_spec(...)` and
   `registration.computed_resource_type_spec(...)`; it serves them and always
   the built-in types (`json-schema/`, `json-ld/`, `indexing-policies/`,
@@ -311,7 +313,7 @@ scrud base class. You write the router from scoped-rbac's public ninja blocks
 and add `scrud_django.ninja.workflow_check`, which returns a `ModelWorkflow`:
 
 ```python
-workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None)
+workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None, version=None)
 ```
 
 * `iri` is the model's type IRI, the `resource_type` of its policies.
@@ -324,8 +326,9 @@ workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None)
 * `contexts_for` is the instance's contexts, by default scoped-rbac's
   `object_contexts` (`rbac_contexts`, else `rbac_context`). Pass the same
   function to scoped-rbac's blocks.
-* Call it once per model, where the router is built. It also governs the
-  model (below).
+* Call it once per model, where the router is built (once per API version
+  that serves the model, `version` its label: see
+  [Versioned APIs](#versioned-apis)). It also governs the model (below).
 
 The router below is the one `tests/own_models.py` runs (the test suite checks
 that the README shows it):
@@ -506,10 +509,12 @@ def destroy_article(request, pk: str, obj):
   computed from `state_of`, as for a resource. The outbox records an own
   model's writes too: its `content` is the decision's proposed state (`None`
   for a delete). `save_checked` sends the workflow check's decision (`checked`
-  true). The saved body must be the checked one: when `save` wrote something
-  other than the checked values (a `Model.save` override, say), so that a
-  field of `values` holds another value in the saved row, or the saved row's
-  transitions are not the authorized ones, it raises
+  true). What it guarantees is that the checked values are saved, field by
+  field as the field stores them, and that the transitions are the
+  authorized ones: when `save` wrote something other than the checked
+  values (a `Model.save` override, say), so that a field of `values` holds
+  another value in the saved row, or the saved row's transitions are not
+  the authorized ones, it raises
   `scrud_django.exceptions.CheckedBodyMismatch` (a 500), rolls the write back
   and sends nothing. Values are compared as their fields store them (an aware
   datetime at another offset, or a decimal at another scale, is the same
@@ -562,6 +567,538 @@ def destroy_article(request, pk: str, obj):
 The demo's `articles` app (`demo/articles/`) is a working copy: a model whose
 policy has a draft and a published state.
 
+## Versioned APIs
+
+A production API has to change without breaking the clients it already has.
+`scrud_django.ninja.api(version=...)` builds one **version** of a scrud API,
+and several versions are served side by side by one Django process, each a
+mounted API with its own resources, its own prefix, its own URL namespace and
+its own OpenAPI document. A later version can add resources, change an
+own-model or computed resource's representation in breaking ways (field
+names, nesting, schema), drop a resource or serve it under another slug,
+while the earlier ones keep answering exactly as before. A version is
+declared as an earlier one plus additions, minus removals, with
+replacements: a resource nobody changed is not declared again.
+
+A resource served by several versions is **one resource**: the same type
+IRI, the same row, the same primary key (`/v1/posts/7/` and `/x/v2/posts/7/`
+are one post). Its RBAC grants, its workflow policies and its state machine
+belong to the type, not to a version: a role that may edit posts may do so
+through every version that serves them, and a transition is decided the same
+way whichever version carried the write. Every link a version emits points
+into that version.
+
+Versioning is a ninja feature: the DRF front end is not versioned
+(`DEFAULT_VERSIONING_CLASS` stays unsupported), and versions are chosen by
+URL path only, never by header or media type. An unversioned `api()`
+answers as it did before.
+
+### Declaring versions
+
+The URLconf below is the one `tests/versioned_urls.py` runs (the test suite
+checks that the README shows it): a hand-written `/v0/` beside the scrud
+versions `v1` and `v2`, `v2` under an outer namespace, and the UI.
+
+```python
+import ninja
+from django.urls import include, path
+
+import scrud_django.ninja
+
+from .versioned import (
+    POST_WORKFLOW,
+    comments_v2,
+    folders_spec,
+    legacy_posts,
+    notes_v1,
+    posts_v1,
+    posts_v2,
+    tags_spec,
+    todo_lists_spec,
+    word_count_v1,
+    word_count_v2,
+)
+
+V0 = ninja.NinjaAPI(urls_namespace="legacy")
+V1 = scrud_django.ninja.api(
+    version="v1",
+    types=[todo_lists_spec, folders_spec, word_count_v1],
+    routers={"posts/": posts_v1, "notes/": notes_v1},
+    docs_url="/docs",
+    openapi_url="/openapi.json",
+)
+V2 = scrud_django.ninja.api(
+    version="v2",
+    based_on=V1,
+    replace={
+        "posts/": posts_v2,
+        "word-count": word_count_v2,
+        "todo-lists": todo_lists_spec.with_slug("todo-items"),
+    },
+    add=[tags_spec],
+    add_routers={"comments/": comments_v2},
+    remove=["notes/"],
+    docs_url="/docs",
+    openapi_url="/openapi.json",
+)
+
+#: The legacy API's workflow of posts: unversioned (the legacy API is no
+#: scrud version). It registers the versions' one state (`post_state`), and
+#: as Post is governed by versions, its writes are checked with the
+#: governing registration's state, as v1's and v2's are.
+V0_POST_WORKFLOW = POST_WORKFLOW()
+V0.add_router("posts/", legacy_posts(V0_POST_WORKFLOW))
+
+urlpatterns = [
+    path("v0/", V0.urls),
+    path("v1/", V1.urls),
+    path("x/", include(([path("v2/", V2.urls)], "x"))),
+    path("semantic/", include("scoped_rbac.semantic_urls")),
+    path("", include("scrud_django.ui.urls")),
+]
+```
+
+* `version` is a label matching `^[a-z0-9][a-z0-9._-]*$`, unique in the
+  process. The version's URL namespace is `scrud-<version>` (`scrud-v1`)
+  unless `urls_namespace` names one. Declaring a label again with the same
+  namespace rebuilds it (a URLconf imported twice, by `runserver`'s
+  autoreload or a test's `urls` mark); with another namespace it is
+  `ImproperlyConfigured`. Without `version`, `api()` is unversioned, in the
+  namespace `scrud`, and takes none of the keywords below but `routers`
+  (`TypeError`).
+* `types` are the version's `TypeSpec`s (stored and computed types), as for
+  an unversioned API; every version also serves the built-in types, the
+  service catalog, scoped-rbac's role routes and, with `ui_types`, the UI's
+  types. `routers` maps a prefix (`"posts/"`) to an own-model **router
+  factory**, `callable(ctx) -> Router`, which `api()` calls with the
+  version's context (below) and mounts after scrud's routes. A version takes
+  factories only, not router instances (`TypeError`): each version builds
+  its own routers, so that their links and HTTP Schema Resources are its
+  own. An unversioned API still takes a `ninja.Router` instance.
+* `based_on` (an API `api()` built) copies that API's **declaration**, its
+  specs and router factories, not its built routers; `remove` (slugs and
+  prefixes), then `replace` (a slug to a `TypeSpec`, a prefix to a factory),
+  then `add` (specs) and `add_routers` (prefixes to factories) change it.
+  Removing or replacing a key the base lacks, or adding one it has, is
+  `ImproperlyConfigured`; `types` or `routers` beside `based_on` is a
+  `TypeError`. Everything is built afresh for the new version: `v2` above
+  serves `v1`'s `folders` and `word-count`'s IRI without declaring them
+  again, with `v2`'s links.
+* `api()` returns a `scrud_django.ninja.versions.ScrudNinjaAPI`, a
+  `NinjaAPI` subclass, whose `scrud_version` (the `ApiVersion`: label,
+  namespace, deprecation), `scrud_context`, `scrud_declaration` (what a later
+  version is based on), `scrud_specs` (every spec it serves) and
+  `scrud_routers` (the routers it mounted, by prefix) describe it. An
+  unversioned `api()` returns one too, with `scrud_version` `None`.
+
+A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
+`version` (the label; `None` for an unversioned API) and `urls_namespace`
+(the short namespace, `scrud-v2`), and:
+
+* `ctx.full_namespace()`: the namespace the URLconf routes the API in, outer
+  namespaces included (`x:scrud-v2`), found from the URLconf, not guessed;
+* `ctx.reverse(name, *, args=(), kwargs=None, request=None)`: a route of
+  this API, reversed within its full namespace only (absolute given a
+  request; `NoReverseMatch` when the API has no such route, never another
+  API's route);
+* `ctx.register_documents(iri, *, schema=None, context=None,
+  input_schema=None)`: the type's JSON Schema and JSON-LD context as this
+  version generates them (each a mapping, or a callable of no arguments
+  returning one, called when served), and the JSON Schema of the body it
+  accepts (`input_schema`, never served: what `scrud_django.E018` compares,
+  falling back to `schema`). Call it from the factory: a version serves them
+  under the slug of the prefix the router is mounted at (below);
+* `ctx.schema_link(iri)` and `ctx.context_link(iri)`: `@scrudful`'s
+  `schema_link_or_func` and `context_link_or_func` naming those documents
+  (an unversioned API's are scoped-rbac's global `semantic/` documents, as
+  before).
+
+An outline of a factory (`_read_router` in `tests/versioned.py` is a
+complete one, with a list, a create and an update):
+
+```python
+def posts_v2(ctx):
+    ctx.register_documents(
+        POST,
+        schema=PostOutV2.json_schema,
+        context=post_context,
+        input_schema=PostInV2.json_schema,
+    )
+
+    def href(request, obj):
+        return ctx.reverse("post-detail", kwargs={"pk": obj.pk}, request=request)
+
+    router = ScrudfulRouter()
+
+    @router.api_operation(
+        ["GET", "HEAD"],
+        "/{pk}/",
+        response=PostOutV2,
+        url_name="post-detail",
+        operation_id="post_retrieve",
+    )
+    @scrudful(
+        etag_func=etag_of(PostOutV2),
+        schema_link_or_func=ctx.schema_link(POST),
+        context_link_or_func=ctx.context_link(POST),
+        **item_hooks,
+    )
+    def retrieve_post(request, pk: str, obj):
+        return obj
+
+    ...
+    return router
+```
+
+`manage.py check` reports what one version, or the versions together, would
+serve wrongly (each an Error, with Django's `urls` tag):
+
+* `scrud_django.E010`: a version's namespace included more than once in the
+  same full namespace;
+* `scrud_django.E014`: a version routed under several namespaces
+  (`a:scrud-v1` and `b:scrud-v1`), or declared by the URLconf but not routed;
+* `scrud_django.E015`: within a version, a slug served twice (two types, a
+  type and a router's prefix, or either and a route of scrud's own), or a type
+  IRI served under two slugs;
+* `scrud_django.E016`: a stored type served by versions with different specs;
+* `scrud_django.E017`: an own model governed by versions with different
+  states (below);
+* `scrud_django.E018`: an own-model type whose versions place `rbac_context`
+  differently in their input schemas (below);
+* `scrud_django.E019`: a version whose types' routes (`<slug>-list`,
+  `<slug>-detail`) do not reverse within its namespace as scrud reverses its
+  links (a prefix that captures a path parameter, say);
+* `scrud_django_ui.E003`: the UI cannot tell which version to read through
+  (see [the UI](#the-ui-and-versions)).
+
+### Mount locations and namespaces
+
+A version may be mounted at any prefix (`/v1/`, `/api/v1/`, `/svc/api/`)
+and under any outer namespace (`v2` above is at `/x/v2/`, in `x:scrud-v2`).
+Every link a version emits is reversed within its full namespace: item
+`href`s, `Location`, the `Link` headers (schema, context, HTTP Schema
+Resource), pagination links, the `services/` catalog, a workflow policy's URL
+in an error body, its HTTP Schema Resources and its documents. Within a
+version, a reverse that fails never falls back to another API's route or to
+a route outside any namespace: it is logged at ERROR on the
+`scrud_django.urls` logger, naming the version and the route, and raises
+`NoReverseMatch` (a 500). `manage.py check` catches what it can before a
+request does (`E010`, `E014`, `E019`). An unversioned API under an outer
+namespace now describes its links there too. Outside versions the order is
+as before (the request's namespace, then the bare name, then the other
+APIs'), and a fallback to the bare name is logged at DEBUG.
+
+scoped-rbac's role routes (`roles/`, `role-assignments/`,
+`user-rbac-policy/`) are mounted in every version, and their data is the
+same in each; their semantic documents stay global, so the URLconf includes
+`scoped_rbac.semantic_urls` once.
+
+A plain `NinjaAPI` of your own (`V0` above) is no scrud API: scrud's links,
+its checks (`E010`, `E011`) and the UI ignore it. It can still use scrud's
+`entry` decorator (`router.add_decorator(entry, mode="view")`), and its
+writes to governed models go through the workflow (see
+[Writing governed models from a hand-written API](#writing-governed-models-from-a-hand-written-api)).
+
+### Same resource, same rules
+
+* **A stored type has one representation.** Its row stores one schema and
+  one JSON-LD context, so every version that serves it uses the same spec:
+  a version may include it, omit it, or serve it under a slug of its own
+  (`spec.with_slug("todo-items")`), nothing else (`scrud_django.E016`). Its
+  `ResourceType` row keeps the slug of the first version that registered
+  it; routing never reads that column. Its content and ETag are the same in
+  every version.
+* **An own model has one state machine.** Each version's own-model router
+  has its own schemas, but the workflow check of a write reads one canonical
+  state, whichever version carried it. A model served by several versions
+  is given the same `state_of`, over the model's fields and defined once
+  (or the same `schema_out` class), and the same `contexts_for`, in every
+  version's `workflow_check` (`version=` names the version it is built
+  for). The first registration governs the model; versions registering
+  different states are `scrud_django.E017`. From `tests/versioned.py`:
+
+  ```python
+  import functools
+
+  from scrud_django.ninja import workflow_check
+
+  from .models import Post
+
+  POST = "myapp://Post"
+
+
+  def post_state(post):
+      """The canonical state of a ``Post``, over its model fields: the content
+      ``Post``'s workflow policies read, whichever version carried the
+      write."""
+      return {"state": post.state, "title": post.title}
+
+
+  #: The workflow of ``Post`` in a version: ``POST_WORKFLOW(version=...)``,
+  #: called by each version's posts router with its label. Every version
+  #: passes the same `post_state` and the default ``contexts_for``, so the
+  #: versions govern ``Post`` alike (``scrud_django.E017`` otherwise).
+  POST_WORKFLOW = functools.partial(workflow_check, POST, model=Post, state_of=post_state)
+  ```
+
+  v2 represents a post's `title` and `state` as `headline` and `status`;
+  its policies still read `title` and `state`, through every version.
+* **Grant conditions read the raw body.** scoped-rbac evaluates a write's
+  grant conditions, and reads its target contexts, from the request body as
+  the version shaped it. So across every version that serves a type,
+  `rbac_context` and every body field a grant's condition reads keep the
+  same name, position and meaning; a version may change any other part of
+  its representation. `scrud_django.E018` checks what it can statically:
+  each version's input schema (`register_documents(..., input_schema=...)`,
+  else its `schema`) has `rbac_context` at the same path with the same type.
+  The fields a CEL condition reads are grants' data and are not checked
+  (follow-up `versioned-rbac-canonical-body` in the
+  [follow-ups](docs/follow-ups.md)). An own model with a grant whose
+  condition is CEL needs a `to_cel()` method returning the mapping the
+  condition reads, for scoped-rbac's post-save check (a `TypeError`
+  otherwise).
+* **ETags are per representation.** Each version's own-model router has its
+  own `etag_func`, so `/v1/posts/7/` and `/x/v2/posts/7/` have different
+  ETags. A write through one version makes the other's `If-Match` fail
+  (412) when it changes what that version represents: an ETag hashed from a
+  representation does not change for a field the representation does not
+  show.
+* **Signals, decisions and the outbox name the version, for audit only.**
+  `scrud_post_save` and `scrud_post_delete` send `api_label`, the label of
+  the version that carried the write (`"v1"`; `None` for an unversioned API
+  or server code; a hand-written API's own label with
+  `ModelWorkflow.write(..., api_label=...)`), and `WorkflowDecision.api_label`
+  and `OutboxEvent.api_label` record it. It never changes what is decided:
+  policies, `authorized_transitions` grants and `SCRUD_WORKFLOW_ACTIONS` are
+  the type's, in every version.
+
+### Documents per version
+
+A version serves the JSON Schema and JSON-LD context its own code generates
+for its computed and own-model types: a computed type's from its spec
+(`schema_func`, `context_func`), an own-model type's from what its factory
+registers (`ctx.register_documents`). They are at
+`type-documents/<slug>/json-schema/` and `type-documents/<slug>/json-ld/`
+under the version's mount (the routes `type-json-schema` and `type-json-ld`),
+and the type's `Link` headers name them, not the type's stored row and not
+scoped-rbac's global `semantic/` routes. A stored type's documents are its
+stored row's, served under each version's mount. HTTP Schema Resources are
+per version, and name only the version's routes. No storage and no migration
+is involved.
+
+### Deprecation and sunset
+
+```python
+from datetime import UTC, datetime
+
+V1 = scrud_django.ninja.api(
+    version="v1",
+    ...,
+    deprecated=datetime(2026, 1, 1, tzinfo=UTC),
+    sunset=datetime(2027, 6, 1, tzinfo=UTC),
+    deprecation_link="https://example.org/docs/v1-deprecation",
+    sunset_link="https://example.org/docs/v1-sunset",
+)
+```
+
+Every response the version's routes answer (a success, an error, a 304, an
+OPTIONS, an HTTP Schema Resource, its docs) then carries `Deprecation` (RFC
+9745), `Sunset` (RFC 8594) and a `Link` relation for each link, appended
+with `", "` to the relations the response already links:
+
+```text
+Deprecation: @1767225600
+Sunset: Tue, 01 Jun 2027 00:00:00 GMT
+Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/html", <https://example.org/docs/v1-sunset>; rel="sunset"; type="text/html"
+```
+
+* `deprecated` and `sunset` are timezone-aware datetimes (RFC 9745 has no
+  "deprecated, no date"); a `sunset` without `deprecated`, a `sunset` before
+  it, or a link without its date is `ImproperlyConfigured`. They need a
+  `version` (`TypeError`).
+* Two answers do not carry the headers, as no route of the version answers
+  them: Django's 404 for a path under the version's prefix that matches none
+  of its routes, and an exception that escapes the view as a 500 outside
+  `DEBUG` (Django's handler answers it).
+* The version's OpenAPI document marks every operation `deprecated: true`.
+* Nothing stops serving at the sunset date: a version is turned off by
+  removing it from the URLconf.
+
+### OpenAPI per version
+
+Each version has its own `docs_url` and `openapi_url` (none unless passed,
+as for an unversioned API), served under its mount and outer namespaces;
+its document's `info.version` is the label. Operation ids are unique within
+a version's document and may repeat across versions.
+
+### The UI and versions
+
+The UI app reads and links through one API. With several scrud APIs, one of
+them a version, name the version with `SCRUD_UI = {"API_VERSION": "v2"}`
+(see the [UI documentation](docs/ui.md#enabling-the-app)); with a single
+scrud API it needs no setting.
+
+### Writing governed models from a hand-written API
+
+A hand-written route (a plain `NinjaAPI`'s, such as a legacy `/v0/` kept for
+its callers) is not a side door around the workflow. `ModelWorkflow.write`
+and `ModelWorkflow.delete` give it every check a scrud own-model route
+applies, raising the same errors, untranslated, for the route to answer in
+its own shapes:
+
+```python
+ModelWorkflow.write(request, *, instance, values, save, queryset=None, api_label=None)
+ModelWorkflow.delete(request, *, instance, delete=None, api_label=None)
+```
+
+The legacy routes below are the ones `tests/versioned.py` serves at `/v0/`
+(the test suite checks that the README shows them):
+
+```python
+from django.http import HttpResponse, JsonResponse
+from ninja import Router
+from scoped_rbac import access
+
+from scrud_django.exceptions import ScrudException
+from scrud_django.ninja.entry import entry
+
+from .models import Post
+from .versioned import PostInV1, PostOutV1, _updater
+
+#: The legacy body of each refusal's code (scoped-rbac's
+#: ``AccessError.code``), else 400.
+LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
+
+
+def _legacy_answer(status, write):
+    """The legacy API's answer to `write()`: the post it returns as
+    `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
+    `ModelWorkflow.write` and ``.delete`` raise as the legacy body
+    ``{"error": <code>, "message": <str>}``."""
+    try:
+        post = write()
+    except access.AccessError as error:
+        return JsonResponse(
+            {"error": error.code, "message": error.message},
+            status=LEGACY_STATUS.get(error.code, 400),
+        )
+    except ScrudException as error:
+        # A workflow refusal (WorkflowTransitionError) or a save that wrote
+        # what it did not check (CheckedBodyMismatch).
+        return JsonResponse(
+            {"error": error.default_code, "message": str(error)},
+            status=error.status_code,
+        )
+    if post is None:
+        return HttpResponse(status=204)
+    return JsonResponse(PostOutV1.from_orm(post).model_dump(mode="json"), status=status)
+
+
+def legacy_posts(workflow):
+    """The legacy API's posts (a plain ninja ``Router``, scrud's `entry`
+    resolving the user): a create is a POST to the list (``post-list``), an
+    update a POST to an item (``post-detail``, deliberately not a PUT), and
+    a delete a DELETE of it, each written through `workflow`'s
+    ``write`` and ``delete`` (`scrud_django.ninja.ModelWorkflow`), labelled
+    ``"v0"``, with the model's own field names (`PostInV1`)."""
+    router = Router()
+    router.add_decorator(entry, mode="view")
+
+    def found(pk):
+        return Post.objects.filter(pk=pk).first()
+
+    def missing():
+        return JsonResponse({"error": "not_found", "message": "Not found."}, status=404)
+
+    @router.post("/", url_name="post-list", operation_id="legacy_post_create")
+    def create_post(request, payload: PostInV1):
+        values = payload.model_dump(exclude_unset=True)
+        return _legacy_answer(
+            201,
+            lambda: workflow.write(
+                request,
+                instance=None,
+                values=values,
+                save=lambda: Post.objects.create(**values),
+                api_label="v0",
+            ),
+        )
+
+    @router.post("/{pk}/", url_name="post-detail", operation_id="legacy_post_update")
+    def update_post(request, pk: int, payload: PostInV1):
+        post = found(pk)
+        if post is None:
+            return missing()
+        values = payload.model_dump(exclude_unset=True)
+        return _legacy_answer(
+            200,
+            lambda: workflow.write(
+                request,
+                instance=post,
+                values=values,
+                save=_updater(post, values),
+                api_label="v0",
+            ),
+        )
+
+    @router.delete("/{pk}/", url_name="post-detail", operation_id="legacy_post_delete")
+    def delete_post(request, pk: int):
+        post = found(pk)
+        if post is None:
+            return missing()
+        return _legacy_answer(
+            204, lambda: workflow.delete(request, instance=post, api_label="v0")
+        )
+
+    return router
+```
+
+* **The method rule.** `write` authorizes a create (`instance` `None`) as a
+  POST to the list and an update as a PUT to the item, whatever the route's
+  own method (the legacy update above is a POST to the item): the user
+  resolved (scoped-rbac's `resolve_user`), the write authorized in the
+  contexts `values` writes (`rbac_context`), an update also on the stored row
+  in its contexts, inside `covering` (so a grant conditioned on
+  `scrud_workflow` allows it and the workflow check decides), then
+  `save_checked`: the workflow check against the governing state, your
+  `save`, scoped-rbac's post-save check, the checked-body check, then
+  `scrud_post_save` and the `SCRUD_WORKFLOW_ACTIONS` on commit, and the
+  outbox. `delete` authorizes a DELETE of the row, then `delete_checked`
+  (no workflow check: a delete runs none, as an own-model route's does not,
+  follow-up `delete-no-workflow-check`). The checks read a copy of `request`
+  with that method; `request` itself is left as it was. So scoped-rbac's
+  record of the objects `save_checked` saved lands on the copy: a
+  hand-written route that also loads the row with scoped-rbac's `rbac_load`
+  under scrudful does not see that record on its own request, so when the
+  write moved the row out of what the user may read, scrudful's reload
+  after the write is refused rather than skipped. Load the row yourself, as
+  the legacy routes do.
+* **The errors**, raised untranslated, with nothing saved or sent:
+  * an RBAC refusal: `scoped_rbac.access.AccessDenied` (403); a row the
+    user may not read, or that another request deleted meanwhile, is
+    `scoped_rbac.access.ObjectNotFound` (404), and a body naming a
+    reserved context `scoped_rbac.access.ReservedContext`, all in the
+    `access.AccessError` family;
+  * a workflow refusal: `scrud_django.exceptions.WorkflowTransitionError`
+    (400, code `workflow_transition_invalid`) or a subclass
+    (`HiddenWorkflowTransitionError` for a requester who may not read the
+    policy or the row, `WorkflowInvalidInitialStateError`,
+    `WorkflowInvalidStateError`);
+  * a save that wrote something other than it checked:
+    `scrud_django.exceptions.CheckedBodyMismatch` (500, code
+    `checked_body_mismatch`), the route's error, not the client's (see
+    [Your own models with workflow](#your-own-models-with-workflow-ninja)).
+    Its message names the model, the primary key, the type IRI and the
+    differing fields: a route that answers clients outside your team may
+    prefer its `default_detail`.
+* **The label.** With `api_label` the write is served as that label: its
+  decision, `scrud_post_save` (or `scrud_post_delete`) and outbox event carry
+  it, for audit (`"v0"` above). Without one, they carry the label of the
+  version serving the request, if any.
+* Writes through `write` are checked saves: nothing is logged as skipping the
+  workflow check. A model that versions govern is checked against the
+  governing state, so `/v0/` decides a transition exactly as `/v1/` and
+  `/v2/` do.
 
 ## Configuration
 
@@ -1229,14 +1766,17 @@ keyword arguments Django gives a receiver: `signal` (the signal sent),
 `prior_content`, `transition_data`, `transition_error` and `transitions`, and
 `scrud_post_delete` adds `pk`, the deleted resource's primary key (the
 `instance` is the deleted one, whose `pk` Django has set to `None`), and
-`user`.
+`user`. Both add `api_label`, the label of the API version that carried the
+write (`None` for an unversioned API or server code), for audit only (see
+[Versioned APIs](#versioned-apis)).
 
 `decision` is a `scrud_django.core.decisions.WorkflowDecision`, immutable
 data about the write: `type_iri`, `stored_pk` (`None` for a create), `actor`,
 `checked`, `prior` and `proposed` (snapshots of the stored and the proposed
 content), `contexts_after` (the contexts the proposed content names) and
 `contexts`, a tuple of `ContextDecision` (`context`, `policy`, `transition`
-or `error`, `entering`), one per context concerned. Its views `transitions`,
+or `error`, `entering`), one per context concerned, and `api_label` (as the
+keyword argument). Its views `transitions`,
 `transition_data`, `transition_error` and `errors` are what the keyword
 arguments of those names carry: they are taken from it. `checked` is `True`
 when the decision is the one the workflow check authorized, sent as it was
@@ -1434,7 +1974,10 @@ the decision's order, of `{"context", "transition", "prior_state",
 "proposed_state", "leaving", "error"}`), `user_id` (the actor's pk as text, or
 `None`), `content` (the content written, from the decision's proposed state;
 `None` for an own model's delete), `prior_content` (the stored content before
-the write; `None` for a create or a delete), `created_at` and `sent_at`.
+the write; `None` for a create or a delete), `api_label` (the API version
+that carried the write, `None` for an unversioned API or server code: the
+migration `scrud_django_outbox.0002_outboxevent_api_label` adds it, so run
+`migrate` when upgrading), `created_at` and `sent_at`.
 `content` and `prior_content` are stored with Django's `DjangoJSONEncoder`, so
 dates, times, decimals and UUIDs in an own model's state are recorded as
 strings. An own model's `CREATE` event stores the state the workflow check

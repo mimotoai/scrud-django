@@ -77,6 +77,32 @@ all slugs, so a type registered after the URLconf loads is served too. Its
 URLconf also includes the [studio](#studio) at `studio/` (namespace
 `scrud-studio`) when `scrud_django.ui.studio` is installed.
 
+The UI binds to one scrud API. With API versions (`api(version=...)`, see
+the README's "Versioned APIs"), name the version it reads through:
+
+```python
+SCRUD_UI = {"API_VERSION": "v2"}
+```
+
+Its pages, embeds, branch prefixes and the studio then read through that
+version and link into it alone, at its full namespace (outer includes
+included), so the version must serve the UI's own types (`ui_types=True`,
+the default). Unset, the UI binds to the one scrud API the URLconf routes,
+versioned or not: a project with a single API needs no setting. The system
+check `scrud_django_ui.E003` is an error when the UI cannot bind:
+
+- several scrud APIs, one of them a version, and no `API_VERSION`: the UI
+  binds to none, and at runtime it never picks a version by trying each, so
+  a type only a version serves has no page;
+- an `API_VERSION` that names no version the URLconf routes;
+- a bound version that does not serve the UI's types under their slugs.
+
+An app with several unversioned APIs (and no version) keeps the lookup it
+had before versions, a type's route being the first that reverses: there is
+no version to name, so E003 does not apply. Changing `API_VERSION` is a
+deploy-time decision; stored UI items whose `href`s point into the old
+version are yours to migrate.
+
 `/api/` is JSON only: it never answers the UI's HTML, whatever `Accept` says
 (DRF's browsable API still answers a browser's `Accept: text/html` or
 `?format=api` on a DRF route, as DRF does; ninja answers JSON). The UI does not

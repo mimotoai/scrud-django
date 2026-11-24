@@ -1061,13 +1061,18 @@ class WorkflowAmbiguousStateError(WorkflowInvalidStateError):
 
 class CheckedBodyMismatch(ScrudException):
     """A checked save (``ModelWorkflow.save_checked``, ``.write``) whose
-    `save` wrote other content than the workflow check authorized: the
-    state it saved (``checked`` and ``saved``, the workflow states) is not
-    the checked values', or it takes other transitions. The write is
-    rolled back and nothing is sent. It is the route's error (its `save`,
-    or a ``Model.save`` override, writing what was not checked), not the
-    client's: a 500, whose message names the model, the primary key and
-    the fields of the state that differ, not their values."""
+    `save` wrote other content than the workflow check authorized: a field
+    the checked values name holds another value in the saved row (compared
+    as the field stores both), or the saved row takes other transitions
+    than the authorized ones. What a checked save guarantees is that the
+    checked values are saved, field by field as the field stores them, and
+    that the transitions are the authorized ones. `checked` and `saved` are
+    the workflow states (the check's proposed state, and the saved row's),
+    for diagnosis: they are not what is compared. The write is rolled back
+    and nothing is sent. It is the route's error (its `save`, or a
+    ``Model.save`` override, writing what was not checked), not the
+    client's: a 500, whose message names the model, the primary key, the
+    type IRI and the fields that differ, not their values."""
 
     status_code = 500
     default_detail = "The save wrote other content than the workflow check authorized."
