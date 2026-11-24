@@ -1194,15 +1194,17 @@ the entry point of a hand-written route, which calls it), refuses a save
 whose body is not the checked one since "feat(workflow):
 ModelWorkflow.write/delete for hand-written routes; a mismatched checked
 body is refused": `CheckedBodyMismatch` (500, rolled back, nothing sent)
-when the saved state is not the state of the saved row with the checked
-`values` set on it, or when its transitions from the stored state are not
-the ones the check authorized (a field outside `values` that the policies
-read). A value the database assigns (a create's primary key) is not
-compared. Before, it sent the recomputed decision and logged a WARNING.
+when a field `values` names holds another value in the saved row (compared
+as the field stores both, in Python: an aware datetime at another offset or
+a decimal at another scale is the same value), or when its transitions from
+the stored state are not the ones the check authorized (a field outside
+`values` that the policies read). A value the database assigns (a create's
+primary key) is not compared. Before, it sent the recomputed decision and logged a WARNING.
 Tested in `tests/test_ninja_own_models.py`
 (`test_a_save_writing_other_than_the_checked_values_is_refused`,
-`test_a_save_writing_another_checked_value_in_the_same_state_is_refused`)
-and `tests/test_versioned_v0.py`. The Resource path, `core.writes`'
+`test_a_save_writing_another_checked_value_in_the_same_state_is_refused`,
+`test_checked_values_compare_as_the_fields_store_them`) and
+`tests/test_versioned_v0.py`. The Resource path, `core.writes`'
 `save_checked`, still trusts the mark: its test above still stands.
 
 <a id="core-write-no-recheck"></a>

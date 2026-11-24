@@ -31,6 +31,7 @@ from typing import Any
 
 import ninja
 import pydantic
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import router, transaction
 from django.db.models import Model, QuerySet
 from scoped_rbac import access
@@ -38,7 +39,6 @@ from scoped_rbac.ninja import authorize_write, default_contexts_from, resolve_us
 from scoped_rbac.ninja import save_checked as rbac_save_checked
 from scoped_rbac.policy import Permission
 
-from scrud_django.core import transitions
 from scrud_django.core.authz import _consume_workflow_mark, request_actor
 from scrud_django.core.decisions import same_transitions
 from scrud_django.core.resources import COVERED_ITEM_METHOD, COVERED_LIST_METHOD
@@ -51,6 +51,7 @@ from scrud_django.core.signals import (
 from scrud_django.core.transitions import (
     checked_save,
     govern,
+    governing,
     log_overrides,
     transitions_between,
 )
@@ -90,22 +91,16 @@ class ModelWorkflow:
         self,
     ) -> tuple[Callable[[Model], Mapping], Callable[[Model], Sequence[str]]]:
         """The state and contexts functions a write of `model` is checked
-        with, read at each write: for a workflow built for an API version, or
-        of a model an API version governs (a hand-written API's beside
-        versions), the governing registration's
-        (``core.transitions._GOVERNED``: the first version's), whatever this
-        workflow's own are; else (an unversioned app, as before versions)
-        its own `state` and `contexts_for`. So a transition is decided alike
-        whichever version (or hand-written route) carries the write, even
-        when versions register different states, which ``scrud_django.E017``
-        reports only where system checks run (not under WSGI or ASGI). A
-        registry no longer naming the model under `iri` (a test's reset)
-        leaves this workflow's own."""
-        if self.version is not None or self.model in transitions._SERVED_BY:
-            governed = transitions._GOVERNED.get(self.model)
-            if governed is not None and governed.iri == self.iri:
-                return governed.state_of, governed.contexts_for
-        return self.state, self.contexts_for
+        with, read at each write: the governing registration's
+        (``core.transitions.governing``) for a workflow built for an API
+        version, or of a model an API version governs (a hand-written API's
+        beside versions), whatever this workflow's own are; else (an
+        unversioned app, as before versions) its own `state` and
+        `contexts_for`."""
+        governed = governing(self.model, self.iri, versioned=self.version is not None)
+        if governed is None:
+            return self.state, self.contexts_for
+        return governed.state_of, governed.contexts_for
 
     def covering(self, request, *, item: bool):
         """The block in which a request or object check of `request` (on an
@@ -181,10 +176,12 @@ class ModelWorkflow:
            write (``authorizing_write``); the save is not logged as skipping
            the workflow check (``checked_save``);
         3. the saved body must be the checked one: ``CheckedBodyMismatch``
-           (rolled back) when the state of the object `save` returns is not
-           the state of that object with the checked `values` set on it (it
-           wrote other values than those checked; a value the database
-           assigns, such as a create's primary key, is not compared), or
+           (rolled back) when a field `values` names holds another value
+           in the object `save` returns (for an update, the row read back),
+           compared as the field stores both (`_same_field_value`: an aware
+           datetime at another offset, a decimal at another scale, is the
+           same value; a value the database assigns, such as a create's
+           primary key, is not compared), or
            when the transitions recomputed from the stored state to it
            (``core.transitions.transitions_between``) are not those the
            check authorized (``core.decisions.same_transitions``: it wrote
@@ -307,15 +304,19 @@ class ModelWorkflow:
         prior,
         contexts_before,
     ) -> None:
-        """``CheckedBodyMismatch`` unless `obj`, what the save wrote, is
-        what `decision` checked: its state is that of `obj` with `values`
-        set on it, and the transitions from the stored state to it are the
-        decision's (`save_checked`, step 3)."""
+        """``CheckedBodyMismatch`` unless `obj`, what the save wrote (for an
+        update, the row as read back), is what `decision` checked: each
+        field `values` names holds its value there (`_same_field_value`:
+        as the field and the database normalize it, so an aware datetime
+        at another offset or a decimal at the field's scale is the same
+        value), and the transitions from the stored state to `obj`'s are
+        the decision's (`save_checked`, step 3)."""
         saved = state_of(obj)
-        as_checked = copy.copy(obj)
-        for name, value in values.items():
-            setattr(as_checked, name, value)
-        checked = state_of(as_checked)
+        differing = sorted(
+            name
+            for name, value in values.items()
+            if not _same_field_value(self.model, obj, name, value)
+        )
         recomputed = transitions_between(
             self.iri,
             prior=prior,
@@ -327,16 +328,11 @@ class ModelWorkflow:
             stored_pk=decision.stored_pk,
             actor=decision.actor,
         )
-        if saved == checked and same_transitions(decision, recomputed):
+        if not differing and same_transitions(decision, recomputed):
             return
         label = self.model._meta.label
-        differing = sorted(
-            str(key)
-            for key in set(saved) | set(checked)
-            if saved.get(key) != checked.get(key)
-        )
         detail = (
-            f"its state differs in {', '.join(differing)}"
+            f"the saved row differs in {', '.join(differing)} from the checked values"
             if differing
             else "it takes other workflow transitions"
         )
@@ -537,6 +533,44 @@ class ModelWorkflow:
             with self.covering(checked, item=True):
                 access.authorized_object(checked, permission, stored, contexts_for)
             self.delete_checked(checked, instance=instance, delete=delete)
+
+
+def _concrete_field(model: type[Model], name: str):
+    """The concrete field of `model` that the attribute `name` sets (its
+    name, or its ``attname``: ``author`` or ``author_id``), else
+    ``None``."""
+    for field in model._meta.concrete_fields:
+        if name in (field.name, field.attname):
+            return field
+    return None
+
+
+def _prepared(field, value):
+    """`value` as `field` stores it, in Python: parsed (``to_python``; a
+    related field's value is its target's, a model instance its primary
+    key) and prepared (``get_prep_value``: an aware datetime under
+    ``USE_TZ``). ``value`` itself when the field refuses it."""
+    if field.is_relation:
+        if isinstance(value, Model):
+            value = value.pk
+        field = field.target_field
+    try:
+        return field.get_prep_value(field.to_python(value))
+    except (DjangoValidationError, TypeError, ValueError):
+        return value
+
+
+def _same_field_value(model: type[Model], obj: Model, name: str, value) -> bool:
+    """Whether the checked `value` of the attribute `name` is what `obj`
+    (the saved row) holds, compared as the field stores both, in Python:
+    an aware datetime is the same instant at any offset, a decimal the same
+    amount at any scale, a date given as text the date it parses to. An
+    attribute that is no concrete field (a property, a many-to-many) is not
+    stored with the row: not compared (the transitions are)."""
+    field = _concrete_field(model, name)
+    if field is None:
+        return True
+    return _prepared(field, value) == _prepared(field, getattr(obj, field.attname))
 
 
 def _dumped(schema_out: type[ninja.Schema]) -> Callable[[Model], Mapping]:

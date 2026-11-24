@@ -35,3 +35,16 @@ class Post(models.Model):
     body = models.TextField(default="")
     state = models.CharField(max_length=20, default="draft")
     rbac_context = models.CharField(max_length=255, default="")
+
+
+class Event(models.Model):
+    """A model of an adopter's own, governed by a workflow
+    (``tests.legacy_events_urls``), with fields a write's values and their
+    read-back represent differently: an aware datetime (stored in UTC) and
+    a decimal (read back at its scale)."""
+
+    title = models.CharField(max_length=200, default="")
+    state = models.CharField(max_length=20, default="draft")
+    starts_at = models.DateTimeField(null=True, blank=True)
+    price = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    rbac_context = models.CharField(max_length=255, default="")

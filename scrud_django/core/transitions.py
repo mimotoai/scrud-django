@@ -357,6 +357,28 @@ def state_conflicts() -> list[tuple[type[Model], list[str | None]]]:
     ]
 
 
+def governing(
+    model: type[Model], iri: str, *, versioned: bool = False
+) -> Governed | None:
+    """The registration whose state and contexts decide a checked write of
+    `model` under the type `iri`, made by a workflow registered for an API
+    version (`versioned`) or not: once an API version governs the model
+    (`govern` with a ``version``), or for a `versioned` workflow, the
+    governing registration (the first; ``scrud_django.E017`` reports the
+    others), whatever state the writing workflow registered, so that a
+    transition is decided alike whichever version or hand-written route
+    carries the write, whether or not the system checks ran. ``None`` when
+    the writer decides with its own state: a model governed unversioned
+    only (as before versions, each workflow its own), or one not governed
+    under `iri`."""
+    if not versioned and model not in _SERVED_BY:
+        return None
+    governed = _GOVERNED.get(model)
+    if governed is None or governed.iri != iri:
+        return None
+    return governed
+
+
 def governed_type_iris() -> frozenset[str]:
     """The type IRIs of the governed models (`govern`)."""
     return frozenset(governed.iri for governed in _GOVERNED.values())

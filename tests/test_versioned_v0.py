@@ -444,3 +444,126 @@ def test_the_legacy_api_is_no_scrud_api(served):
     for kind in ("list", "detail"):
         name = api_route_name("post", kind)
         assert name is not None and not name.startswith("legacy:"), name
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_v0_write_records_its_outbox_event_labelled_and_a_refused_one_none(
+    served, post_policy, writer, settings
+):
+    from scrud_django.outbox.models import OutboxEvent
+
+    settings.SCRUD_OUTBOX = {"TYPES": [POST]}
+    titled, untitled = _draft("t"), _draft("")
+    assert _v0_update(writer, titled, state="published").status_code == 200
+    (event,) = OutboxEvent.objects.all()
+    assert event.api_label == "v0"
+    assert event.type_uri == POST
+    assert event.resource_pk == str(titled.pk)
+    assert (event.action, event.checked) == ("UPDATE", True)
+    # A refused write (the policy's, or RBAC's) records nothing.
+    _legacy_error(_v0_update(writer, untitled, state="published"), 400, WORKFLOW_CODE)
+    response = writer.post(
+        "/v0/posts/",
+        {"title": "t", "state": "draft", "rbac_context": "b"},
+        content_type="application/json",
+    )
+    _legacy_error(response, 403, "permission_denied")
+    assert OutboxEvent.objects.count() == 1
+
+
+EVENTS = pytest.mark.urls("tests.legacy_events_urls")
+
+
+def _event_writer():
+    from tests.legacy_events_urls import EVENT
+
+    return assign_role(
+        {"http.GET": [EVENT], "http.PUT": [EVENT], "http.POST": [EVENT]}, "a"
+    )
+
+
+def _event():
+    from tests.legacy_events_urls import EVENT_WORKFLOW  # noqa: F401 (governs Event)
+
+    from .models import Event
+
+    with transitions.checked_save(Event):
+        return Event.objects.create(title="t", rbac_context="a")
+
+
+@pytest.mark.django_db
+@EVENTS
+def test_values_the_database_normalizes_are_the_checked_values(client):
+    # An aware datetime at +02:00 is read back in UTC, and 1.5 at the
+    # field's scale, 1.50: the saved state (EventOut's JSON) differs in its
+    # text from the values' and is the same write.
+    from .models import Event
+
+    client.force_login(_event_writer())
+    event = _event()
+    response = client.post(
+        f"/events/{event.pk}/",
+        {"starts_at": "2026-11-24T10:00:00+02:00", "price": "1.5"},
+        content_type="application/json",
+    )
+    assert response.status_code == 200, response.content
+    assert response.json()["starts_at"] == "2026-11-24T08:00:00Z"
+    assert response.json()["price"] == "1.50"
+    stored = Event.objects.get(pk=event.pk)
+    assert stored.starts_at.isoformat() == "2026-11-24T08:00:00+00:00"
+    assert str(stored.price) == "1.50"
+
+
+@pytest.mark.django_db
+@EVENTS
+def test_save_checked_takes_values_the_field_normalizes():
+    # The released own-model path, with values as a hand-written router may
+    # pass them: an offset datetime, a decimal below the scale, a date as a
+    # string the field parses.
+    import datetime
+    import decimal
+
+    from tests.legacy_events_urls import EVENT_WORKFLOW
+
+    from .models import Event
+
+    event = _event()
+    values = {
+        "starts_at": datetime.datetime(
+            2026, 11, 24, 10, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
+        ),
+        "price": decimal.Decimal("1.5"),
+    }
+
+    def save():
+        for name, value in values.items():
+            setattr(event, name, value)
+        event.save()
+        return event
+
+    saved = EVENT_WORKFLOW.save_checked(
+        _request(_event_writer(), "put"), instance=event, values=values, save=save
+    )
+    assert saved.price == decimal.Decimal("1.50")
+    assert Event.objects.get(pk=event.pk).starts_at == values["starts_at"]
+    # Another instant, or another amount, is another body.
+    for name, other in (
+        ("starts_at", values["starts_at"] + datetime.timedelta(minutes=1)),
+        ("price", decimal.Decimal("1.51")),
+    ):
+
+        def drifted(name=name, other=other):
+            for key, value in values.items():
+                setattr(event, key, value)
+            setattr(event, name, other)
+            event.save()
+            return event
+
+        with pytest.raises(CheckedBodyMismatch, match=f"differs in {name}"):
+            EVENT_WORKFLOW.save_checked(
+                _request(_event_writer(), "put"),
+                instance=event,
+                values=values,
+                save=drifted,
+            )

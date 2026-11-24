@@ -221,3 +221,56 @@ def test_a_resource_stored_with_null_content_is_an_update_from_no_state():
     result = created.get_transitions()
     assert result.transitions[""].transition == INITIALIZE
     assert result.stored_pk is None
+
+
+@pytest.fixture
+def governed_registries(monkeypatch):
+    """The governed-model registries, empty, restored afterwards."""
+    from scrud_django.core import transitions
+
+    monkeypatch.setattr(transitions, "_GOVERNED", {})
+    monkeypatch.setattr(transitions, "_SERVED_BY", {})
+    monkeypatch.setattr(transitions, "_CONFLICTS", {})
+
+
+def _state_a(post):
+    return {"state": post.state}
+
+
+def _state_b(post):
+    return {"status": post.state}
+
+
+def _contexts(post):
+    return [post.rbac_context]
+
+
+@pytest.mark.django_db
+def test_governing_is_the_first_version_s_registration(governed_registries):
+    from scrud_django.core.transitions import govern, governing
+
+    from .models import Post
+
+    # Governed unversioned only: no registration decides for a workflow
+    # built without a version (each decides with its own, as before
+    # versions); a versioned one's is the governing registration.
+    govern(Post, "tests://Post", state_of=_state_a, contexts_for=_contexts)
+    assert governing(Post, "tests://Post") is None
+    assert governing(Post, "tests://Post", versioned=True).state_of is _state_a
+    # Served by versions: the first registration decides for every
+    # workflow, versioned or not, whatever state the later ones register.
+    govern(
+        Post,
+        "tests://Post",
+        state_of=_state_b,
+        contexts_for=_contexts,
+        version="gov-b",
+    )
+    for versioned in (False, True):
+        found = governing(Post, "tests://Post", versioned=versioned)
+        assert found is not None and found.state_of is _state_a
+    # Under another IRI, or for a model nothing governs: none.
+    assert governing(Post, "tests://Other", versioned=True) is None
+    from .models import Event
+
+    assert governing(Event, "tests://Event", versioned=True) is None

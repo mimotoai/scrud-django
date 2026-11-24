@@ -874,3 +874,35 @@ def test_an_own_model_delete_sends_its_user(writer, reported_deletes):
     assert response.status_code == 204, response.content
     [kwargs] = reported_deletes
     assert kwargs["user"] == writer.user
+
+
+def test_checked_values_compare_as_the_fields_store_them():
+    # The checked body's comparison with the saved row (save_checked's
+    # CheckedBodyMismatch): each value as its field stores it.
+    import datetime
+    import decimal
+
+    from scrud_django.ninja.workflow import _same_field_value
+
+    from .models import Event, Note, Person
+
+    author = Person.objects.create()
+    note = Note(
+        text="t",
+        etag="1",
+        modified_at=datetime.datetime(2026, 11, 24, 8, tzinfo=datetime.UTC),
+        author=author,
+    )
+    # A foreign key given as its id in text, by attname or as the instance.
+    assert _same_field_value(Note, note, "author_id", str(author.pk))
+    assert _same_field_value(Note, note, "author", author)
+    assert not _same_field_value(Note, note, "author_id", str(author.pk + 1))
+    # A datetime given as text at another offset: the same instant.
+    assert _same_field_value(Note, note, "modified_at", "2026-11-24T10:00:00+02:00")
+    assert not _same_field_value(Note, note, "modified_at", "2026-11-24T10:00:00Z")
+    # A decimal at another scale: the same amount.
+    event = Event(price=decimal.Decimal("1.50"))
+    assert _same_field_value(Event, event, "price", "1.5")
+    assert not _same_field_value(Event, event, "price", "1.05")
+    # An attribute that is no concrete field is not stored with the row.
+    assert _same_field_value(Note, note, "not_a_field", object())
