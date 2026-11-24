@@ -1189,6 +1189,14 @@ class TypeSpec:
         with. A built-in type keeps its own slug (``ImproperlyConfigured``)."""
         return replace(self, slug=slug)
 
+    def document_functions(self) -> tuple[Callable | None, Callable | None]:
+        """The functions of the type's JSON Schema and JSON-LD context, as
+        it is registered with them (``schema_func``, ``context_func``; each
+        ``None`` when it has none): a computed type's are the documents an
+        API version serves for it (``scrud_django.core.documents``)."""
+        arguments = self._registration_arguments()
+        return arguments.get("schema_func"), arguments.get("context_func")
+
     def _registration_arguments(self) -> Mapping[str, Any]:
         """What `ResourceTypeRegistration` takes to store the type: its IRI
         and slug, with its kind's arguments and its own."""

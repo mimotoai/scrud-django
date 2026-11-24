@@ -7,7 +7,9 @@ IRI), and own-model router factories (``posts/``, ``notes/`` in v1 and
 
 The own-model routers serve a list and an item, GET and HEAD, authorized
 by scoped-rbac's ninja blocks; their writes and workflow are not routed
-here."""
+here. Each registers its version's documents of its type, generated from
+its schema (``ctx.register_documents``), which its item's Links name
+(``ctx.schema_link``, ``ctx.context_link``)."""
 
 from ninja import Schema
 from scoped_rbac.ninja import checked_list, item_check, list_check, rbac_load
@@ -130,12 +132,30 @@ class NoteOut(Schema):
     rbac_context: str
 
 
+def _context_of(schema):
+    """The JSON-LD context of `schema`'s properties (a function: built when
+    served)."""
+
+    def context():
+        vocabulary = f"http://example.org/{schema.__name__.lower()}#"
+        properties = schema.json_schema()["properties"]
+        return {
+            "ex": vocabulary,
+            **{name: {"@id": f"ex:{name}"} for name in properties},
+        }
+
+    return context
+
+
 def _read_router(ctx, *, model, iri, schema, name):
     """A router of the version `ctx` serving `model`'s rows (type `iri`) as
     `schema`: a list (``<name>-list``) and an item (``<name>-detail``),
-    GET and HEAD, each item's href reversed within the version."""
+    GET and HEAD, each item's href reversed within the version, the item
+    linked to the version's schema and context of the type, generated from
+    `schema`."""
     detail = f"{name}-detail"
     queryset = model.objects.all()
+    ctx.register_documents(iri, schema=schema.json_schema, context=_context_of(schema))
 
     def href(request, obj):
         return ctx.reverse(detail, kwargs={"pk": obj.pk}, request=request)
@@ -166,7 +186,12 @@ def _read_router(ctx, *, model, iri, schema, name):
         url_name=detail,
         operation_id=f"{name}_retrieve",
     )
-    @scrudful(load=load, **item_check(iri, load=load))
+    @scrudful(
+        load=load,
+        schema_link_or_func=ctx.schema_link(iri),
+        context_link_or_func=ctx.context_link(iri),
+        **item_check(iri, load=load),
+    )
     def retrieve_row(request, pk: str, obj):
         return obj
 

@@ -8,15 +8,20 @@ every route of a version answer serving its label (`serve_version`)."""
 import functools
 import sys
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
 
 import ninja
 from django.core.exceptions import ImproperlyConfigured
+from django.core.validators import slug_re
 from django.urls import get_resolver
+from scoped_rbac import semantic
 
 from scrud_django import reverse as scrud_reverse
+from scrud_django.core import documents
 from scrud_django.core import urls as core_urls
 from scrud_django.core.versions import ApiVersion, serving_as
 from scrud_django.registration import TypeSpec, representation_differences
@@ -29,7 +34,12 @@ class ApiContext:
     are named in (`urls_namespace`, ``scrud-v1``; an outer ``include`` may
     nest it, `full_namespace`). ``api()`` always names one; ``None`` is
     only the context of a router built outside any API
-    (``routers.type_router(spec)``: links reversed outside any namespace)."""
+    (``routers.type_router(spec)``: links reversed outside any namespace).
+
+    An own-model router factory registers its type's schema and JSON-LD
+    context with it (`register_documents`) and links to them
+    (`schema_link`, `context_link`): a version's own, or, unversioned,
+    scoped-rbac's global ``semantic/`` documents."""
 
     version: str | None
     urls_namespace: str | None
@@ -50,6 +60,109 @@ class ApiContext:
             kwargs=kwargs,
             request=request,
         )
+
+    def register_documents(
+        self,
+        iri: str,
+        *,
+        schema: documents.Document | None = None,
+        context: documents.Document | None = None,
+    ) -> None:
+        """Register the JSON Schema (`schema`) and JSON-LD context
+        (`context`) of the type `iri` as this API generates them (each a
+        mapping, or a callable of no arguments returning one, called each
+        time it is served; ``None``: none), which `schema_link` and
+        `context_link` name. Call it from an own-model router factory,
+        which ``api()`` calls with this context.
+
+        A version's are its own (`scrud_django.core.documents`), served at
+        its ``type-documents/<slug>/json-schema/`` and ``.../json-ld/``
+        (``type-json-schema``, ``type-json-ld``), the slug being that of
+        the prefix the router is mounted at (``"posts/"``: ``posts``;
+        ``ImproperlyConfigured`` outside a factory ``api()`` calls, or for
+        a prefix that is not one URL segment). An unversioned API's are
+        scoped-rbac's, served by its global ``semantic/`` routes
+        (``scoped_rbac.semantic.register_schema(..., front_end="ninja")``
+        and ``register_context``), as before versions."""
+        if self.version is None:
+            if schema is not None:
+                semantic.register_schema(iri, schema, front_end="ninja")
+            if context is not None:
+                semantic.register_context(iri, context)
+            return
+        prefix = _building_prefix.get()
+        if prefix is None:
+            raise ImproperlyConfigured(
+                f"ApiContext.register_documents({iri!r}): the API version "
+                f"{self.version!r} serves a type's documents under the slug "
+                "of the router being built (call it from a router factory "
+                "api() calls)."
+            )
+        slug = router_slug(prefix)
+        if not slug_re.fullmatch(slug):
+            raise ImproperlyConfigured(
+                f"ApiContext.register_documents({iri!r}): the router at "
+                f"{prefix!r} of the API version {self.version!r} has no slug "
+                "of one URL segment to serve its type's documents under."
+            )
+        documents.register_documents(
+            self.version, iri, slug=slug, schema=schema, context=context
+        )
+
+    def schema_link(self, iri: str):
+        """The ``@scrudful`` ``schema_link_or_func`` of the type `iri`, a
+        function ``(request, obj=None)``: in a version, the URL of the
+        schema it registered (`register_documents`) at its
+        ``type-json-schema`` route, ``None`` when it registered none; in an
+        unversioned API, scoped-rbac's global ``semantic/`` schema
+        (``scoped_rbac.semantic.link_options``), as before versions."""
+        return self._document_link(iri, "schema_link_or_func")
+
+    def context_link(self, iri: str):
+        """The ``@scrudful`` ``context_link_or_func`` of the type `iri`: as
+        `schema_link`, of its JSON-LD context (``type-json-ld``)."""
+        return self._document_link(iri, "context_link_or_func")
+
+    def _document_link(self, iri, option):
+        if self.version is None:
+            return semantic.link_options(iri, front_end="ninja")[option]
+        kind = _DOCUMENT_KINDS[option]
+        label = self.version
+        namespace = self.urls_namespace
+
+        def link(request, obj=None):
+            registered = documents.documents_for(label, iri)
+            if registered is None:
+                return None
+            return documents.document_url(
+                registered, kind, request=request, namespace=namespace
+            )
+
+        return link
+
+
+#: The `documents.TypeDocuments` field each link option names.
+_DOCUMENT_KINDS = {
+    "schema_link_or_func": "schema",
+    "context_link_or_func": "context",
+}
+
+# The prefix of the own-model router ``api()`` is building (`building_router`).
+_building_prefix: ContextVar[str | None] = ContextVar(
+    "scrud_building_router_prefix", default=None
+)
+
+
+@contextmanager
+def building_router(prefix: str) -> Iterator[None]:
+    """Within, an own-model router factory is building the router mounted
+    at `prefix`, under whose slug `ApiContext.register_documents` serves
+    a version's documents."""
+    token = _building_prefix.set(prefix)
+    try:
+        yield
+    finally:
+        _building_prefix.reset(token)
 
 
 #: An own-model router factory: the router of one API, built for its

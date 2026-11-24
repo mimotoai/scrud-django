@@ -1718,6 +1718,24 @@ to `api_reverse`. The test that would expose it: the UI suites run on a
 URLconf with the ninja API namespaced (`tests.ninja_ui_urls`) failing on a
 bare `reverse` in UI code.
 
+<a id="versioned-computed-row-churn"></a>
+## versioned-computed-row-churn: versions of a computed type rewrite its one stored schema and context
+
+A computed type served by several API versions with different schema or
+context functions (`tests.versioned`'s `word_count_v1` and `word_count_v2`,
+one IRI) has one `ResourceType` row, and each version's registration
+(`TypeSpec.register(version=...)`, `ResourceTypeRegistration` with the
+spec's `schema_func` and `context_func`) stores its own documents into it
+(`register_json_file`): every process start, and every re-registration,
+writes v1's documents and then v2's, a new revision and ETag each time.
+Since versions serve their computed types' documents from their own code
+(`scrud_django.core.documents`, `type-documents/<slug>/`), a versioned API
+links to none of those rows. Fix: a versioned registration of a computed
+type stores no documents into the row (or only the first version's), or
+the row keeps the unversioned registration's. Test: register
+`word_count_v1` for `v1` and `word_count_v2` for `v2` twice; the row's
+schema resource keeps its ETag across the second round (it changes today).
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

@@ -20,7 +20,7 @@ from scrudful._hsr import is_preflight
 from scrudful.conditional import http_timestamp, quote_etag
 from scrudful.ninja import Entity, ScrudfulRouter, described, scrudful
 
-from scrud_django.core import lists, resources, writes
+from scrud_django.core import documents, lists, resources, writes
 from scrud_django.core import urls as core_urls
 from scrud_django.core.bodies import check_body
 from scrud_django.core.collections import collection_context, collection_schema
@@ -347,6 +347,56 @@ def collections_router() -> Router:
             include_in_schema=False,
         )
     return router
+
+
+#: The routes of an API version's own documents (`type_documents_router`):
+#: route name -> (path segment, `documents.TypeDocuments` field, media type).
+TYPE_DOCUMENT_ROUTES = {
+    documents.ROUTES["schema"]: ("json-schema", "schema", SCHEMA_JSON),
+    documents.ROUTES["context"]: ("json-ld", "context", LD_JSON),
+}
+
+#: The first path segment of `type_documents_router`'s routes.
+TYPE_DOCUMENTS = "type-documents"
+
+
+def type_documents_router(ctx: ApiContext) -> Router:
+    """A router serving the documents the API version of `ctx` generates
+    from its own code (`scrud_django.core.documents`: its computed types'
+    and its own-model routers', `ApiContext.register_documents`), which
+    their Links name: ``"/type-documents/{slug}/json-schema/"`` (named
+    ``type-json-schema``, ``application/schema+json``) and
+    ``"/type-documents/{slug}/json-ld/"`` (``type-json-ld``,
+    ``application/ld+json``), GET and HEAD, public, each served as
+    ``application/json`` to a request preferring it (`_as_media_type`); a
+    404 for a slug the version registered no such document under (a stored
+    type's documents are its row's, at the ``json-schema-detail`` and
+    ``json-ld-detail`` routes). Built per version, mounted by ``api()``
+    for a versioned API only. Every operation passes `entry` first."""
+    router = Router()
+    router.add_decorator(entry, mode="view")
+    router.add_decorator(_noting_serving_api, mode="view")
+    for name, (segment, kind, media_type) in TYPE_DOCUMENT_ROUTES.items():
+        router.add_api_operation(
+            f"/{TYPE_DOCUMENTS}/{{slug}}/{segment}/",
+            ["GET", "HEAD"],
+            _type_document_operation(ctx.version, kind, media_type),
+            url_name=name,
+            operation_id=f"{name.replace('-', '_')}_retrieve",
+        )
+    return router
+
+
+def _type_document_operation(label, kind, media_type):
+    def type_document(request, slug: str, response: HttpResponse):
+        registered = documents.documents_for_slug(label, slug)
+        document = None if registered is None else getattr(registered, kind)
+        if document is None:
+            raise HttpError(404, "Not found.")
+        _as_media_type(request, response, media_type)
+        return documents.resolved(document)
+
+    return type_document
 
 
 def _document_operation(document, media_type):

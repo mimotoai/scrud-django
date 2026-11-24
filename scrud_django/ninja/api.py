@@ -12,6 +12,7 @@ from scoped_rbac.ninja.api import router as scoped_rbac_router
 from scrudful.ninja import ScrudfulRouter
 
 from scrud_django import registration, ui
+from scrud_django.core import documents
 from scrud_django.core.urls import note_api_routes
 from scrud_django.core.versions import ApiVersion, register_version
 from scrud_django.ninja import computed, entry, errors, negotiation, routers, services
@@ -21,6 +22,7 @@ from scrud_django.ninja.versions import (
     RouterFactory,
     ScrudNinjaAPI,
     VersionDeclaration,
+    building_router,
     note_built,
     serve_version,
 )
@@ -33,7 +35,9 @@ SCOPED_RBAC_ROUTES = "scoped-rbac-"
 #: The slugs no type may have: the first path segment of the routes that are
 #: not a type's: the service catalog (``services/``), scoped-rbac's
 #: (``roles/``, ``role-assignments/``, ``user-rbac-policy/``, and its HSR
-#: route ``_hsr/``), and the collection documents' (`routers.COLLECTION_ROUTES`).
+#: route ``_hsr/``), the collection documents' (`routers.COLLECTION_ROUTES`)
+#: and an API version's own documents' (``type-documents/``,
+#: `routers.type_documents_router`).
 RESERVED_SLUGS = frozenset(
     {
         "services",
@@ -42,6 +46,7 @@ RESERVED_SLUGS = frozenset(
         "user-rbac-policy",
         "_hsr",
         *routers.COLLECTION_ROUTES,
+        routers.TYPE_DOCUMENTS,
     }
 )
 
@@ -310,8 +315,15 @@ def api(
     ``info.version`` the label, deprecated when `deprecated` (with
     `sunset`, `deprecation_link`, `sunset_link`: ``TypeError`` without a
     version), and every one of its routes answering serving its label
-    (`serve_version`). `based_on` (an API this function built; ``TypeError``
-    without a `version`) declares it as that API's declaration
+    (`serve_version`). A version serves the schema and JSON-LD context
+    documents generated from its own code, which their Links name: its
+    computed types' (their spec's ``schema_func`` and ``context_func``) and
+    those its own-model router factories register
+    (``ApiContext.register_documents``), at ``type-documents/<slug>/``
+    (`routers.type_documents_router`, `scrud_django.core.documents`); a
+    stored type's are its stored row's, under the version's mount.
+    `based_on` (an API this function built; ``TypeError`` without a
+    `version`) declares it as that API's declaration
     (`VersionDeclaration`: its specs and router factories, not its built
     routers) with `remove`, then `replace`, then `add` (specs) and
     `add_routers` applied, keyed by slug or prefix (``ImproperlyConfigured``
@@ -377,6 +389,9 @@ def api(
     _check_specs(specs)
     if api_version is not None:
         register_version(api_version)
+        # A version built again (its URLconf imported again) registers its
+        # documents afresh.
+        documents.clear_documents(version)
     scrud_api = ScrudNinjaAPI(
         urls_namespace=urls_namespace, default_router=ScrudfulRouter(), **ninja_kwargs
     )
@@ -431,6 +446,17 @@ def api(
     registration.register_role_services(version=version)
     for spec in specs:
         if spec.kind == "computed":
+            if version is not None:
+                # The version's own documents of its computed type, which
+                # its Links name (core.computed.computed_link).
+                schema_func, context_func = spec.document_functions()
+                documents.register_documents(
+                    version,
+                    spec.resource_type_uri,
+                    slug=spec.slug,
+                    schema=schema_func,
+                    context=context_func,
+                )
             router = computed.computed_router(spec, ctx=ctx)
             scrud_api.add_router(f"{spec.slug}/", router)
             mounted[f"{spec.slug}/"] = router
@@ -443,10 +469,17 @@ def api(
             )
     # The documents the lists' Links name.
     scrud_api.add_router("", router_kinds.collections_router())
+    if version is not None:
+        # The documents a version generates from its own code (its computed
+        # types' and its own-model routers'), which their Links name.
+        scrud_api.add_router("", router_kinds.type_documents_router(ctx))
     # The app's own routers, after scrud's.
     for prefix, router in declaration.routers.items():
         if not isinstance(router, ninja.Router):
-            router = router(ctx)
+            # A version's factory registers its documents under the slug of
+            # its prefix (ApiContext.register_documents).
+            with building_router(prefix):
+                router = router(ctx)
             if not isinstance(router, ninja.Router):
                 raise TypeError(
                     f"api(): the router factory at {prefix!r} returned "

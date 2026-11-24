@@ -21,7 +21,9 @@ from django.utils.encoding import force_str
 from django.utils.functional import Promise
 from scoped_rbac import access
 
+from scrud_django.core.documents import document_url, documents_for
 from scrud_django.core.types import served_slug, type_options_for_slug
+from scrud_django.core.urls import versioned_namespace
 from scrud_django.headers import get_context_uri_for, get_schema_uri_for
 
 #: The relations and media types of a computed resource's Links, in order.
@@ -151,14 +153,36 @@ def computed_link(request, resource_type, *, namespace: str | None = None):
     (``rel="describedby"``) and its JSON-LD context, each absolute against
     `request`, within `namespace` first when there is
     no request resolved under one, either left out when the type has none; ``None``
-    without either, or without a type."""
+    without either, or without a type.
+
+    In an API version that registered the type's documents
+    (`scrud_django.core.documents`: its computed spec's, as ``api()``
+    registers them), they are the version's own, at its
+    ``type-json-schema`` and ``type-json-ld`` routes; otherwise (an
+    unversioned API, as before) the type's stored schema and context
+    (``headers.get_schema_uri_for``, ``get_context_uri_for``)."""
     if resource_type is None:
         return None
+    version = versioned_namespace(request, namespace)
+    registered = (
+        None
+        if version is None
+        else documents_for(version[0].label, resource_type.type_uri)
+    )
+    if registered is None:
+        targets = (
+            get_schema_uri_for(resource_type, request, namespace),
+            get_context_uri_for(resource_type, request, namespace),
+        )
+    else:
+        targets = tuple(
+            document_url(registered, kind, request=request, namespace=namespace)
+            for kind in ("schema", "context")
+        )
     links = [
         f'<{url}>; rel="{rel}"; type="{media_type}"'
-        for url, (rel, media_type) in (
-            (get_schema_uri_for(resource_type, request, namespace), SCHEMA_REL),
-            (get_context_uri_for(resource_type, request, namespace), CONTEXT_REL),
+        for url, (rel, media_type) in zip(
+            targets, (SCHEMA_REL, CONTEXT_REL), strict=True
         )
         if url
     ]
