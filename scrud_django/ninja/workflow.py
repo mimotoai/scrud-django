@@ -357,6 +357,7 @@ def workflow_check(
     schema_out: type[ninja.Schema] | None = None,
     state_of: Callable[[Model], Mapping] | None = None,
     contexts_for: Callable[[Model], Sequence[str]] | None = None,
+    version: str | None = None,
 ) -> ModelWorkflow:
     """The `ModelWorkflow` of `model` (an app's own model) under the workflow
     policies of the type `iri`, which governs it
@@ -372,7 +373,19 @@ def workflow_check(
     ``scoped_rbac.access.object_contexts`` (its ``rbac_contexts``, else its
     ``rbac_context``), as for scoped-rbac's blocks: pass the same
     ``contexts_for`` to both. Call it once per model, where its router is
-    built (a URLconf imported twice governs it again, alike)."""
+    built (a URLconf imported twice governs it again, alike).
+
+    A router built for an API version (``api(version=...)``'s router
+    factories) passes ``version=ctx.version``. A model served by several
+    versions is one resource with one state machine, whichever version
+    carries the write: every version must register the same state, an
+    explicit `state_of` over the model's fields (the same callable,
+    defined once) or the same `schema_out` class, and the same
+    `contexts_for`. The first registration governs the model; a version
+    registering another (each version's own `schema_out`, say) is
+    ``scrud_django.E017`` and does not replace it
+    (``core.transitions.govern``). Unversioned, the last registration
+    governs, as before versions."""
     if (schema_out is None) == (state_of is None):
         raise TypeError(
             "workflow_check takes exactly one of schema_out (the state is its "
@@ -384,5 +397,12 @@ def workflow_check(
         state_of=_dumped(schema_out) if state_of is None else state_of,
         contexts_for=access.object_contexts if contexts_for is None else contexts_for,
     )
-    govern(model, iri, state_of=workflow.state, contexts_for=workflow.contexts_for)
+    govern(
+        model,
+        iri,
+        state_of=workflow.state,
+        contexts_for=workflow.contexts_for,
+        source=schema_out if state_of is None else state_of,
+        version=version,
+    )
     return workflow

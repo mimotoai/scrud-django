@@ -6,16 +6,35 @@ IRI), and own-model router factories (``posts/``, ``notes/`` in v1 and
 (`scrud_django.ninja.versions.ApiContext`).
 
 The own-model routers serve a list and an item, GET and HEAD, authorized
-by scoped-rbac's ninja blocks; their writes and workflow are not routed
-here. Each registers its version's documents of its type, generated from
-its schema (``ctx.register_documents``), which its item's Links name
-(``ctx.schema_link``, ``ctx.context_link``)."""
+by scoped-rbac's ninja blocks, each item with the ETag of its version's
+representation. Each registers its version's documents of its type,
+generated from its schema (``ctx.register_documents``), which its item's
+Links name (``ctx.schema_link``, ``ctx.context_link``). The posts routers
+also create (a POST to the list) and update (a PUT to an item) through the
+workflow check, `POST_WORKFLOW`: every version governs ``Post`` with the
+one canonical state `post_state`, over the model's fields, whatever names
+its representation gives them (v2's ``headline`` and ``status``)."""
+
+import functools
+import hashlib
 
 from ninja import Schema
-from scoped_rbac.ninja import checked_list, item_check, list_check, rbac_load
-from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_list
+from scoped_rbac import access
+from scoped_rbac.ninja import (
+    authorize_write,
+    checked_list,
+    default_contexts_from,
+    item_check,
+    list_check,
+    rbac_load,
+    request_json,
+    resolve_user,
+    validate_body,
+)
+from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from scrud_django import registration
+from scrud_django.ninja import workflow_check
 
 from .models import Note, Post
 from .resource_types import TODO_LISTS_TYPE
@@ -126,6 +145,49 @@ class PostOutV2(Schema):
         return obj.state
 
 
+class PostInV1(Schema):
+    title: str = ""
+    body: str = ""
+    state: str = "draft"
+    rbac_context: str = ""
+
+
+class PostInV2(Schema):
+    """v2's post as written: its fields are v1's (the model's) renamed."""
+
+    headline: str = ""
+    status: str = "draft"
+    rbac_context: str = ""
+
+
+#: The model fields v2's input names (the other fields keep their names).
+V2_FIELDS = {"headline": "title", "status": "state"}
+
+
+def post_state(post):
+    """The canonical state of a ``Post``, over its model fields: the content
+    ``Post``'s workflow policies read, whichever version carried the
+    write."""
+    return {"state": post.state, "title": post.title}
+
+
+#: The workflow of ``Post`` in a version: ``POST_WORKFLOW(version=...)``,
+#: called by each version's posts router with its label. Every version
+#: passes the same `post_state` and the default ``contexts_for``, so the
+#: versions govern ``Post`` alike (``scrud_django.E017`` otherwise).
+POST_WORKFLOW = functools.partial(workflow_check, POST, model=Post, state_of=post_state)
+
+#: A stored workflow policy of ``Post`` in context "a" (the `post_state`
+#: fields): a draft is published only with a title.
+POST_POLICY = {
+    "resource_type": POST,
+    "rbac_context": "a",
+    "initial_states": {"draft": 'state == "draft"'},
+    "states": {"published": 'state == "published" && title != ""'},
+    "transitions": {"publish": {"from": "draft", "to": "published"}},
+}
+
+
 class NoteOut(Schema):
     id: int
     text: str
@@ -147,20 +209,64 @@ def _context_of(schema):
     return context
 
 
-def _read_router(ctx, *, model, iri, schema, name):
+def _etag_of(schema):
+    """The ETag of a row as `schema` represents it: each representation of
+    one row has its own, which a write through any version changes when
+    it changes what that representation shows."""
+
+    def etag(obj):
+        dumped = schema.from_orm(obj).model_dump_json()
+        return hashlib.sha256(dumped.encode()).hexdigest()
+
+    return etag
+
+
+def _updater(obj, values):
+    """The save of an update: `values` set on `obj` (the row as
+    ``save_checked`` locked it), then saved."""
+
+    def save():
+        for name, value in values.items():
+            setattr(obj, name, value)
+        obj.save()
+        return obj
+
+    return save
+
+
+def _read_router(
+    ctx, *, model, iri, schema, name, workflow=None, schema_in=None, fields=None
+):
     """A router of the version `ctx` serving `model`'s rows (type `iri`) as
     `schema`: a list (``<name>-list``) and an item (``<name>-detail``),
     GET and HEAD, each item's href reversed within the version, the item
     linked to the version's schema and context of the type, generated from
-    `schema`."""
+    `schema`, with the ETag of `schema`'s representation. With `workflow`
+    (a `scrud_django.ninja.ModelWorkflow`), also a create (POST to the
+    list, ``<name>_create``) and an update (PUT to an item,
+    ``<name>_replace``) of a body `schema_in` validates, its fields renamed
+    to the model's by `fields` (input name to model field), saved through
+    the workflow check, as ``tests.own_models``' are."""
     detail = f"{name}-detail"
     queryset = model.objects.all()
+    etag = _etag_of(schema)
     ctx.register_documents(iri, schema=schema.json_schema, context=_context_of(schema))
 
     def href(request, obj):
         return ctx.reverse(detail, kwargs={"pk": obj.pk}, request=request)
 
-    load = rbac_load(model, iri, queryset=queryset)
+    # With a workflow, the checks run inside its covering, as
+    # tests.own_models' do.
+    load = rbac_load(
+        model, iri, queryset=queryset, post_save_checked=workflow is not None
+    )
+    if workflow is not None:
+        load = workflow.covered(load, item=True)
+    before = item_check(iri, load=load)["before"]
+    item_hooks = {
+        "load": load,
+        "before": before if workflow is None else workflow.covered(before, item=True),
+    }
     router = ScrudfulRouter()
 
     @router.api_operation(
@@ -187,23 +293,96 @@ def _read_router(ctx, *, model, iri, schema, name):
         operation_id=f"{name}_retrieve",
     )
     @scrudful(
-        load=load,
+        etag_func=etag,
         schema_link_or_func=ctx.schema_link(iri),
         context_link_or_func=ctx.context_link(iri),
-        **item_check(iri, load=load),
+        **item_hooks,
     )
     def retrieve_row(request, pk: str, obj):
         return obj
+
+    if workflow is None:
+        return router
+
+    def values_of(request, content):
+        values = validate_body(request, schema_in, content)
+        return {(fields or {}).get(key, key): value for key, value in values.items()}
+
+    @router.post(
+        "/",
+        response={201: schema},
+        url_name=f"{name}-list",
+        operation_id=f"{name}_create",
+    )
+    @scrudful_create(
+        location_func=href,
+        etag_func=etag,
+        before=workflow.covered(before, item=False),
+    )
+    def create_row(request):
+        resolve_user(request)
+        content = request_json(request)
+        contexts = access.call_contexts_from(
+            default_contexts_from,
+            access.contexts_body(content),
+            where=f"create of {iri}",
+        )
+        with workflow.covering(request, item=False):
+            authorize_write(request, iri, contexts, access.body_mapping(content))
+        values = values_of(request, content)
+        return workflow.save_checked(
+            request,
+            instance=None,
+            values=values,
+            save=lambda: model.objects.create(**values),
+            queryset=queryset,
+        )
+
+    @router.put(
+        "/{pk}/", response=schema, url_name=detail, operation_id=f"{name}_replace"
+    )
+    @scrudful(
+        etag_func=etag,
+        schema_link_or_func=ctx.schema_link(iri),
+        context_link_or_func=ctx.context_link(iri),
+        **item_hooks,
+    )
+    def replace_row(request, pk: str, obj):
+        values = values_of(request, request_json(request))
+        return workflow.save_checked(
+            request,
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+            queryset=queryset,
+        )
 
     return router
 
 
 def posts_v1(ctx):
-    return _read_router(ctx, model=Post, iri=POST, schema=PostOutV1, name="post")
+    return _read_router(
+        ctx,
+        model=Post,
+        iri=POST,
+        schema=PostOutV1,
+        name="post",
+        workflow=POST_WORKFLOW(version=ctx.version),
+        schema_in=PostInV1,
+    )
 
 
 def posts_v2(ctx):
-    return _read_router(ctx, model=Post, iri=POST, schema=PostOutV2, name="post")
+    return _read_router(
+        ctx,
+        model=Post,
+        iri=POST,
+        schema=PostOutV2,
+        name="post",
+        workflow=POST_WORKFLOW(version=ctx.version),
+        schema_in=PostInV2,
+        fields=V2_FIELDS,
+    )
 
 
 def notes_v1(ctx):

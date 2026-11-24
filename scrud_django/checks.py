@@ -893,6 +893,52 @@ def check_stored_type_versions(app_configs, **kwargs):
     ]
 
 
+def _versions_named(labels):
+    """`labels` (API version labels, ``None`` for an unversioned API) as a
+    phrase: ``'a' and 'b'``, ``'a', 'b' and 'c'``."""
+    names = ["an unversioned API" if label is None else repr(label) for label in labels]
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+def check_governed_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E017``) for each own model registered for
+    the workflow (``scrud_django.ninja.workflow_check``) by several API
+    versions with different states: different ``state_of`` callables (or
+    ``schema_out`` classes, each version's representation) or
+    ``contexts_for`` (`scrud_django.core.transitions.state_conflicts`).
+    A model served by several versions is one resource with one state
+    machine: the first registration governs it, and a version checking its
+    writes on another state would decide a transition differently.
+    Process-wide, as the registry of governed models is (not only the
+    versions the URLconf routes): every save of the model is logged against
+    the governing state. Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.core.transitions import state_conflicts
+
+    # Read first: importing the URLconf builds its versions, which govern
+    # their models.
+    get_resolver().url_patterns  # noqa: B018
+    return [
+        checks.Error(
+            f"{model._meta.label} is served by the API versions "
+            f"{_versions_named(labels)} without one explicit state_of: each "
+            "registers its own workflow state (state_of or schema_out, or "
+            "contexts_for), so a transition would be decided differently "
+            "by the version carrying the write. The first, "
+            f"{_versions_named(labels[:1])}, governs it.",
+            hint=(
+                "Pass every version's workflow_check the same state_of, over "
+                "the model's fields and defined once (or the same schema_out "
+                "class), and the same contexts_for."
+            ),
+            obj=model,
+            id="scrud_django.E017",
+        )
+        for model, labels in state_conflicts()
+    ]
+
+
 #: The routes of the built-in types the links of a DRF-registered type
 #: reverse by bare name (its schema and context), which
 #: ``scrud_django.drf.urls`` routes.

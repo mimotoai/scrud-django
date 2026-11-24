@@ -215,11 +215,39 @@ class Governed(NamedTuple):
     state_of: Callable[[Model], Mapping]
     # The contexts an instance is in.
     contexts_for: Callable[[Model], Sequence[str]]
+    # What the state was built from, as the caller gave it (the ``state_of``
+    # callable, or the ``schema_out`` class whose JSON it is): two
+    # registrations read one state when their sources and `contexts_for`
+    # are equal, whatever `state_of` wraps them in.
+    source: object = None
+
+    def same_state(self, other: "Governed") -> bool:
+        """Whether `other` reads the state `self` reads: the same IRI,
+        `source` and `contexts_for` (``==``)."""
+        return (self.iri, self.source, self.contexts_for) == (
+            other.iri,
+            other.source,
+            other.contexts_for,
+        )
 
 
 # The governed models: model class -> `Governed`. The receivers `govern`
 # connects read it at each save, so a model no longer in it is left alone.
 _GOVERNED: dict[type[Model], Governed] = {}
+
+# The registrations of the models an API version governs (`govern` with a
+# ``version``): model class -> version label (``None`` for an unversioned
+# registration once the model has a versioned one) -> its `Governed`, in
+# the order the versions first registered it. The first governs
+# (`_GOVERNED`); a version registering again (its URLconf imported twice)
+# replaces its own entry.
+_SERVED_BY: dict[type[Model], dict[str | None, Governed]] = {}
+
+# The registrations that read another state than the one governing their
+# model (`Governed.same_state`): model class -> version label -> its
+# `Governed`, in `_SERVED_BY`'s order. Each is ``scrud_django.E017``
+# (`state_conflicts`); none governs.
+_CONFLICTS: dict[type[Model], dict[str | None, Governed]] = {}
 
 # The models whose saves are the toolkit's own (`checked_save`) in this
 # context (thread, task).
@@ -238,6 +266,8 @@ def govern(
     *,
     state_of: Callable[[Model], Mapping],
     contexts_for: Callable[[Model], Sequence[str]],
+    source: object = None,
+    version: str | None = None,
 ) -> None:
     """Record `model` (an app's own model, not a resource) as governed by
     the workflow policies of the type `iri`: the content they read of an
@@ -250,21 +280,67 @@ def govern(
     the workflow check applies it. Its pre-save and post-save receivers are
     connected once per model. `state_of` and `contexts_for` must not raise:
     an exception fails the save, as a resource's transition computation
-    does.
+    does. `source` is what `state_of` was built from, as the caller gave it
+    (default `state_of` itself): ``workflow_check`` passes its ``state_of``
+    or its ``schema_out`` class.
 
-    Governing the same model under the same `iri` again (a URLconf imported
-    twice) replaces `state_of` and `contexts_for`; under another IRI it is
-    ``ImproperlyConfigured``: a model has one type."""
+    A model has one type: governing it under another IRI is
+    ``ImproperlyConfigured``. Under the same IRI again:
+
+    * Unversioned (`version` ``None``, and no version has governed the
+      model): the last registration replaces the callables (a URLconf
+      imported twice), as it always has.
+    * Versioned (`version`, the API version's label, or a registration of a
+      model a version already governs): a model served by several versions
+      is governed by one canonical state, the first registration's. A
+      later one whose `source` and `contexts_for` equal (``==``) the
+      first's changes nothing; any other is recorded as a conflict
+      (`_CONFLICTS`, ``scrud_django.E017``) and does not replace it. A
+      version registering again (its URLconf imported twice) replaces its
+      own registration, and its conflict is decided again."""
+    if source is None:
+        source = state_of
+    entry = Governed(iri, state_of, contexts_for, source)
     governed = _GOVERNED.get(model)
-    if governed is not None and governed.iri != iri:
+    served = _SERVED_BY.get(model)
+    first = next(iter(served.values())) if served else governed
+    if first is not None and first.iri != iri:
         raise ImproperlyConfigured(
-            f"{model._meta.label} is governed as {governed.iri!r}; it cannot "
+            f"{model._meta.label} is governed as {first.iri!r}; it cannot "
             f"also be governed as {iri!r}."
         )
-    _GOVERNED[model] = Governed(iri, state_of, contexts_for)
+    if version is None and served is None:
+        _GOVERNED[model] = entry
+    else:
+        if served is None:
+            # Governed unversioned so far: that registration is the first.
+            served = _SERVED_BY[model] = {} if governed is None else {None: governed}
+        served[version] = entry
+        first = next(iter(served.values()))
+        _GOVERNED[model] = first
+        conflicts = {
+            label: other
+            for label, other in served.items()
+            if not first.same_state(other)
+        }
+        if conflicts:
+            _CONFLICTS[model] = conflicts
+        else:
+            _CONFLICTS.pop(model, None)
     uid = f"scrud_django.governed.{model._meta.label}"
     pre_save.connect(_governed_pre_save, sender=model, dispatch_uid=uid)
     post_save.connect(_governed_post_save, sender=model, dispatch_uid=uid)
+
+
+def state_conflicts() -> list[tuple[type[Model], list[str | None]]]:
+    """The models governed with more than one state (`govern`): each with
+    the labels of the versions registering it (``None`` for an unversioned
+    registration), the governing one first, then those reading another
+    state (`_CONFLICTS`)."""
+    return [
+        (model, [next(iter(_SERVED_BY[model])), *conflicts])
+        for model, conflicts in _CONFLICTS.items()
+    ]
 
 
 def governed_type_iris() -> frozenset[str]:

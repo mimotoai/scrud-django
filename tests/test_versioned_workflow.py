@@ -1,0 +1,307 @@
+"""One canonical workflow state per governed own model across API versions
+(`tests.versioned_urls`: v1 at ``/v1/``, v2 at ``/x/v2/``): ``tests.Post``
+is served by both, v1 as ``title``/``state`` and v2 as ``headline``/
+``status``, and governed once (`tests.versioned.POST_WORKFLOW`, its
+``state_of`` over the model's fields), so one stored policy and one set of
+grants decide the same transitions whichever version carries the write.
+Each version's representation has its own ``ETag``. Registering a model
+from two versions with different states (``schema_out`` of each) is
+``scrud_django.E017``, and the first registration keeps governing; an
+unversioned re-registration still replaces, as before versions."""
+
+import importlib
+import sys
+
+import pytest
+from django.core import checks
+
+from scrud_django.checks import check_governed_versions
+from scrud_django.core import transitions
+from scrud_django.core.transitions import govern
+from scrud_django.ninja import workflow_check
+from scrud_django.registration import (
+    ResourceRegistration,
+    workflow_policy_resource_type,
+)
+from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
+
+from .fixtures import assign_role
+from .models import Article, Post
+from .versioned import POST, POST_POLICY, PostOutV1, PostOutV2, post_state
+from .workflow_defaults import ARTICLE, article_contexts, article_state
+
+VERSIONED = pytest.mark.urls("tests.versioned_urls")
+CONFLICT_URLS = "tests.version_state_conflict_urls"
+
+#: Each version's base URL, and its names of the post's title and state.
+BASES = {"v1": "/v1/", "v2": "/x/v2/"}
+FIELDS = {"v1": ("title", "state"), "v2": ("headline", "status")}
+#: May read the stored policy too, so a refused transition names it and
+#: its states (else the error is hidden).
+WRITER = {
+    "http.GET": [POST, f"{POST}/list", WORKFLOW_POLICY_TYPE_URI],
+    "http.POST": [POST],
+    "http.PUT": [POST],
+}
+WORKFLOW_ERROR = "http://api.openteams.com/http-problem/workflow-transition-invalid"
+
+
+@pytest.fixture
+def served(db):
+    """`tests.versioned_urls` loaded, and the types its versions serve
+    registered in the test's transaction, each for its version
+    (`tests.test_versioned_api.served`)."""
+    from tests.versioned_urls import V1, V2
+
+    for api in (V1, V2):
+        for spec in api.scrud_declaration.types:
+            spec.register(version=api.scrud_version.label)
+
+
+@pytest.fixture
+def post_policy(db):
+    """`tests.versioned.POST_POLICY` stored: in context "a", a post is
+    published only with a title."""
+    workflow_policy_resource_type()
+    return ResourceRegistration.register(POST_POLICY, "workflow-policies")
+
+
+@pytest.fixture
+def writer(client):
+    """A non-superuser (a superuser's write overrides a refusal) who may
+    read, list, create and update posts, and read workflow policies, in
+    context "a"."""
+    client.force_login(assign_role(WRITER, "a"))
+    return client
+
+
+@pytest.fixture
+def isolated(monkeypatch):
+    """The governed-model registries as the test found them, without
+    ``Post``, restored afterwards."""
+
+    def without_post(registry):
+        return {model: entry for model, entry in registry.items() if model is not Post}
+
+    monkeypatch.setattr(transitions, "_GOVERNED", without_post(transitions._GOVERNED))
+    monkeypatch.setattr(transitions, "_SERVED_BY", without_post(transitions._SERVED_BY))
+    monkeypatch.setattr(transitions, "_CONFLICTS", {})
+
+
+def _body(version, title, state):
+    title_field, state_field = FIELDS[version]
+    return {title_field: title, state_field: state, "rbac_context": "a"}
+
+
+def _draft(writer, version, title):
+    """A draft post created through `version`: its ``Location`` and
+    ``ETag``."""
+    response = writer.post(
+        f"{BASES[version]}posts/",
+        _body(version, title, "draft"),
+        content_type="application/json",
+    )
+    assert response.status_code == 201, response.content
+    return response["Location"].removeprefix("http://testserver"), response["ETag"]
+
+
+def _versionless(body, version):
+    """`body` with the version's base removed from its links (a refused
+    transition's policy URL is the version's own)."""
+    base = f"http://testserver{BASES[version]}"
+    return {
+        name: value.replace(base, "/") if isinstance(value, str) else value
+        for name, value in body.items()
+    }
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_the_same_policy_decides_through_every_version(served, post_policy, writer):
+    answers = {}
+    for version in BASES:
+        titled, etag = _draft(writer, version, "t")
+        allowed = writer.put(
+            titled,
+            _body(version, "t", "published"),
+            content_type="application/json",
+            HTTP_IF_MATCH=etag,
+        )
+        untitled, etag = _draft(writer, version, "")
+        refused = writer.put(
+            untitled,
+            _body(version, "", "published"),
+            content_type="application/json",
+            HTTP_IF_MATCH=etag,
+        )
+        answers[version] = (allowed, refused)
+        assert allowed.status_code == 200, (version, allowed.content)
+        assert allowed.json()[FIELDS[version][1]] == "published"
+        assert refused.status_code == 400, (version, refused.content)
+        assert refused.json()["type"] == WORKFLOW_ERROR
+        # The refused one is not written.
+        pk = int(untitled.rstrip("/").rsplit("/", 1)[1])
+        assert Post.objects.get(pk=pk).state == "draft"
+        assert refused.json()["policy"].startswith(
+            f"http://testserver{BASES[version]}workflow-policies/"
+        )
+    # v2 represents no title and no state, yet its writes are decided on the
+    # same canonical state as v1's: the same error, but for the version's
+    # own policy URL.
+    assert "title" not in PostOutV2.model_fields
+    assert _versionless(answers["v1"][1].json(), "v1") == _versionless(
+        answers["v2"][1].json(), "v2"
+    )
+    assert Post.objects.filter(state="published").count() == 2
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_the_versions_govern_post_with_one_canonical_state(served):
+    governed = transitions._GOVERNED[Post]
+    assert governed.iri == POST
+    assert governed.source is post_state
+    assert Post not in transitions._CONFLICTS
+    assert set(transitions._SERVED_BY[Post]) >= {"v1", "v2"}
+    post = Post(title="t", body="b", state="draft", rbac_context="a")
+    assert governed.state_of(post) == {"state": "draft", "title": "t"}
+    assert not [e for e in check_governed_versions(None) if e.obj is Post]
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_etags_are_per_representation(served, writer):
+    location, created = _draft(writer, "v1", "t")
+    pk = location.rstrip("/").rsplit("/", 1)[1]
+    v1, v2 = f"/v1/posts/{pk}/", f"/x/v2/posts/{pk}/"
+    first = writer.get(v1)
+    other = writer.get(v2)
+    assert first.status_code == other.status_code == 200
+    assert first["ETag"] and other["ETag"]
+    assert first["ETag"] != other["ETag"]
+    assert first["ETag"] == created
+
+    changed = writer.put(
+        v2,
+        {"headline": "u"},
+        content_type="application/json",
+        HTTP_IF_MATCH=other["ETag"],
+    )
+    assert changed.status_code == 200, changed.content
+    stale = writer.put(
+        v1,
+        {"title": "w"},
+        content_type="application/json",
+        HTTP_IF_MATCH=first["ETag"],
+    )
+    assert stale.status_code == 412, stale.content
+    assert Post.objects.get(pk=pk).title == "u"
+    # v1's current ETag is accepted.
+    fresh = writer.get(v1)
+    assert fresh["ETag"] != first["ETag"]
+    assert (
+        writer.put(
+            v1,
+            {"title": "w"},
+            content_type="application/json",
+            HTTP_IF_MATCH=fresh["ETag"],
+        ).status_code
+        == 200
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.urls(CONFLICT_URLS)
+def test_differing_schema_out_without_state_of_is_e017(isolated, monkeypatch):
+    # Built afresh under the isolated registries: state-a governs Post first.
+    monkeypatch.delitem(sys.modules, CONFLICT_URLS, raising=False)
+    importlib.import_module(CONFLICT_URLS)
+
+    governed = transitions._GOVERNED[Post]
+    assert governed.source is PostOutV1
+    assert list(transitions._CONFLICTS[Post]) == ["state-b"]
+    assert transitions._CONFLICTS[Post]["state-b"].source is PostOutV2
+
+    errors = check_governed_versions(None)
+    assert [e.id for e in errors] == ["scrud_django.E017"], errors
+    (error,) = errors
+    assert error.is_serious(), error
+    assert error.obj is Post
+    assert "tests.Post" in error.msg, error.msg
+    assert "'state-a' and 'state-b'" in error.msg, error.msg
+    assert "state_of" in error.msg, error.msg
+    ran = checks.run_checks(tags=[checks.Tags.urls])
+    assert "scrud_django.E017" in {message.id for message in ran}, ran
+
+    # Built again (the URLconf imported twice): state-a still governs, and
+    # the conflict is reported once.
+    monkeypatch.delitem(sys.modules, CONFLICT_URLS)
+    importlib.import_module(CONFLICT_URLS)
+    assert transitions._GOVERNED[Post].source is PostOutV1
+    assert [e.id for e in check_governed_versions(None)] == ["scrud_django.E017"]
+
+    # The governing state is state-a's, PostOutV1's JSON, which an unsaved
+    # post (no id yet) cannot give.
+    unsaved = Post(title="t", state="draft", rbac_context="a")
+    with pytest.raises(TypeError, match="PostOutV1"):
+        transitions._GOVERNED[Post].state_of(unsaved)
+
+
+@pytest.mark.django_db
+def test_versions_agreeing_on_the_state_are_no_conflict(isolated):
+    first = workflow_check(POST, model=Post, state_of=post_state, version="agree-a")
+    workflow_check(POST, model=Post, state_of=post_state, version="agree-b")
+    workflow_check(POST, model=Post, state_of=post_state, version="agree-a")
+    workflow_check(POST, model=Post, schema_out=PostOutV1, version="agree-c")
+    workflow_check(POST, model=Post, schema_out=PostOutV1, version="agree-d")
+    assert transitions._GOVERNED[Post].source is post_state
+    assert transitions._GOVERNED[Post].contexts_for is first.contexts_for
+    # Only agree-c and agree-d differ from the first (agree-a): one error.
+    assert list(transitions._CONFLICTS[Post]) == ["agree-c", "agree-d"]
+    (error,) = check_governed_versions(None)
+    assert "'agree-a', 'agree-c' and 'agree-d'" in error.msg, error.msg
+    # A different contexts_for is a conflict too.
+    workflow_check(
+        POST,
+        model=Post,
+        state_of=post_state,
+        contexts_for=lambda post: [post.rbac_context],
+        version="agree-b",
+    )
+    assert list(transitions._CONFLICTS[Post]) == ["agree-b", "agree-c", "agree-d"]
+    # A version rebuilt with the first's state no longer conflicts.
+    for version in ("agree-b", "agree-c", "agree-d"):
+        workflow_check(POST, model=Post, state_of=post_state, version=version)
+    assert Post not in transitions._CONFLICTS
+    assert not check_governed_versions(None)
+
+
+@pytest.mark.django_db
+def test_an_unversioned_reregistration_still_replaces(isolated):
+    def other_state(article):
+        return {"state": article.state}
+
+    govern(Article, ARTICLE, state_of=article_state, contexts_for=article_contexts)
+    govern(Article, ARTICLE, state_of=other_state, contexts_for=article_contexts)
+    assert transitions._GOVERNED[Article].state_of is other_state
+    assert transitions._GOVERNED[Article].source is other_state
+    assert Article not in transitions._SERVED_BY
+    assert Article not in transitions._CONFLICTS
+    # Through workflow_check too: the last one governs, and nothing is
+    # reported.
+    workflow_check(ARTICLE, model=Article, state_of=article_state)
+    last = workflow_check(ARTICLE, model=Article, state_of=other_state)
+    article = Article(title="t", state="draft", rbac_context="a")
+    assert transitions._GOVERNED[Article].source is other_state
+    assert transitions._GOVERNED[Article].state_of(article) == last.state(article)
+    assert not check_governed_versions(None)
+
+
+@pytest.mark.django_db
+def test_an_unversioned_registration_after_a_versioned_one_is_a_version(isolated):
+    workflow_check(POST, model=Post, state_of=post_state, version="mixed-a")
+    workflow_check(POST, model=Post, schema_out=PostOutV1)
+    assert transitions._GOVERNED[Post].source is post_state
+    assert list(transitions._CONFLICTS[Post]) == [None]
+    (error,) = check_governed_versions(None)
+    assert "'mixed-a' and an unversioned API" in error.msg, error.msg
