@@ -2,8 +2,9 @@
 includes it: those it refuses for their DRF-only authorization
 (`check_drf_only_authorization`, ``scrud_django_ui.W003``), registered types
 with no API route it can serve (`check_unrouted_types`,
-``scrud_django_ui.W004``), and type slugs its own routes shadow
-(`check_reserved_slugs`, ``scrud_django_ui.W005``)."""
+``scrud_django_ui.W004``), type slugs its own routes shadow
+(`check_reserved_slugs`, ``scrud_django_ui.W005``), and the API version it
+binds to (`check_ui_api_version`, ``scrud_django_ui.E003``)."""
 
 from django.core import checks
 from django.db import DatabaseError
@@ -12,6 +13,7 @@ from django.urls import NoReverseMatch, get_resolver
 DRF_ONLY_ID = "scrud_django_ui.W003"
 UNROUTED_ID = "scrud_django_ui.W004"
 RESERVED_SLUG_ID = "scrud_django_ui.W005"
+UI_API_VERSION_ID = "scrud_django_ui.E003"
 
 # The suffixes of the names of a type's API routes (``<slug>-list``,
 # ``<slug>-detail``), as registration names them.
@@ -189,4 +191,97 @@ def check_reserved_slugs(app_configs, **kwargs):
         )
         for slug in type_slugs()
         if slug in reserved
+    ]
+
+
+def _described(full, label) -> str:
+    if full is None:
+        return "DRF's routes (outside any namespace)"
+    if label is None:
+        return repr(full)
+    return f"{full!r} (version {label!r})"
+
+
+def check_ui_api_version(app_configs, **kwargs):
+    """An Error (``scrud_django_ui.E003``) when the UI app binds to no one
+    API version where it must (`scrud_django.ui.conf`): the URLconf routes
+    several scrud APIs, one of them a version, and ``SCRUD_UI`` names no
+    ``API_VERSION`` (which one the UI's pages, embeds and prefixes read
+    through would be the first to reverse); ``API_VERSION`` names no version
+    the URLconf routes; or the version the UI binds to does not serve one of
+    the UI's own types (`scrud_django.ui.types.ui_type_specs`, under its
+    slug), whose items the UI reads. Nothing when the project does not
+    include the UI app. Registered with Django's ``urls`` tag."""
+    from scrud_django.ui.conf import configured_version, routed_apis, ui_version
+
+    if not _ui_included():
+        return []
+    apis = routed_apis()
+    labels = sorted({label for _, label in apis if label is not None})
+    configured = configured_version()
+    if configured is None:
+        if len(apis) > 1 and labels:
+            return [
+                checks.Error(
+                    "The UI app binds to one scrud API, and the URLconf routes "
+                    f"{len(apis)}: "
+                    + ", ".join(_described(full, label) for full, label in apis)
+                    + ". Its pages, embeds and branch prefixes would read "
+                    "through whichever routes a type first.",
+                    hint=(
+                        'Set SCRUD_UI["API_VERSION"] to the label of the '
+                        f"version the UI reads through (one of "
+                        f"{', '.join(repr(label) for label in labels)})."
+                    ),
+                    id=UI_API_VERSION_ID,
+                )
+            ]
+    elif configured not in labels:
+        return [
+            checks.Error(
+                f'SCRUD_UI["API_VERSION"] is {configured!r}, which names no API '
+                "version the URLconf routes: the UI app binds to no API.",
+                hint=(
+                    "Name a routed version: "
+                    + (", ".join(repr(label) for label in labels) or "none is routed")
+                    + "."
+                ),
+                obj=configured if isinstance(configured, str) else None,
+                id=UI_API_VERSION_ID,
+            )
+        ]
+    version = ui_version()
+    return [] if version is None else _unserved_ui_types(version.label)
+
+
+def _unserved_ui_types(label):
+    """E003 for the UI's types the version `label` does not serve under
+    their slugs."""
+    from scrud_django.ninja.versions import built_versions
+    from scrud_django.ui.types import ui_type_specs
+
+    built = built_versions().get(label)
+    if built is None:
+        return []
+    served = {spec.resource_type_uri: spec.slug for spec in built.scrud_specs}
+    missing = [
+        spec.slug
+        for spec in ui_type_specs()
+        if served.get(spec.resource_type_uri) != spec.slug
+    ]
+    if not missing:
+        return []
+    return [
+        checks.Error(
+            f"The UI app binds to the API version {label!r}, which does not "
+            f"serve the UI's types {', '.join(missing)}: the UI reads its own "
+            "items (components, stylesheets, branches) through that version.",
+            hint=(
+                "Serve the UI's types in the version (api(version=..., "
+                "ui_types=True), the default), or bind the UI to one that "
+                'does (SCRUD_UI["API_VERSION"]).'
+            ),
+            obj=label,
+            id=UI_API_VERSION_ID,
+        )
     ]

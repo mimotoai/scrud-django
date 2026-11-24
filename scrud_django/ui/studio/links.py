@@ -20,6 +20,7 @@ from scrud_django.ui.branches import (
 from scrud_django.ui.branches.effective import SAFE_PARAMETER
 from scrud_django.ui.branches.selection import mount_at
 from scrud_django.ui.branches.store import branches
+from scrud_django.ui.conf import ui_namespace
 from scrud_django.ui.html import MODE_PARAMETER, SCOPE_PARAMETER, VIEW_MODE
 from scrud_django.ui.types import UI_COMPONENT_TYPE_URI, UI_STYLESHEET_TYPE_URI
 
@@ -87,7 +88,9 @@ def studio_href() -> str | None:
     mount = mount_at(branch)
     if mount is None:
         return None
-    detail = api_reverse(UI_BRANCH_SLUG, "detail", args=[branch.pk])
+    detail = api_reverse(
+        UI_BRANCH_SLUG, "detail", args=[branch.pk], namespace=ui_namespace()
+    )
     return (
         f"{mount.href(detail)}?{SCOPE_PARAMETER}={STUDIO_SCOPE}"
         f"&{MODE_PARAMETER}={VIEW_MODE}"

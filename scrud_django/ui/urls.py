@@ -4,10 +4,15 @@ and the project's own URLs, which it never claims (a slug it does not serve
 does not match: the URLconf's later patterns, or Django's 404, answer)::
 
     urlpatterns = [
-        path("api/", include("scrud_django.urls")),
+        path("api/", include("scrud_django.urls")),  # or wherever it is
         ...,
         path("", include("scrud_django.ui.urls")),
     ]
+
+The API may be at any prefix, under outer namespaces too. With several
+scrud APIs (versions: ``api(version=...)``), the UI reads through the one
+``SCRUD_UI["API_VERSION"]`` names (`scrud_django.ui.conf`), and its views
+run as that version.
 
 Its routes are in the URL namespace ``scrud_ui``
 (``scrud_django.ui.UI_NAMESPACE``):
@@ -38,6 +43,7 @@ from scrud_django.ui import (
 )
 from scrud_django.ui.branches.file_urls import CSS_FILE_URL_NAME, JS_FILE_URL_NAME
 from scrud_django.ui.branches.file_views import css_file, js_file
+from scrud_django.ui.conf import serving_ui
 
 STUDIO_APP = STUDIO_APP_NAME
 
@@ -64,11 +70,13 @@ register_converter(UISlugConverter, "ui_slug")
 ui_urlpatterns = [
     path(
         f"{CSS_FILES_SEGMENT}/<str:name>/<str:etag>.css",
-        css_file,
+        serving_ui(css_file),
         name=CSS_FILE_URL_NAME,
     ),
     path(
-        f"{JS_FILES_SEGMENT}/<str:name>/<str:etag>.js", js_file, name=JS_FILE_URL_NAME
+        f"{JS_FILES_SEGMENT}/<str:name>/<str:etag>.js",
+        serving_ui(js_file),
+        name=JS_FILE_URL_NAME,
     ),
     path("<ui_slug:slug>/", pages.list_page, name="list"),
     path("<ui_slug:slug>/<str:pk>/", pages.item_page, name="detail"),

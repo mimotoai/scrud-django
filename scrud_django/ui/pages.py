@@ -73,6 +73,7 @@ from scrud_django.ui.branches.selection import (
     check_mount_access,
     in_mount,
 )
+from scrud_django.ui.conf import ui_namespace, ui_serving
 from scrud_django.ui.html import (
     CONTENT_TYPE,
     RENDER_FAILED_MESSAGE,
@@ -153,7 +154,15 @@ def served(slug: str) -> ServedSlug | None:
     `slug`, whose converter asks `served(slug)` again: that inner call
     answers ``None`` (the UI's pattern does not match, so the API's route
     resolves), and the outer one answers ``None`` too: the UI does not
-    serve a type whose API routes it would shadow, and never recurses."""
+    serve a type whose API routes it would shadow, and never recurses.
+
+    It decides as the API version the UI binds to
+    (`scrud_django.ui.conf.ui_serving`): `slug` is that version's."""
+    with ui_serving():
+        return _served_slug(slug)
+
+
+def _served_slug(slug):
     memo = _served_memo.get()
     if memo is not None and slug in memo:
         return memo[slug]
@@ -187,13 +196,15 @@ def route_views(slug: str) -> tuple | None:
     nothing), or for a computed type, one with a registered ``compute``, its
     detail's; ``None`` when the type has no list route (no computed detail
     route), which the API does not serve. Each route is found by its name
-    outside any URL namespace or in a ninja ``api()``'s
-    (`scrud_django.core.urls.api_route_name`); its view's mark says who
-    built it (`refusal`)."""
+    in the API the UI binds to (`scrud_django.ui.conf.ui_namespace`: within
+    a version alone), else outside any URL namespace or in a ninja
+    ``api()``'s (`scrud_django.core.urls.api_route_name`); its view's mark
+    says who built it (`refusal`)."""
     names = ("detail",) if is_computed(slug) else ("list", "detail")
     views = []
+    namespace = ui_namespace()
     for kind in names:
-        name = api_route_name(slug, kind)
+        name = api_route_name(slug, kind, namespace=namespace)
         if name is None:
             if kind == names[0]:
                 return None
@@ -269,9 +280,10 @@ def list_page(request, slug: str) -> HttpResponse:
     """The page of the list of the type `slug` (a page of it, as the API's
     list pages it): GET and HEAD; POST creates a resource of it and answers
     with its frame (201). A computed type has no list: ``Http404``."""
-    if is_computed(slug):
-        raise Http404
-    return _page(request, slug, None)
+    with ui_serving():
+        if is_computed(slug):
+            raise Http404
+        return _page(request, slug, None)
 
 
 @no_append_slash
@@ -280,7 +292,8 @@ def item_page(request, slug: str, pk: str) -> HttpResponse:
     """The page of the resource `pk` of the type `slug` (of a computed type,
     its content for the key `pk`): GET and HEAD; PUT replaces it and answers
     with its re-rendered frame; DELETE deletes it (204)."""
-    return _page(request, slug, pk)
+    with ui_serving():
+        return _page(request, slug, pk)
 
 
 @dataclass

@@ -41,6 +41,7 @@ from scrud_django.ui.branches.effective import (
 from scrud_django.ui.branches.model import Branch
 from scrud_django.ui.branches.store import BranchChainError, branches, published_root
 from scrud_django.ui.cascade import _memo
+from scrud_django.ui.conf import routed_apis, ui_namespace
 from scrud_django.ui.types import UI_COMPONENT_SLUG
 
 logger = logging.getLogger(__name__)
@@ -81,22 +82,25 @@ class Chosen:
 
 
 def api_base() -> str:
-    """The path the API's type URLs start with (``/api/``): the path of the
-    UI components' list without its slug, else (a project whose API does
-    not route the UI's types: a ninja ``api(ui_types=False)``) of the first
-    type whose list the URLconf routes, among those a front end built
-    routes of (`scrud_django.core.urls.api_slugs`), outside any URL
-    namespace or in a ninja ``api()``'s
-    (`scrud_django.core.urls.api_route_name`). ``NoReverseMatch`` when it
-    routes none."""
+    """The path the type URLs of the API the UI binds to start with (where
+    the project includes it: ``/api/``, ``/v2/``, ...;
+    `scrud_django.ui.conf.ui_namespace`): the path of the UI components'
+    list there without its slug, else (an API that does not route the UI's
+    types: a ninja ``api(ui_types=False)``) of the first type whose list it
+    routes, among those a front end built routes of
+    (`scrud_django.core.urls.api_slugs`). Bound to a version, only its
+    routes are looked in; otherwise a route outside any URL namespace or in
+    a ninja ``api()``'s (`scrud_django.core.urls.api_route_name`).
+    ``NoReverseMatch`` when it routes none."""
     # The UI components' first: asking imports the URLconf, whose APIs note
     # their routes, so that the slugs are read once noted (on a process's
     # first call too).
-    name = api_route_name(UI_COMPONENT_SLUG, "list")
+    namespace = ui_namespace()
+    name = api_route_name(UI_COMPONENT_SLUG, "list", namespace=namespace)
     if name is not None:
         return _list_base(name, UI_COMPONENT_SLUG)
     for slug in api_slugs():
-        name = api_route_name(slug, "list")
+        name = api_route_name(slug, "list", namespace=namespace)
         if name is not None:
             return _list_base(name, slug)
     raise NoReverseMatch("The URLconf routes no type's list.")
@@ -136,6 +140,26 @@ def api_base_info() -> str | None:
         return as_path_info(api_base())
     except NoReverseMatch:
         return None
+
+
+def api_bases_info() -> tuple[str, ...]:
+    """The bases of every scrud API the URLconf routes, as ``path_info``s,
+    the longest first: the UI's API's (`api_base_info`), and each routed
+    ninja ``api()``'s root (`scrud_django.ui.conf.routed_apis`: every
+    version's, and an unversioned one's; a plain ``NinjaAPI``'s is none),
+    where no published branch's prefix applies."""
+    found = set()
+    base = api_base_info()
+    if base is not None:
+        found.add(base)
+    for full, _label in routed_apis():
+        if full is None:
+            continue
+        try:
+            found.add(as_path_info(reverse(f"{full}:api-root")))
+        except NoReverseMatch:
+            continue
+    return tuple(sorted(found, key=lambda path: (-len(path), path)))
 
 
 def ui_base_info() -> str:

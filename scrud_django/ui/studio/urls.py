@@ -1,4 +1,9 @@
+"""The studio's routes, in the namespace ``scrud-studio``. Each view runs as
+the API version the UI binds to (`scrud_django.ui.conf.serving_ui`)."""
+
 from django.urls import path
+
+from scrud_django.ui.conf import serving_ui
 
 from . import views
 
@@ -24,3 +29,6 @@ urlpatterns = [
     path("pull", views.pull, name="pull"),
     path("push", views.push, name="push"),
 ]
+
+for _pattern in urlpatterns:
+    _pattern.callback = serving_ui(_pattern.callback)

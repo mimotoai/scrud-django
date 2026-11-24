@@ -14,7 +14,12 @@ from django.urls import NoReverseMatch, URLResolver, get_resolver
 from django.urls import reverse as path_reverse
 
 from scrud_django import reverse
-from scrud_django.core.versions import ApiVersion, version_for_namespace
+from scrud_django.core.versions import (
+    ApiVersion,
+    serving_label,
+    version_for_namespace,
+    versions,
+)
 
 logger = logging.getLogger("scrud_django.urls")
 
@@ -70,7 +75,7 @@ def api_slugs(*, namespace=_ANY_NAMESPACE) -> tuple[str, ...]:
 
 
 def api_route_name(
-    slug: str, kind: Literal["list", "detail"], *, request=None
+    slug: str, kind: Literal["list", "detail"], *, request=None, namespace=None
 ) -> str | None:
     """The name of the API route of the type `slug` of `kind` (``"list"``:
     ``<slug>-list``; ``"detail"``: ``<slug>-detail``, reversed with one
@@ -82,11 +87,20 @@ def api_route_name(
     noted namespace, DRF's included, outside any), that API's route alone is
     looked for (R5): an answer it computes links to its own routes, never
     another API's (``None`` when it has none). A request no API serves (a
-    UI page's, the studio's, or one not resolved) looks as without one.
+    UI page's, the studio's, or one not resolved) looks as without one, or
+    in `namespace` when given.
+
+    `namespace` names the API to look in when no API serves the request
+    (the UI's: `scrud_django.ui.conf.ui_namespace`). An API version's
+    (`versioned_namespace`: its short or full namespace) is looked in
+    alone, at its full namespace (``"x:scrud-v2:<slug>-<kind>"``, else
+    ``None``): never another version's route, nor a global one. Any other
+    is looked in after the bare name, before the other noted namespaces.
+
     A name found is only where the route is: whether its view is one scrud
     built is its mark's to say (`scrud_django.core.types.route_authorization`).
-    A namespace an outer ``include`` nests the API's in is not looked in.
-    ``ValueError`` for another `kind`."""
+    A namespace an outer ``include`` nests an unversioned API's in is not
+    looked in. ``ValueError`` for another `kind`."""
     if kind not in ROUTE_KINDS:
         raise ValueError(f"api_route_name: {kind!r} is not one of {ROUTE_KINDS}.")
     name = f"{slug}-{kind}"
@@ -95,8 +109,18 @@ def api_route_name(
     if serving is not _NO_API:
         qualified = name if serving is None else f"{serving}:{name}"
         return qualified if _reverses(qualified, args) else None
+    if namespace:
+        try:
+            versioned = versioned_namespace(namespace=namespace)
+        except NoReverseMatch:  # logged: the version is not routed once
+            return None
+        if versioned is not None:
+            qualified = f"{versioned[1]}:{name}"
+            return qualified if _reverses(qualified, args) else None
     if _reverses(name, args):
         return name
+    if namespace and _reverses(f"{namespace}:{name}", args):
+        return f"{namespace}:{name}"
     # Reversing imported the URLconf, which builds (and notes) its APIs:
     # the namespaces are read after it.
     for namespace in api_namespaces():
@@ -213,13 +237,19 @@ def _reverses(name, args) -> bool:
 
 
 def api_reverse(
-    slug: str, kind: Literal["list", "detail"], *, args=(), kwargs=None, request=None
+    slug: str,
+    kind: Literal["list", "detail"],
+    *,
+    args=(),
+    kwargs=None,
+    request=None,
+    namespace=None,
 ) -> str:
     """The URL path of the API route of the type `slug` of `kind`
-    (`api_route_name`, the API serving `request` first), reversed with
-    `args` or `kwargs`, as ``reverse`` gives it. ``NoReverseMatch`` when the
-    URLconf routes none."""
-    name = api_route_name(slug, kind, request=request)
+    (`api_route_name`: the API serving `request` first, else the one
+    `namespace` names), reversed with `args` or `kwargs`, as ``reverse``
+    gives it. ``NoReverseMatch`` when the URLconf routes none."""
+    name = api_route_name(slug, kind, request=request, namespace=namespace)
     if name is None:
         raise NoReverseMatch(
             f"The URLconf routes no {kind} of the type {slug!r} "
@@ -243,18 +273,32 @@ def versioned_namespace(
     as it is; a short one (``scrud-v2``) is mapped through `full_namespace`,
     exactly the one namespace the URLconf routes it in. ``NoReverseMatch``
     (logged at ERROR on ``scrud_django.urls``) when the URLconf routes that
-    short name in none, or in several (``scrud_django.E014``)."""
+    short name in none, or in several (``scrud_django.E014``).
+
+    Neither naming a version, the work in hand's (`serving_label`: the UI's
+    pages run as the version the UI binds to) is used when no API serves
+    `request` (`serving_api_namespace`: a UI page's, the studio's, none) and
+    no `namespace` is given: what such a request links to is in the
+    version it reads through, never in whichever one a fallback finds."""
     match = getattr(request, "resolver_match", None)
     resolved = getattr(match, "namespace", "") or None
+    given = namespace
     namespace = resolved or namespace
-    if not namespace:
-        return None
-    short = namespace.rpartition(":")[2]
-    version = version_for_namespace(short)
+    version = None
+    if namespace:
+        version = version_for_namespace(namespace.rpartition(":")[2])
     if version is None:
-        return None
+        label = serving_label()
+        if label is None or given or serving_api_namespace(request) is not _NO_API:
+            return None
+        version = versions().get(label)
+        if version is None:
+            return None
+        namespace = version.urls_namespace
+        resolved = None
     if resolved or ":" in namespace:
         return version, namespace
+    short = namespace.rpartition(":")[2]
     try:
         return version, full_namespace(short)
     except ImproperlyConfigured as exc:
@@ -309,7 +353,10 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
     its full one) (``NoReverseMatch`` then: a link always points at the API
     that served the request, never into another): a UI page (resolved in the UI's
     namespace) or a request with no route links to the API that routes the
-    name, a ninja ``api()``'s in a ninja-only project. A request resolved
+    name, a ninja ``api()``'s in a ninja-only project. An API version's
+    namespace is never among them: a version's links are reversed within it
+    alone, by naming it (`namespace`, or the work in hand's version,
+    `versioned_namespace`), never found by trying each. A request resolved
     outside any namespace counts as DRF's API once DRF's registration noted
     it (``None``), so an app's own un-namespaced view that is no API gets no
     fallback either: a name only a ninja API routes raises there. Falling
@@ -350,7 +397,7 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
         ):
             raise
         for api_namespace in namespaces:
-            if not api_namespace:
+            if not api_namespace or version_for_namespace(api_namespace) is not None:
                 continue
             try:
                 return reverse(

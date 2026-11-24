@@ -28,6 +28,7 @@ from scrud_django.ui.branches.selection import (
 )
 from scrud_django.ui.branches.store import BranchChainError, branches, published_root
 from scrud_django.ui.cascade import item_rows
+from scrud_django.ui.conf import ui_namespace
 from scrud_django.ui.types import UI_STYLESHEET_TYPE_URI
 
 MODES = ("view", "edit")
@@ -245,7 +246,7 @@ def browse_url(
     under the prefix of the branch's published `root`, with
     ``?ui-branch=<selection>``, so that the switch is confirmed."""
     try:
-        canonical = api_reverse(slug, "list", request=request)
+        canonical = api_reverse(slug, "list", request=request, namespace=ui_namespace())
     except NoReverseMatch:
         return None
     mount = mount_at(root) if root is not None and root.name != MAIN else None

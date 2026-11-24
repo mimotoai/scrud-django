@@ -73,6 +73,7 @@ from scrud_django.ui.branches.sync import (
     refuse_push_between,
 )
 from scrud_django.ui.cascade import request_memo
+from scrud_django.ui.conf import ui_namespace
 from scrud_django.ui.layers import LAYER_BRANCH, LAYER_BRANCH_NAME, layer_conflicts
 from scrud_django.ui.studio.page import (
     branch_conflicts,
@@ -246,7 +247,13 @@ def _override(request, kind, key, content, selection, branch) -> dict | None:
     body = item_content(kind, key[0], target, kept, branch)
     if not may_post(request, ITEM_KINDS[kind], body):
         return None
-    return _action("POST", api_reverse(KIND_SLUGS[kind], "list", request=request), body)
+    return _action(
+        "POST",
+        api_reverse(
+            KIND_SLUGS[kind], "list", request=request, namespace=ui_namespace()
+        ),
+        body,
+    )
 
 
 def _beneath(request, kind, branch, all_branches) -> dict:
@@ -293,7 +300,13 @@ def _item(request, kind, row, selection, branch, on, conflicts, beneath) -> dict
     item["origin"] = "packaged" if packaged else "own" if own else "inherited"
     item["from"] = None if packaged else source
     item["href"] = (
-        api_reverse(KIND_SLUGS[kind], "detail", args=[pk], request=request)
+        api_reverse(
+            KIND_SLUGS[kind],
+            "detail",
+            args=[pk],
+            request=request,
+            namespace=ui_namespace(),
+        )
         if pk is not None and not packaged
         else None
     )
@@ -401,7 +414,13 @@ def _pushes(request, branch) -> list[dict]:
         label = content.get("label")
         found.append(
             {
-                "href": api_reverse(UI_PUSH_SLUG, "detail", args=[pk], request=request),
+                "href": api_reverse(
+                    UI_PUSH_SLUG,
+                    "detail",
+                    args=[pk],
+                    request=request,
+                    namespace=ui_namespace(),
+                ),
                 "source": content.get("source"),
                 "target": content.get("target"),
                 "state": content.get("state"),
@@ -422,7 +441,9 @@ def _versions(request, branch) -> list[dict]:
         resource_type__type_uri=UI_BRANCH_VERSION_TYPE_URI,
         content__branch=branch.name,
     )
-    pushes = api_reverse(UI_PUSH_SLUG, "list", request=request)
+    pushes = api_reverse(
+        UI_PUSH_SLUG, "list", request=request, namespace=ui_namespace()
+    )
     found = []
     for pk, content in _latest_readable(request, UI_BRANCH_VERSION_TYPE_URI, rows):
         if content.get("branch") != branch.name:
@@ -439,7 +460,11 @@ def _versions(request, branch) -> list[dict]:
             {
                 "number": number,
                 "href": api_reverse(
-                    UI_BRANCH_VERSION_SLUG, "detail", args=[pk], request=request
+                    UI_BRANCH_VERSION_SLUG,
+                    "detail",
+                    args=[pk],
+                    request=request,
+                    namespace=ui_namespace(),
                 ),
                 "restore": (
                     _action("POST", pushes, body)
@@ -467,11 +492,19 @@ def _actions(request, branch, content, etag, chain, may_write) -> dict:
     if branch.parent is not None and may_write and etag is not None:
         pull = _action(
             "PUT",
-            api_reverse(UI_BRANCH_SLUG, "detail", args=[branch.pk], request=request),
+            api_reverse(
+                UI_BRANCH_SLUG,
+                "detail",
+                args=[branch.pk],
+                request=request,
+                namespace=ui_namespace(),
+            ),
             {**content, "pull": True},
             f'"{etag}"',
         )
-    pushes = api_reverse(UI_PUSH_SLUG, "list", request=request)
+    pushes = api_reverse(
+        UI_PUSH_SLUG, "list", request=request, namespace=ui_namespace()
+    )
     promote = []
     for target in chain[1:]:
         entry = {"target": target.name}
@@ -537,7 +570,11 @@ def selectable_branches(request, key):
             href = None
             if branch.pk is not None and may_get(request, branch):
                 href = api_reverse(
-                    UI_BRANCH_SLUG, "detail", args=[branch.pk], request=request
+                    UI_BRANCH_SLUG,
+                    "detail",
+                    args=[branch.pk],
+                    request=request,
+                    namespace=ui_namespace(),
                 )
             found.append(
                 {"name": choice.name, "published": choice.published, "href": href}

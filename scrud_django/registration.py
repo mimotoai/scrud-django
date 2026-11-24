@@ -16,6 +16,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import router, transaction
 from django.db.models.functions import Length
 from django.db.utils import InterfaceError, OperationalError, ProgrammingError
+from django.http import Http404
 from django.shortcuts import get_list_or_404, get_object_or_404
 from django.urls import path
 from django.utils import timezone
@@ -28,8 +29,10 @@ from scrud_django.core.types import (
     mark_route,
     note_type_slug,
     register_type_options,
+    versioned_type_iri,
 )
 from scrud_django.core.urls import note_api_routes
+from scrud_django.core.versions import serving_label
 from scrud_django.models import Resource, ResourceType
 from scrud_django.workflow import (
     WORKFLOW_POLICY_TYPE_HELD,
@@ -176,7 +179,19 @@ def get_resource_type_for(slug, using=None):
     A type whose registration is pending (`register_or_defer`: it failed with
     a database error when its routes were built) is registered first
     (`retry_registration`), and that registration's error raised if it fails
-    again."""
+    again.
+
+    Run as an API version (`scrud_django.core.versions.serving_label`: the
+    UI's pages run as the version they bind to), a slug that version
+    registered a type under is read by that type's IRI
+    (`get_resource_type_for_iri`): a version may serve a stored type under
+    a slug of its own, not the row's."""
+    type_iri = versioned_type_iri(slug, serving_label())
+    if type_iri is not None:
+        found = get_resource_type_for_iri(type_iri, using)
+        if found is None:
+            raise Http404("No ResourceType matches the given query.")
+        return found
     retry_registration(slug)
     queryset = latest_revision_first(ResourceType.objects.filter(slug=slug))
     if using is not None:
