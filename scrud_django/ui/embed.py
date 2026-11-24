@@ -70,6 +70,7 @@ from django.urls import (
 from markupsafe import Markup
 
 from scrud_django.core.urls import api_namespaces, api_reverse
+from scrud_django.core.versions import version_for_namespace
 from scrud_django.ui import UI_NAMESPACE
 from scrud_django.ui.branches.effective import BRANCH_HEADER, active_selection
 from scrud_django.ui.branches.selection import (
@@ -342,10 +343,14 @@ def _resolved(path) -> _Target | None:
 def _in_ui_api(match) -> bool:
     """Whether the resolved `match` is in the API the UI binds to: within
     its version's full namespace when it binds to one, else outside any
-    URL namespace or in a noted API's."""
+    URL namespace or in a noted unversioned API's (never a version's,
+    which only binding names)."""
     if ui_version() is not None:
         return match.namespace == ui_namespace()
-    return not match.namespaces or match.namespace in api_namespaces()
+    if not match.namespaces:
+        return True
+    short = match.namespace.rpartition(":")[2]
+    return match.namespace in api_namespaces() and version_for_namespace(short) is None
 
 
 def _api_path(slug, pk) -> str:

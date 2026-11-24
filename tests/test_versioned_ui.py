@@ -215,3 +215,47 @@ def test_a_prefix_under_any_api_is_refused(served):
         [problem] = prefix_problems(prefix, [], "default")
         assert f"under the API's URLs ({api!r})" in problem, problem
     assert prefix_problems("/v0/b/", [], "default") == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_unbound_the_ui_reads_through_no_version(served):
+    """Several scrud APIs, versions among them, and no ``API_VERSION``
+    (``scrud_django_ui.E003``, which no WSGI or ASGI start-up runs): the UI
+    finds no API rather than whichever version reverses first."""
+    from scrud_django.core.urls import api_reverse, api_route_name
+    from scrud_django.ui.branches.selection import api_base
+
+    assert ui_namespace() is None
+    for slug in ("folders", "todo-lists", "ui-components"):
+        assert api_route_name(slug, "list") is None, slug
+        with pytest.raises(NoReverseMatch):
+            api_reverse(slug, "list")
+    with pytest.raises(NoReverseMatch):
+        api_base()
+    assert embed._resolve("/v1/folders/") is None
+    assert embed._resolve("/x/v2/folders/") is None
+    with pytest.raises(NoReverseMatch):
+        embed.api_url("folders")
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.version_beside_unversioned_urls")
+@override_settings(SCRUD_UI={"API_VERSION": "beside"})
+def test_a_type_only_another_api_serves_is_w004():
+    """Bound to the version ``beside``, the UI does not serve
+    ``partner-profiles``, which only the unversioned API beside it routes:
+    ``scrud_django_ui.W004`` names it; ``folders``, which the version
+    serves, is not named."""
+    from scrud_django.ui.checks import UNROUTED_ID, check_unrouted_types
+    from tests.version_beside_unversioned_urls import BESIDE, partner_profiles_spec
+
+    partner_profiles_spec.register()
+    for spec in BESIDE.scrud_specs:
+        spec.register(version="beside")
+    assert ui_namespace() == "scrud-beside"
+    named = {
+        found.obj for found in check_unrouted_types(None) if found.id == UNROUTED_ID
+    }
+    assert "partner-profiles" in named
+    assert "folders" not in named

@@ -127,19 +127,22 @@ def check_unrouted_types(app_configs, **kwargs):
     route the UI app can serve: no route named ``<slug>-list`` nor
     ``<slug>-detail`` outside a URL namespace, as registration names them,
     nor in the ``urls_namespace`` of a ninja ``api()`` routing it
-    (`scrud_django.core.urls.api_route_name`). Its pages answer 404, as for
-    a slug the UI does not serve. Nothing when the project does not include
-    the UI app."""
+    (`scrud_django.core.urls.api_route_name`); bound to an API version
+    (`scrud_django.ui.conf.ui_namespace`), no route of that version. Its
+    pages answer 404, as for a slug the UI does not serve. Nothing when the
+    project does not include the UI app."""
     from scrud_django.core.types import type_slugs
     from scrud_django.core.urls import api_route_name
+    from scrud_django.ui.conf import ui_namespace
 
     if not _ui_included():
         return []
+    namespace = ui_namespace()
     unrouted = {
         slug
         for slug in type_slugs()
-        if api_route_name(slug, "list") is None
-        and api_route_name(slug, "detail") is None
+        if api_route_name(slug, "list", namespace=namespace) is None
+        and api_route_name(slug, "detail", namespace=namespace) is None
     }
     found = []
     for slug in sorted(stored_slugs(unrouted)):

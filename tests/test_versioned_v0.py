@@ -442,8 +442,17 @@ def test_the_legacy_api_is_no_scrud_api(served):
     request.resolver_match = match
     assert serving_api_namespace(request) is _NO_API
     for kind in ("list", "detail"):
-        name = api_route_name("post", kind)
-        assert name is not None and not name.startswith("legacy:"), name
+        # Unbound, the lookup tries no version's namespace (a version's
+        # route is found by naming it), so it finds nothing here: neither
+        # v1's route by trial nor the legacy one.
+        assert api_route_name("post", kind) is None
+        # Named, each version's route is found within it, never legacy's.
+        assert api_route_name("post", kind, namespace="scrud-v1") == (
+            f"scrud-v1:post-{kind}"
+        )
+        assert api_route_name("post", kind, namespace="scrud-v2") == (
+            f"x:scrud-v2:post-{kind}"
+        )
 
 
 @pytest.mark.django_db

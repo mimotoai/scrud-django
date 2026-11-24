@@ -95,7 +95,9 @@ def api_route_name(
     (`versioned_namespace`: its short or full namespace) is looked in
     alone, at its full namespace (``"x:scrud-v2:<slug>-<kind>"``, else
     ``None``): never another version's route, nor a global one. Any other
-    is looked in after the bare name, before the other noted namespaces.
+    is looked in after the bare name, before the other noted namespaces,
+    which never include a version's: a version's route is found by naming
+    the version, never by trying each (``None`` otherwise).
 
     A name found is only where the route is: whether its view is one scrud
     built is its mark's to say (`scrud_django.core.types.route_authorization`).
@@ -122,9 +124,14 @@ def api_route_name(
     if namespace and _reverses(f"{namespace}:{name}", args):
         return f"{namespace}:{name}"
     # Reversing imported the URLconf, which builds (and notes) its APIs:
-    # the namespaces are read after it.
+    # the namespaces are read after it. A version's is never tried: its
+    # routes are found by naming it, never by trial.
     for namespace in api_namespaces():
-        if namespace and _reverses(f"{namespace}:{name}", args):
+        if (
+            namespace
+            and version_for_namespace(namespace) is None
+            and _reverses(f"{namespace}:{name}", args)
+        ):
             return f"{namespace}:{name}"
     return None
 

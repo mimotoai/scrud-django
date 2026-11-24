@@ -29,7 +29,6 @@ from scrud_django.core.types import (
     SAFE_METHODS,
     mark_route,
     requirement_for,
-    versioned_type_iri,
 )
 from scrud_django.core.urls import absolute_reverse
 from scrud_django.core.versions import serving_label
@@ -736,12 +735,10 @@ def _read_type(spec, using):
 def _resource_type_of_slug(slug):
     """The resource type of the slug `slug` (a collection document's): the
     type the serving API version serves under it, read by its IRI
-    (`get_resource_type_for_iri`), else the type stored with that slug
-    (`get_resource_type_for`). ``Http404`` when none is."""
-    type_iri = versioned_type_iri(slug, serving_label())
-    if type_iri is None:
-        return get_resource_type_for(slug)
-    return _type_or_404(get_resource_type_for_iri(type_iri))
+    (`get_resource_type_for_iri`), else the type stored with that slug:
+    `get_resource_type_for`, which reads a version's slug so. ``Http404``
+    when none is."""
+    return get_resource_type_for(slug)
 
 
 def _type_or_404(resource_type):
