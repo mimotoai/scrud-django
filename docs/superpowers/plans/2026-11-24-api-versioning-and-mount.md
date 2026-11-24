@@ -157,7 +157,8 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
   - `based_on` requires `version`. It copies `based_on.scrud_declaration`, then applies `remove`, then `replace`, then `add` / `add_routers`. Keys are slugs (types) or prefixes (routers).
     - `remove` or `replace` of a key the base lacks raises `ImproperlyConfigured`. So does `add` of a key it has.
   - The deprecation kwargs require `version`, and go into the `ApiVersion` (Task 1 validates them).
-  - Each declared spec registers with `spec.register(version=version)` (Task 3).
+  - Each declared spec registers with `spec.register()` exactly as today. Task 3 switches this to `spec.register(version=version)`.
+  - `ninja.versions.serve_version(api: ScrudNinjaAPI) -> None` is installed by `api()` for a versioned API. It is the all-pattern wrapper, modelled on `errors.answer_natively_when_off` (`ninja/errors.py:125-145`): it wraps every `pattern.callback` of the API in `serving_as(label)`. Install it after `services.as_drf_api_view_function` (`api.py:255`) and **before** `routers.mark_core_routes` (260), because route marks need `mark.view is view` (`core/types.py:418-448`; `tests/test_resource_view_mark.py`). Task 10 adds the headers to it.
   - `type_router`, `computed_router`, `services_router` and the role routes are built per call. The closures take `ctx: ApiContext` in place of `urls_namespace`, and keep `urls_namespace=` working for the unversioned path.
 - Checks:
   - **E014:** a version label routed under two namespaces, or a version not routed at all. Use `versions()` against the routed namespaces.
@@ -166,22 +167,24 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
 - [ ] **Step 1: Write the fixtures.**
   - Add `Post(title, body, state="draft", rbac_context)` to `tests/models.py`. The tests app is unmigrated, so no migration is needed.
   - In `tests/versioned.py`:
-    - `todo_lists_spec` (a stored type);
+    - `todo_lists_spec` and `folders_spec` (stored types);
     - computed `word_count_v1` and `word_count_v2` (the same IRI, different output fields);
     - `tags_spec` (stored, v2 only);
     - own-model factories `posts_v1(ctx)` and `posts_v2(ctx)` (`PostOutV1` has `title`, `state`; `PostOutV2` has `headline` for `title`, `status` for `state`, and no `body`);
     - `notes_v1(ctx)` and `comments_v2(ctx)`.
+  - In this task the own-model factories serve list and detail GET only, with no workflow. Task 6 adds their writes and the workflow.
   - The `V0` plain `ninja.NinjaAPI(urls_namespace="legacy")` gets its routes in Task 7.
   - In `tests/versioned_urls.py`:
-    - `V1 = api(version="v1", types=[todo_lists_spec, word_count_v1], routers={"posts/": posts_v1, "notes/": notes_v1}, docs_url="/docs", openapi_url="/openapi.json")`;
+    - `V1 = api(version="v1", types=[todo_lists_spec, folders_spec, word_count_v1], routers={"posts/": posts_v1, "notes/": notes_v1}, docs_url="/docs", openapi_url="/openapi.json")`;
     - `V2 = api(version="v2", based_on=V1, replace={"posts/": posts_v2, "word-count": word_count_v2}, add=[tags_spec], add_routers={"comments/": comments_v2}, remove=["notes/"], docs_url="/docs", openapi_url="/openapi.json")`;
     - `urlpatterns = [path("v0/", V0.urls), path("v1/", V1.urls), path("x/", include(([path("v2/", V2.urls)], "x"))), path("semantic/", include("scoped_rbac.semantic_urls")), path("", include("scrud_django.ui.urls"))]`.
 - [ ] **Step 2: Write the failing tests** (`@pytest.mark.urls("tests.versioned_urls")`):
   - `test_each_version_serves_its_own_resources`:
     - v1 serves `notes/` and not `comments/` or `tags/`;
     - v2 serves `comments/` and `tags/` and not `notes/`;
-    - the `todo-lists` list answers 200 at `/v1/todo-lists/` and `/x/v2/todo-lists/`.
-  - `test_a_carried_forward_resource_is_built_for_the_new_version`: `V2.scrud_declaration.types` contains `todo_lists_spec`, and the v2 router object is not v1's.
+    - the `folders` list answers 200 at `/v1/folders/` and `/x/v2/folders/` (carried forward unchanged).
+  - `test_a_carried_forward_resource_is_built_for_the_new_version`: `V2.scrud_declaration.types` contains `folders_spec`, and the v2 router object is not v1's.
+  - `test_the_route_marks_survive_the_version_wrapper`: `route_authorization` of a v1 type route is recorded, and `serving_label()` inside a v1 handler is `"v1"`.
   - `test_declaring_against_a_missing_base_key_is_refused`: `remove=["nope/"]`, `replace={"nope/": f}` and `add=[todo_lists_spec]` against V1 each raise `ImproperlyConfigured`.
   - `test_a_router_instance_needs_an_unversioned_api`: `TypeError`.
   - `test_reimporting_a_versioned_urlconf_rebuilds`: `importlib.reload(tests.versioned_urls)` raises nothing, and `versions()["v1"].urls_namespace == "scrud-v1"`.
@@ -332,23 +335,18 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
 **Files:**
 - Modify: `scrud_django/core/decisions.py` (`WorkflowDecision` 155-229), `scrud_django/core/transitions.py:143`, `scrud_django/core/workflow.py:464-475` (`_decision`), `scrud_django/core/signals.py` (comment 18-29), the four signal sends (`mixins/resource_mixin.py:152-164,189-197`, `models/resource.py:248`, `ninja/workflow.py` save and delete), `scrud_django/outbox/models.py`, `scrud_django/outbox/receivers.py`
 - Create: `scrud_django/outbox/migrations/000N_outboxevent_api_label.py` (generated)
-- Modify: `scrud_django/ninja/versions.py` (the version wrapper sets `serving_as(label)`), `scrud_django/ninja/api.py` (install it)
 - Test: `tests/test_versioned_workflow.py`, `tests/test_outbox.py`
 
 **Interfaces:**
 - `WorkflowDecision.api_label: str | None = None`: a trailing defaulted field, so existing constructors keep working. Both builders fill it from `serving_label()`.
 - `scrud_post_save` and `scrud_post_delete` get the keyword `api_label`. `on_transition` actions receive it through `**kwargs`.
 - `OutboxEvent.api_label = models.CharField(max_length=64, null=True, blank=True)`, filled by `store_event`.
-- `ninja.versions.serve_version(api: ScrudNinjaAPI) -> None` is the all-pattern wrapper, modelled on `errors.answer_natively_when_off` (`ninja/errors.py:125-145`).
-  - It wraps every `pattern.callback` of the API in `serving_as(label)`.
-  - It is installed in `api()` after `services.as_drf_api_view_function` (`api.py:255`) and **before** `routers.mark_core_routes` (260). Route marks need `mark.view is view` (`core/types.py:418-448`; `tests/test_resource_view_mark.py`).
-  - Task 10 adds the headers to the same wrapper.
+- Consumes: `serving_label()`, set for every versioned request by Task 2's `serve_version` wrapper.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_a_writes_signals_and_decision_carry_the_version`: a receiver connected per test sees `api_label == "v1"` for a v1 PUT and `"v2"` for a PUT to the nested v2 (the outer namespace is not part of the label), and `decision.api_label` equals it.
   - `test_an_unversioned_write_has_no_label`: `None`.
   - `test_the_outbox_records_the_label`.
-  - `test_the_route_marks_survive_the_version_wrapper`: `route_authorization` of a v1 type route is recorded.
 - [ ] **Step 2:** Run them. Expect FAIL.
 - [ ] **Step 3:** Implement. Generate the migration with `uv run python manage.py makemigrations scrud_django_outbox`.
 - [ ] **Step 4:** `uv run pytest tests/test_versioned_workflow.py tests/test_outbox.py tests/test_resource_view_mark.py tests/test_core_decisions.py -q`, then `uv run python manage.py makemigrations scrud_django scrud_django_outbox --check --dry-run`. Expect PASS and "No changes detected".
@@ -389,14 +387,14 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
 - [ ] **Step 4:** `uv run pytest tests/test_versioned_v0.py tests/test_ninja_own_models.py tests/test_readme_own_models.py -q`. Expect PASS. Update any existing test that asserted the old mismatch WARNING with a new assertion for the raise, and give the reason in the commit message.
 - [ ] **Step 5:** Commit: `feat(workflow): ModelWorkflow.write/delete for hand-written routes; a mismatched checked body is refused`.
 
-### Task 9 (§3a): RBAC conditions read the same fields in every version
+### Task 9: RBAC conditions read the same fields in every version (§3a)
 
 **Files:**
-- Modify: `scrud_django/checks.py` (E018), `docs/follow-ups.md` (add `versioned-rbac-canonical-body`)
+- Modify: `scrud_django/checks.py` (E018), `scrud_django/ninja/versions.py` (`ApiContext.register_documents` gains `input_schema=None`), `tests/versioned.py` (the posts factories register their input schemas), `docs/follow-ups.md` (add `versioned-rbac-canonical-body`)
 - Test: `tests/test_versioned_rbac.py`
 
 **Interfaces:**
-- **E018:** for an own-model IRI served by several versions, each version's registered input schema (`ctx.register_documents` from Task 5, or the factory's ninja input schema) must have `rbac_context` at the same JSON path with the same JSON Schema type. Fields read inside CEL conditions are not checked statically.
+- **E018:** for an own-model IRI served by several versions, each version's input schema (`ctx.register_documents(..., input_schema=...)`, falling back to its `schema`) must have `rbac_context` at the same JSON path with the same JSON Schema type. Fields read inside CEL conditions are not checked statically.
 - The follow-up `versioned-rbac-canonical-body` records the deferred option (a): a per-version body mapping. Give it the exposing test: a v2 that renames a field a condition reads, with one grant answering differently.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -473,13 +471,13 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
     - With no setting and several scrud APIs, return `None`; `scrud_django_ui.E003` reports it.
 - Every listed UI call site reverses within `ui_namespace()`. `_resolve` accepts only matches in that namespace.
 - UI page views run inside `serving_as(<UI's version label>)`, so the registry lookups (Task 3) see the version's specs.
-- `find_mount` exempts every routed scrud API base and the `V0` prefix, not just the UI's: any path inside an API's URL prefix.
+- `find_mount` exempts every routed scrud API's base, not just the UI's: any path inside a scrud API's URL prefix.
 - **`scrud_django_ui.E003`:** several scrud APIs and no `API_VERSION`; an `API_VERSION` naming no routed version; or a UI type (`ui_type_specs()`) not served by the bound version.
 
 - [ ] **Step 1: Write the failing tests** (`tests.versioned_urls`, `override_settings(SCRUD_UI={"API_VERSION": "v2"})`):
   - `test_the_ui_reads_and_links_through_its_version`: a UI list page for `todo-items` answers 200. Every `href` into the API in its HTML starts with `/x/v2/`.
   - `test_embeds_resolve_in_the_ui_version_only`: `embed._resolve("/v1/todo-lists/<pk>/")` is refused, and the `/x/v2/` path is accepted.
-  - `test_a_published_branch_ignores_every_api_prefix`: with a branch published at `/b/`, requests under `/v0/`, `/v1/` and `/x/v2/` do not read the branches (`find_mount` returns `None`).
+  - `test_a_published_branch_ignores_every_api_prefix`: with a branch published at `/b/`, requests under `/v1/` and `/x/v2/` do not read the branches (`find_mount` returns `None`).
   - `test_several_apis_without_a_ui_version_is_e003`, `test_a_ui_version_that_is_not_routed_is_e003`.
   - `test_a_single_unversioned_api_needs_no_setting`: the existing UI suite's URLconf, with no setting, gives no E003.
 - [ ] **Step 2:** Run them. Expect FAIL.
