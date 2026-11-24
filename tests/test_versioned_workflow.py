@@ -305,3 +305,103 @@ def test_an_unversioned_registration_after_a_versioned_one_is_a_version(isolated
     assert list(transitions._CONFLICTS[Post]) == [None]
     (error,) = check_governed_versions(None)
     assert "'mixed-a' and an unversioned API" in error.msg, error.msg
+
+
+@pytest.fixture
+def received():
+    """Every ``scrud_post_save`` and ``scrud_post_delete`` sent while the
+    test runs, as keyword dicts."""
+    from scrud_django.core.signals import scrud_post_delete, scrud_post_save
+
+    sent = []
+
+    def receiver(sender, **kwargs):
+        sent.append(kwargs)
+
+    for signal in (scrud_post_save, scrud_post_delete):
+        signal.connect(receiver, weak=False, dispatch_uid="test-api-label")
+    yield sent
+    for signal in (scrud_post_save, scrud_post_delete):
+        signal.disconnect(dispatch_uid="test-api-label")
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_writes_signals_and_decision_carry_the_version(
+    served, post_policy, writer, received
+):
+    for version in BASES:
+        path, etag = _draft(writer, version, "t")
+        received.clear()
+        response = writer.put(
+            path,
+            _body(version, "t", "published"),
+            content_type="application/json",
+            HTTP_IF_MATCH=etag,
+        )
+        assert response.status_code == 200, response.content
+        (sent,) = received
+        # The version's label, not the outer namespace ("x" for v2).
+        assert sent["api_label"] == version
+        assert sent["decision"].api_label == version
+        assert sent["decision"].checked is True
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_deletes_signal_carries_the_version(served, received, rf):
+    from scrud_django.core.versions import serving_as
+
+    from .versioned import POST_WORKFLOW
+
+    post = Post.objects.create(title="t", state="draft", rbac_context="a")
+    with serving_as("v1"):
+        POST_WORKFLOW(version="v1").delete_checked(rf.delete("/"), instance=post)
+    (sent,) = received
+    assert sent["action"] == "DELETE"
+    assert sent["api_label"] == "v1"
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.own_model_urls")
+def test_an_unversioned_write_has_no_label(received, client):
+    from tests.own_models import ARTICLE_WORKFLOW  # noqa: F401 (governs Article)
+
+    from .fixtures import assign_role as role
+
+    client.force_login(
+        role(
+            {
+                "http.GET": [ARTICLE, f"{ARTICLE}/list"],
+                "http.POST": [ARTICLE],
+                "http.DELETE": [ARTICLE],
+            },
+            "a",
+        )
+    )
+    response = client.post(
+        "/api/articles/",
+        {"title": "t", "state": "draft", "rbac_context": "a"},
+        content_type="application/json",
+    )
+    assert response.status_code == 201, response.content
+    response = client.delete(f"/api/articles/{response.json()['id']}/")
+    assert response.status_code == 204, response.content
+    saved, deleted = received
+    assert saved["api_label"] is None
+    assert saved["decision"].api_label is None
+    assert deleted["api_label"] is None
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_the_outbox_records_the_label(served, post_policy, writer, settings):
+    from scrud_django.outbox.models import OutboxEvent
+
+    settings.SCRUD_OUTBOX = {"TYPES": [POST]}
+    for version in BASES:
+        _draft(writer, version, "t")
+    labels = list(
+        OutboxEvent.objects.order_by("pk").values_list("api_label", flat=True)
+    )
+    assert labels == ["v1", "v2"]

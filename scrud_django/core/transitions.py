@@ -9,6 +9,7 @@ logged as a resource's is (`log_skipped_check`), not refused.
 """
 
 import logging
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -30,6 +31,7 @@ from scrud_django.core.decisions import (
     snapshot_prior,
 )
 from scrud_django.core.signals import acting_user
+from scrud_django.core.versions import serving_label
 from scrud_django.workflow import WorkflowAmbiguousStateError
 
 # `WORKFLOW_ERRORS` is defined in `scrud_django.core.decisions` and stays
@@ -149,6 +151,7 @@ def transitions_between(
         proposed=proposed,
         contexts_after=contexts,
         contexts=entries,
+        api_label=serving_label(),
     )
 
 
@@ -249,6 +252,10 @@ _SERVED_BY: dict[type[Model], dict[str | None, Governed]] = {}
 # (`state_conflicts`); none governs.
 _CONFLICTS: dict[type[Model], dict[str | None, Governed]] = {}
 
+# Held over a versioned registration's read-modify-write of the three
+# registries, so that URLconfs imported concurrently lose none.
+_VERSIONED_LOCK = threading.Lock()
+
 # The models whose saves are the toolkit's own (`checked_save`) in this
 # context (thread, task).
 _CHECKED: ContextVar[frozenset[type[Model]]] = ContextVar(
@@ -312,24 +319,31 @@ def govern(
     if version is None and served is None:
         _GOVERNED[model] = entry
     else:
-        if served is None:
-            # Governed unversioned so far: that registration is the first.
-            served = _SERVED_BY[model] = {} if governed is None else {None: governed}
-        served[version] = entry
-        first = next(iter(served.values()))
-        _GOVERNED[model] = first
-        conflicts = {
-            label: other
-            for label, other in served.items()
-            if not first.same_state(other)
-        }
-        if conflicts:
-            _CONFLICTS[model] = conflicts
-        else:
-            _CONFLICTS.pop(model, None)
+        with _VERSIONED_LOCK:
+            _register_version(model, entry, version)
     uid = f"scrud_django.governed.{model._meta.label}"
     pre_save.connect(_governed_pre_save, sender=model, dispatch_uid=uid)
     post_save.connect(_governed_post_save, sender=model, dispatch_uid=uid)
+
+
+def _register_version(model, entry, version):
+    """`govern`'s versioned registration of `entry` for `version`, under
+    `_VERSIONED_LOCK`."""
+    served = _SERVED_BY.get(model)
+    if served is None:
+        # Governed unversioned so far: that registration is the first.
+        governed = _GOVERNED.get(model)
+        served = _SERVED_BY[model] = {} if governed is None else {None: governed}
+    served[version] = entry
+    first = next(iter(served.values()))
+    _GOVERNED[model] = first
+    conflicts = {
+        label: other for label, other in served.items() if not first.same_state(other)
+    }
+    if conflicts:
+        _CONFLICTS[model] = conflicts
+    else:
+        _CONFLICTS.pop(model, None)
 
 
 def state_conflicts() -> list[tuple[type[Model], list[str | None]]]:

@@ -69,6 +69,7 @@ def store_event(sender, **kwargs):
         user_id=user_id(kwargs.get("user")),
         content=content,
         prior_content=prior_content,
+        api_label=kwargs.get("api_label"),
     )
 
 

@@ -43,6 +43,7 @@ from scrud_django.core.transitions import (
     log_skipped_check,
     transitions_between,
 )
+from scrud_django.core.versions import serving_label
 from scrud_django.core.workflow import Create, Update, authorizing_write
 from scrud_django.core.workflow import workflow_check as check_write
 
@@ -271,6 +272,7 @@ class ModelWorkflow:
                     user=found.actor,
                     prior_content=found.prior,
                     action="CREATE" if instance is None else "UPDATE",
+                    api_label=found.api_label,
                 )
                 return obj
         finally:
@@ -320,6 +322,7 @@ class ModelWorkflow:
                 resource_type_uri=self.iri,
                 action="DELETE",
                 user=acting_user(),
+                api_label=serving_label(),
             )
 
 

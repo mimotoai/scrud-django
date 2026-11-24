@@ -161,7 +161,10 @@ class WorkflowDecision:
     proposed content; `contexts_after` are the contexts the proposed content
     names, as its builder gives them (`normalized_contexts_after`:
     ``(None,)``, the settings default, for a write in no context at all),
-    and `contexts` the decision in each context concerned."""
+    and `contexts` the decision in each context concerned. `api_label` is
+    the API version that carried the write (``"v1"``; ``None``: an
+    unversioned API, or server code), for audit only: it never changes what
+    is decided."""
 
     type_iri: str
     stored_pk: object | None
@@ -171,6 +174,7 @@ class WorkflowDecision:
     proposed: Mapping
     contexts_after: tuple[str | None, ...]
     contexts: tuple[ContextDecision, ...]
+    api_label: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "prior", snapshot_content(self.prior))

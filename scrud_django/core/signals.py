@@ -26,7 +26,10 @@ logger = logging.getLogger("scrud_django.workflow_actions")
 # ``prior_content`` (its ``prior``: the stored content before the write;
 # ``None`` for a create), and ``transition_data``, ``transition_error`` and
 # ``transitions`` (a read-only mapping), taken from the decision;
-# ``scrud_post_delete`` adds ``pk`` and ``user`` (`acting_user`).
+# ``scrud_post_delete`` adds ``pk`` and ``user`` (`acting_user`). Both
+# send ``api_label``: the API version that carried the write
+# (`core.versions.serving_label`, ``"v1"``), ``None`` for an unversioned API
+# or server code; for audit only.
 scrud_post_save = Signal()
 scrud_post_delete = Signal()
 

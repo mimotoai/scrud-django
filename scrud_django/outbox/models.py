@@ -18,6 +18,8 @@ class OutboxEvent(models.Model):
     the actor's primary key as text, ``None`` when unknown; `content` the
     content written (``None`` for an own model's delete), `prior_content`
     the stored content before it (``None`` for a create or a delete).
+    `api_label` is the API version that carried the write (``"v1"``),
+    ``None`` for an unversioned API or server code, for audit only.
 
     `content` and `prior_content` are written with ``DjangoJSONEncoder``, so
     that an own model's state with dates, times, decimals or UUIDs is
@@ -31,6 +33,7 @@ class OutboxEvent(models.Model):
     user_id = models.CharField(max_length=255, null=True)
     content = models.JSONField(null=True, encoder=DjangoJSONEncoder)
     prior_content = models.JSONField(null=True, encoder=DjangoJSONEncoder)
+    api_label = models.CharField(max_length=64, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     sent_at = models.DateTimeField(null=True)
 
