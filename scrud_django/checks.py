@@ -856,6 +856,74 @@ def check_version_slugs(app_configs, **kwargs):
     return errors
 
 
+def _unreversed_type_routes(full, specs):
+    """The route names of the types `specs` (each stored type's
+    ``<slug>-list`` and ``<slug>-detail``, a computed type's
+    ``<slug>-detail``) that do not reverse within the full namespace
+    `full` as scrud reverses its links: a list with no arguments, an item
+    with its key alone (`full`-qualified, in order)."""
+    from django.urls import NoReverseMatch, reverse
+
+    names = []
+    for spec in specs:
+        kinds = (("list", ()), ("detail", ("key",)))
+        if spec.kind != "json":
+            kinds = kinds[1:]
+        for kind, args in kinds:
+            name = f"{full}:{spec.slug}-{kind}"
+            try:
+                reverse(name, args=args)
+            except NoReverseMatch:
+                names.append(name)
+    return names
+
+
+def check_version_routes(app_configs, **kwargs):
+    """An Error (``scrud_django.E019``) for each API version the project's
+    URLconf (``ROOT_URLCONF``) routes under one namespace whose types'
+    routes (`scrud_django.ninja.versions.ScrudNinjaAPI.scrud_specs`, the
+    built-in and UI types' included) do not all reverse within that full
+    namespace as scrud reverses its links (`_unreversed_type_routes`): a
+    version mounted under a prefix that captures a path parameter
+    (``path("<str:tenant>/v1/", v1.urls)``), say. Within a version a failed
+    reverse never falls back to another API's route, so each of its links
+    to those routes (``href``, ``Location``, the catalog) would fail (a
+    500). A version routed under several namespaces is
+    ``scrud_django.E014``'s. The own-model routers' names are the app's and
+    are not reversed here. Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.ninja.versions import built_versions
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    errors = []
+    for label, built in built_versions().items():
+        routed = _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
+        if len(routed) != 1:
+            continue
+        (full,) = routed
+        missing = _unreversed_type_routes(full, built.scrud_specs)
+        if missing:
+            errors.append(
+                checks.Error(
+                    f"The API version {label!r} (namespace {full!r}) does not "
+                    f"reverse {len(missing)} of its types' routes as scrud "
+                    f"reverses its links ({', '.join(missing)}): within a "
+                    "version a failed reverse is an error, so every link to "
+                    "them would fail (500).",
+                    hint=(
+                        "Mount the version under a prefix that captures no "
+                        "path parameter: scrud reverses a list with no "
+                        "arguments and an item with its key alone."
+                    ),
+                    obj=label,
+                    id="scrud_django.E019",
+                )
+            )
+    return errors
+
+
 def _property_types(schema, root=None, *, _path=(), _seen=()):
     """Every property of the JSON Schema `schema` named ``rbac_context``,
     as ``{"a.b": "string"}`` (its dotted path from the body, its JSON

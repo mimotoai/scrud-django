@@ -27,6 +27,7 @@ class ScrudConfig(AppConfig):
             check_rbac_context_versions,
             check_stored_type_versions,
             check_stored_workflow_policies,
+            check_version_routes,
             check_version_slugs,
             check_workflow_action_types,
             check_workflow_actions,
@@ -46,6 +47,7 @@ class ScrudConfig(AppConfig):
         checks.register(check_api_namespaces, checks.Tags.urls)
         checks.register(check_api_versions, checks.Tags.urls)
         checks.register(check_version_slugs, checks.Tags.urls)
+        checks.register(check_version_routes, checks.Tags.urls)
         checks.register(check_stored_type_versions, checks.Tags.urls)
         checks.register(check_governed_versions, checks.Tags.urls)
         checks.register(check_rbac_context_versions, checks.Tags.urls)

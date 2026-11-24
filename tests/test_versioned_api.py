@@ -4,7 +4,9 @@ version it is based on (``based_on``) with additions, replacements and
 removals, every router built afresh for it; its routes answer serving its
 label (`scrud_django.ninja.versions.serve_version`). A label routed under
 two namespaces, or declared but not routed, is ``scrud_django.E014``; a
-slug served twice within one version is ``scrud_django.E015``."""
+slug served twice within one version is ``scrud_django.E015``; a type
+route the version does not reverse within its namespace is
+``scrud_django.E019``."""
 
 import dataclasses
 import importlib
@@ -18,7 +20,11 @@ from django.utils import timezone
 from ninja import Router
 
 import scrud_django.ninja
-from scrud_django.checks import check_api_versions, check_version_slugs
+from scrud_django.checks import (
+    check_api_versions,
+    check_version_routes,
+    check_version_slugs,
+)
 from scrud_django.core import lists
 from scrud_django.core.types import route_authorization
 from scrud_django.core.versions import serving_label, versions
@@ -264,6 +270,7 @@ def test_a_second_namespace_for_a_label_is_refused():
 def test_the_versioned_urls_are_not_a_version_error():
     assert check_api_versions(None) == []
     assert check_version_slugs(None) == []
+    assert check_version_routes(None) == []
 
 
 @pytest.mark.django_db
@@ -303,6 +310,21 @@ def test_a_slug_served_twice_in_a_version_is_an_error():
     assert "'folders'" in error.msg, error.msg
     ran = checks.run_checks(tags=[checks.Tags.urls])
     assert "scrud_django.E015" in {message.id for message in ran}, ran
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.version_captured_prefix_urls")
+def test_a_version_whose_type_routes_do_not_reverse_is_an_error():
+    errors = check_version_routes(None)
+    assert [e.id for e in errors] == ["scrud_django.E019"], errors
+    (error,) = errors
+    assert error.is_serious(), error
+    assert error.obj == "captured", error
+    assert "'captured'" in error.msg, error.msg
+    assert "scrud-captured:folders-list" in error.msg, error.msg
+    assert "scrud-captured:folders-detail" in error.msg, error.msg
+    ran = checks.run_checks(tags=[checks.Tags.urls])
+    assert "scrud_django.E019" in {message.id for message in ran}, ran
 
 
 def test_an_iri_under_two_slugs_in_a_version_is_a_conflict():
