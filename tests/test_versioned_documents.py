@@ -22,8 +22,8 @@ from scrud_django.ninja.api import RESERVED_SLUGS
 from scrud_django.ninja.versions import ApiContext, building_router
 
 from .models import Post
-from .test_versioned_links import _assert_in, _link_targets, _walk_hsr
 from .versioned import POST, PostOutV1, PostOutV2
+from .versioned_fixtures import _assert_in, _link_targets, _walk_hsr
 
 VERSIONED = pytest.mark.urls("tests.versioned_urls")
 

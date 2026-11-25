@@ -17,8 +17,8 @@ from scrud_django.checks import (
 from scrud_django.core import documents
 
 from .fixtures import assign_role
-from .test_versioned_workflow import BASES, FIELDS, VERSIONED, _body, served  # noqa: F401
 from .versioned import POST
+from .versioned_fixtures import BASES, FIELDS, VERSIONED, _body, served  # noqa: F401
 
 MOVED_URLS = "tests.version_rbac_moved_urls"
 OPTIONAL_URLS = "tests.version_rbac_optional_urls"

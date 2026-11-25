@@ -251,6 +251,23 @@ def assign_role(definition, *rbac_contexts):
     return user
 
 
+def user_with(*grants):
+    """A user holding each ``(role definition, context)`` of `grants`, each
+    a role of its own."""
+    user = UserFactory()
+    for definition, context in grants:
+        role = Role(definition=definition, etag=uuid4().hex, modified_at=now())
+        role.save()
+        RoleAssignment(
+            user=user,
+            role=role,
+            rbac_context=context,
+            etag=uuid4().hex,
+            modified_at=now(),
+        ).save()
+    return user
+
+
 @pytest.fixture
 def todo_owner_login(db):
     """May read, update and delete to-do lists in "project-a", create them

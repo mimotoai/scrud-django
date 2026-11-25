@@ -19,23 +19,23 @@ from scrud_django.checks import check_governed_versions
 from scrud_django.core import transitions
 from scrud_django.core.transitions import govern
 from scrud_django.ninja import workflow_check
-from scrud_django.registration import (
-    ResourceRegistration,
-    workflow_policy_resource_type,
-)
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 
 from .fixtures import assign_role
 from .models import Article, Post
-from .versioned import POST, POST_POLICY, PostOutV1, PostOutV2, post_state
+from .versioned import POST, PostOutV1, PostOutV2, post_state
+from .versioned_fixtures import (  # noqa: F401 (fixtures)
+    BASES,
+    FIELDS,
+    VERSIONED,
+    _body,
+    post_policy,
+    served,
+)
 from .workflow_defaults import ARTICLE, article_contexts, article_state
 
-VERSIONED = pytest.mark.urls("tests.versioned_urls")
 CONFLICT_URLS = "tests.version_state_conflict_urls"
 
-#: Each version's base URL, and its names of the post's title and state.
-BASES = {"v1": "/v1/", "v2": "/x/v2/"}
-FIELDS = {"v1": ("title", "state"), "v2": ("headline", "status")}
 #: May read the stored policy too, so a refused transition names it and
 #: its states (else the error is hidden).
 WRITER = {
@@ -44,26 +44,6 @@ WRITER = {
     "http.PUT": [POST],
 }
 WORKFLOW_ERROR = "http://api.openteams.com/http-problem/workflow-transition-invalid"
-
-
-@pytest.fixture
-def served(db):
-    """`tests.versioned_urls` loaded, and the types its versions serve
-    registered in the test's transaction, each for its version
-    (`tests.test_versioned_api.served`)."""
-    from tests.versioned_urls import V1, V2
-
-    for api in (V1, V2):
-        for spec in api.scrud_declaration.types:
-            spec.register(label=api.scrud_version.label)
-
-
-@pytest.fixture
-def post_policy(db):
-    """`tests.versioned.POST_POLICY` stored: in context "a", a post is
-    published only with a title."""
-    workflow_policy_resource_type()
-    return ResourceRegistration.register(POST_POLICY, "workflow-policies")
 
 
 @pytest.fixture
@@ -86,11 +66,6 @@ def isolated(monkeypatch):
     monkeypatch.setattr(transitions, "_GOVERNED", without_post(transitions._GOVERNED))
     monkeypatch.setattr(transitions, "_SERVED_BY", without_post(transitions._SERVED_BY))
     monkeypatch.setattr(transitions, "_CONFLICTS", {})
-
-
-def _body(version, title, state):
-    title_field, state_field = FIELDS[version]
-    return {title_field: title, state_field: state, "rbac_context": "a"}
 
 
 def _draft(writer, version, title):

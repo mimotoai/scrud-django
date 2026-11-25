@@ -17,10 +17,10 @@ from scrud_django.exceptions import (
 )
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 
-from .fixtures import assign_role
+from .fixtures import assign_role, user_with
 from .models import Post
-from .test_core_workflow import user_with
-from .test_versioned_v0 import (  # noqa: F401 (fixtures)
+from .versioned import POST
+from .versioned_fixtures import (  # noqa: F401 (fixtures)
     READ,
     VERSIONED,
     _request,
@@ -30,7 +30,6 @@ from .test_versioned_v0 import (  # noqa: F401 (fixtures)
     received,
     served,
 )
-from .versioned import POST
 
 
 def _stored(title, context, state="draft"):

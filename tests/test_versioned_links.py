@@ -9,9 +9,7 @@ neighbour; an unversioned API keeps its fallbacks, the bare-name one now
 logged at DEBUG. A versioned namespace routed twice is
 ``scrud_django.E010``."""
 
-import json
 import logging
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -31,19 +29,22 @@ from scrud_django.registration import (
     workflow_policy_resource_type,
 )
 
-from .front_ends import HSR_REL, split_links
+from .front_ends import split_links
 from .models import Post
 from .versioned import FOLDER
-
-VERSIONED = pytest.mark.urls("tests.versioned_urls")
+from .versioned_fixtures import (  # noqa: F401 (fixtures)
+    VERSIONED,
+    _assert_in,
+    _link_targets,
+    _walk_hsr,
+    served,
+)
 
 #: Each version's base URL, and the slug it serves the to-do lists under.
 BASES = {
     "v1": ("http://testserver/v1/", "todo-lists"),
     "v2": ("http://testserver/x/v2/", "todo-items"),
 }
-#: Every mount of `tests.versioned_urls` a link could point into.
-MOUNTS = ("/v0/", "/v1/", "/x/v2/")
 
 
 @pytest.fixture
@@ -52,73 +53,6 @@ def admin(client):
         User.objects.create(username="admin", is_staff=True, is_superuser=True)
     )
     return client
-
-
-@pytest.fixture
-def served(db):
-    """`tests.versioned_urls` loaded, and the types its versions serve
-    registered in the test's transaction, each for its version, in its
-    order (`tests.test_versioned_api.served`)."""
-    from tests.versioned_urls import V1, V2
-
-    for api in (V1, V2):
-        for spec in api.scrud_declaration.types:
-            spec.register(label=api.scrud_version.label)
-
-
-def _assert_in(base, urls):
-    """Every one of `urls` starts with `base` and names no other mount."""
-    urls = list(urls)
-    assert urls, base
-    own = base.removeprefix("http://testserver")
-    for url in urls:
-        assert url.startswith(base), (base, url)
-        rest = url.removeprefix(base)
-        for mount in MOUNTS:
-            if mount != own:
-                assert mount not in rest, (base, url)
-
-
-def _link_targets(response):
-    """The targets of `response`'s ``Link``, by relation."""
-    links = {}
-    for link in split_links(response["Link"]):
-        rel = link.split('rel="', 1)[1].split('"', 1)[0]
-        links[rel] = link[1 : link.index(">")]
-    return links
-
-
-def _targets(document):
-    """Every link target in the HTTP Schema Resource `document` (each
-    ``href`` and ``$ref`` value), however nested."""
-    if isinstance(document, dict):
-        for key, value in document.items():
-            if key in ("href", "$ref") and isinstance(value, str):
-                yield value
-            else:
-                yield from _targets(value)
-    elif isinstance(document, list):
-        for value in document:
-            yield from _targets(value)
-
-
-def _walk_hsr(client, base, response):
-    """The HTTP Schema Resource `response` links to, fetched, and every
-    link target in it: this server's in `base`, each answering 200."""
-    target = _link_targets(response)[HSR_REL]
-    _assert_in(base, [target])
-    document = client.get(target)
-    assert document.status_code == 200, (target, document.content)
-    targets = list(_targets(json.loads(document.content)))
-    # Every target is absolute: this server's are the version's; another's
-    # (the problem details' schema and context) is no route of this server.
-    assert all(urlsplit(url).scheme for url in targets), targets
-    local = [url for url in targets if url.startswith("http://testserver/")]
-    if local:
-        _assert_in(base, local)
-    for url in set(local):
-        assert client.get(url).status_code == 200, url
-    return local
 
 
 def _create(client, path, body):
