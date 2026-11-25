@@ -55,7 +55,7 @@ def served(db):
 
     for api in (V1, V2):
         for spec in api.scrud_declaration.types:
-            spec.register(version=api.scrud_version.label)
+            spec.register(label=api.scrud_version.label)
 
 
 @pytest.fixture
@@ -281,11 +281,11 @@ def test_a_conflicting_version_writes_under_the_governing_state(
 
 @pytest.mark.django_db
 def test_versions_agreeing_on_the_state_are_no_conflict(isolated):
-    first = workflow_check(POST, model=Post, state_of=post_state, version="agree-a")
-    workflow_check(POST, model=Post, state_of=post_state, version="agree-b")
-    workflow_check(POST, model=Post, state_of=post_state, version="agree-a")
-    workflow_check(POST, model=Post, schema_out=PostOutV1, version="agree-c")
-    workflow_check(POST, model=Post, schema_out=PostOutV1, version="agree-d")
+    first = workflow_check(POST, model=Post, state_of=post_state, label="agree-a")
+    workflow_check(POST, model=Post, state_of=post_state, label="agree-b")
+    workflow_check(POST, model=Post, state_of=post_state, label="agree-a")
+    workflow_check(POST, model=Post, schema_out=PostOutV1, label="agree-c")
+    workflow_check(POST, model=Post, schema_out=PostOutV1, label="agree-d")
     assert transitions._GOVERNED[Post].source is post_state
     assert transitions._GOVERNED[Post].contexts_for is first.contexts_for
     # Only agree-c and agree-d differ from the first (agree-a): one error.
@@ -298,12 +298,12 @@ def test_versions_agreeing_on_the_state_are_no_conflict(isolated):
         model=Post,
         state_of=post_state,
         contexts_for=lambda post: [post.rbac_context],
-        version="agree-b",
+        label="agree-b",
     )
     assert list(transitions._CONFLICTS[Post]) == ["agree-b", "agree-c", "agree-d"]
     # A version rebuilt with the first's state no longer conflicts.
-    for version in ("agree-b", "agree-c", "agree-d"):
-        workflow_check(POST, model=Post, state_of=post_state, version=version)
+    for label in ("agree-b", "agree-c", "agree-d"):
+        workflow_check(POST, model=Post, state_of=post_state, label=label)
     assert Post not in transitions._CONFLICTS
     assert not check_governed_versions(None)
 
@@ -331,7 +331,7 @@ def test_an_unversioned_reregistration_still_replaces(isolated):
 
 @pytest.mark.django_db
 def test_an_unversioned_registration_after_a_versioned_one_is_a_version(isolated):
-    workflow_check(POST, model=Post, state_of=post_state, version="mixed-a")
+    workflow_check(POST, model=Post, state_of=post_state, label="mixed-a")
     workflow_check(POST, model=Post, schema_out=PostOutV1)
     assert transitions._GOVERNED[Post].source is post_state
     assert list(transitions._CONFLICTS[Post]) == [None]
@@ -388,7 +388,7 @@ def test_a_deletes_signal_carries_the_version(served, received, rf):
 
     post = Post.objects.create(title="t", state="draft", rbac_context="a")
     with serving_as("v1"):
-        POST_WORKFLOW(version="v1").delete_checked(rf.delete("/"), instance=post)
+        POST_WORKFLOW(label="v1").delete_checked(rf.delete("/"), instance=post)
     (sent,) = received
     assert sent["action"] == "DELETE"
     assert sent["api_label"] == "v1"
@@ -541,7 +541,7 @@ def test_a_routes_api_label_is_recorded_without_changing_the_lookups(
 
     from .versioned import POST_WORKFLOW
 
-    workflow = POST_WORKFLOW(version="v1")
+    workflow = POST_WORKFLOW(label="v1")
     user = assign_role({**WRITER, "http.DELETE": [POST]}, "a")
 
     def request(method):

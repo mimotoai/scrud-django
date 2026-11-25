@@ -196,7 +196,7 @@ support exists anywhere.
 
 ### 1. Declaring versions
 
-(owner, 2026-11-24) the keyword is `label=`; `version` stays django-ninja's OpenAPI version.
+(owner, 2026-11-24) the keyword is `label=` everywhere a version's label is passed or held (`workflow_check`, `govern`, `TypeSpec.register`, `ApiContext.label`, the registry lookups); `version=` stays django-ninja's OpenAPI version.
 
 `api()` grows versioning parameters (names are the builder's; shape is the
 **(call)**):

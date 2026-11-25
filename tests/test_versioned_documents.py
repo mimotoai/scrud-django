@@ -50,7 +50,7 @@ def served(db):
 
     for api in (V1, V2):
         for spec in api.scrud_declaration.types:
-            spec.register(version=api.scrud_version.label)
+            spec.register(label=api.scrud_version.label)
 
 
 def _path(url):
@@ -242,7 +242,7 @@ def test_an_unversioned_context_keeps_scoped_rbacs_semantic_documents(
 ):
     # Today's links: scoped-rbac's global semantic routes, its registry the
     # unversioned API's.
-    ctx = ApiContext(version=None, urls_namespace="scrud")
+    ctx = ApiContext(label=None, urls_namespace="scrud")
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     context = {"a": {"@id": "http://example.org/a"}}
     ctx.register_documents("tests.Unversioned", schema=lambda: schema, context=context)
@@ -260,7 +260,7 @@ def test_an_unversioned_context_keeps_scoped_rbacs_semantic_documents(
 def test_a_versions_documents_are_registered_by_a_router_factory():
     # A version serves a router's documents under its prefix's slug, which
     # only api() building the router knows.
-    ctx = ApiContext(version="v1", urls_namespace="scrud-v1")
+    ctx = ApiContext(label="v1", urls_namespace="scrud-v1")
     with pytest.raises(ImproperlyConfigured, match="router factory"):
         ctx.register_documents(POST, schema={"type": "object"})
     with (

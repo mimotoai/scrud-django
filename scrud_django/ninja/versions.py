@@ -29,7 +29,7 @@ from scrud_django.registration import TypeSpec, representation_differences
 
 @dataclass(frozen=True)
 class ApiContext:
-    """The API a router is built for: its version's label (`version`,
+    """The API a router is built for: its version's label (`label`,
     ``None`` for an unversioned API) and the short URL namespace its routes
     are named in (`urls_namespace`, ``scrud-v1``; an outer ``include`` may
     nest it, `full_namespace`). ``api()`` always names one; ``None`` is
@@ -43,13 +43,13 @@ class ApiContext:
     (`schema_link`, `context_link`): a version's own, or, unversioned,
     scoped-rbac's global ``semantic/`` documents."""
 
-    version: str | None
+    label: str | None
     urls_namespace: str | None
 
     def __post_init__(self):
-        if self.version is not None and not self.urls_namespace:
+        if self.label is not None and not self.urls_namespace:
             raise ImproperlyConfigured(
-                f"ApiContext(version={self.version!r}) needs the version's "
+                f"ApiContext(label={self.label!r}) needs the version's "
                 f"urls_namespace, not {self.urls_namespace!r}: its links are "
                 "reversed in it."
             )
@@ -97,7 +97,7 @@ class ApiContext:
         scoped-rbac's, served by its global ``semantic/`` routes
         (``scoped_rbac.semantic.register_schema(..., front_end="ninja")``
         and ``register_context``), as before versions."""
-        if self.version is None:
+        if self.label is None:
             if schema is not None:
                 semantic.register_schema(iri, schema, front_end="ninja")
             if context is not None:
@@ -107,7 +107,7 @@ class ApiContext:
         if prefix is None:
             raise ImproperlyConfigured(
                 f"ApiContext.register_documents({iri!r}): the API version "
-                f"{self.version!r} serves a type's documents under the slug "
+                f"{self.label!r} serves a type's documents under the slug "
                 "of the router being built (call it from a router factory "
                 "api() calls)."
             )
@@ -115,11 +115,11 @@ class ApiContext:
         if not slug_re.fullmatch(slug):
             raise ImproperlyConfigured(
                 f"ApiContext.register_documents({iri!r}): the router at "
-                f"{prefix!r} of the API version {self.version!r} has no slug "
+                f"{prefix!r} of the API version {self.label!r} has no slug "
                 "of one URL segment to serve its type's documents under."
             )
         documents.register_documents(
-            self.version,
+            self.label,
             iri,
             slug=slug,
             schema=schema,
@@ -142,10 +142,10 @@ class ApiContext:
         return self._document_link(iri, "context_link_or_func")
 
     def _document_link(self, iri, option):
-        if self.version is None:
+        if self.label is None:
             return semantic.link_options(iri, front_end="ninja")[option]
         kind = _DOCUMENT_KINDS[option]
-        label = self.version
+        label = self.label
         namespace = self.urls_namespace
 
         def link(request, obj=None):

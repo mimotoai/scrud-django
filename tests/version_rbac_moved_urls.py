@@ -30,7 +30,7 @@ def posts_nested(ctx):
         iri=POST,
         schema=PostOutV2,
         name="post",
-        workflow=POST_WORKFLOW(version=ctx.version),
+        workflow=POST_WORKFLOW(label=ctx.label),
         schema_in=PostInNested,
         fields={"headline": "title", "status": "state"},
     )

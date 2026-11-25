@@ -181,7 +181,7 @@ def post_state(post):
     return {"state": post.state, "title": post.title}
 
 
-#: The workflow of ``Post`` in a version: ``POST_WORKFLOW(version=...)``,
+#: The workflow of ``Post`` in a version: ``POST_WORKFLOW(label=...)``,
 #: called by each version's posts router with its label. Every version
 #: passes the same `post_state` and the default ``contexts_for``, so the
 #: versions govern ``Post`` alike (``scrud_django.E017`` otherwise).
@@ -369,7 +369,7 @@ def posts_v1(ctx):
         iri=POST,
         schema=PostOutV1,
         name="post",
-        workflow=POST_WORKFLOW(version=ctx.version),
+        workflow=POST_WORKFLOW(label=ctx.label),
         schema_in=PostInV1,
     )
 
@@ -381,7 +381,7 @@ def posts_v2(ctx):
         iri=POST,
         schema=PostOutV2,
         name="post",
-        workflow=POST_WORKFLOW(version=ctx.version),
+        workflow=POST_WORKFLOW(label=ctx.label),
         schema_in=PostInV2,
         fields=V2_FIELDS,
     )

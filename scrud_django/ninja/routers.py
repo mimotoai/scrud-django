@@ -379,7 +379,7 @@ def type_documents_router(ctx: ApiContext) -> Router:
         router.add_api_operation(
             f"/{TYPE_DOCUMENTS}/{{slug}}/{segment}/",
             ["GET", "HEAD"],
-            _type_document_operation(ctx.version, kind, media_type),
+            _type_document_operation(ctx.label, kind, media_type),
             url_name=name,
             operation_id=f"{name.replace('-', '_')}_retrieve",
         )
@@ -488,7 +488,7 @@ def api_context(ctx, urls_namespace):
         if urls_namespace is not None:
             raise TypeError("Pass ctx or urls_namespace, not both.")
         return ctx
-    return ApiContext(version=None, urls_namespace=urls_namespace)
+    return ApiContext(label=None, urls_namespace=urls_namespace)
 
 
 def _link_namespace(ctx, request):
@@ -503,7 +503,7 @@ def _link_namespace(ctx, request):
     that short name, as before, when the URLconf routes it in none or
     several namespaces (the request's namespace deciding there too)."""
     resolved = getattr(getattr(request, "resolver_match", None), "namespace", "")
-    if ctx.version is None:
+    if ctx.label is None:
         short = ctx.urls_namespace
         if resolved or not short:
             return short

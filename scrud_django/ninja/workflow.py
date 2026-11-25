@@ -68,13 +68,13 @@ class ModelWorkflow:
     """The workflow of `model`, governed by the policies of the type `iri`:
     the content they read of an instance is ``state_of(instance)`` (`state`),
     its contexts ``contexts_for(instance)``. Built by `workflow_check`, for
-    the API `version` (``None``: unversioned)."""
+    the API `label` (``None``: unversioned)."""
 
     iri: str
     model: type[Model]
     state_of: Callable[[Model], Mapping]
     contexts_for: Callable[[Model], Sequence[str]]
-    version: str | None = None
+    label: str | None = None
 
     def state(self, obj: Model) -> Mapping:
         """``state_of(obj)``: the content the workflow policies read of `obj`.
@@ -97,7 +97,7 @@ class ModelWorkflow:
         beside versions), whatever this workflow's own are; else (an
         unversioned app, as before versions) its own `state` and
         `contexts_for`."""
-        governed = governing(self.model, self.iri, versioned=self.version is not None)
+        governed = governing(self.model, self.iri, versioned=self.label is not None)
         if governed is None:
             return self.state, self.contexts_for
         return governed.state_of, governed.contexts_for
@@ -745,7 +745,7 @@ def workflow_check(
     schema_out: type[ninja.Schema] | None = None,
     state_of: Callable[[Model], Mapping] | None = None,
     contexts_for: Callable[[Model], Sequence[str]] | None = None,
-    version: str | None = None,
+    label: str | None = None,
 ) -> ModelWorkflow:
     """The `ModelWorkflow` of `model` (an app's own model) under the workflow
     policies of the type `iri`, which governs it
@@ -764,7 +764,7 @@ def workflow_check(
     built (a URLconf imported twice governs it again, alike).
 
     A router built for an API version (``api(label=...)``'s router
-    factories) passes ``version=ctx.version``. A model served by several
+    factories) passes ``label=ctx.label``. A model served by several
     versions is one resource with one state machine, whichever version
     carries the write: every version must register the same state, an
     explicit `state_of` over the model's fields (the same callable,
@@ -788,7 +788,7 @@ def workflow_check(
         model=model,
         state_of=_dumped(schema_out) if state_of is None else state_of,
         contexts_for=access.object_contexts if contexts_for is None else contexts_for,
-        version=version,
+        label=label,
     )
     govern(
         model,
@@ -796,6 +796,6 @@ def workflow_check(
         state_of=workflow.state,
         contexts_for=workflow.contexts_for,
         source=schema_out if state_of is None else state_of,
-        version=version,
+        label=label,
     )
     return workflow

@@ -9,9 +9,11 @@ that is not routed, or a version that does not serve the UI's types are
 reversed with no API serving the request never falls back into a version."""
 
 import re
+from collections.abc import Mapping
 from html import unescape
 
 import pytest
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import connection
 from django.test import RequestFactory, override_settings
@@ -54,7 +56,7 @@ def served(db):
 
     for api in (V1, V2):
         for spec in api.scrud_specs:
-            spec.register(version=api.scrud_version.label)
+            spec.register(label=api.scrud_version.label)
 
 
 def _e003():
@@ -253,7 +255,7 @@ def test_a_type_only_another_api_serves_is_w004():
 
     partner_profiles_spec.register()
     for spec in BESIDE.scrud_specs:
-        spec.register(version="beside")
+        spec.register(label="beside")
     assert ui_namespace() == "scrud-beside"
     named = {
         found.obj for found in check_unrouted_types(None) if found.id == UNROUTED_ID
@@ -274,7 +276,7 @@ def beside_served(db):
 
     partner_profiles_spec.register()
     for spec in BESIDE.scrud_specs:
-        spec.register(version="beside")
+        spec.register(label="beside")
 
 
 @pytest.mark.django_db
@@ -320,7 +322,9 @@ def test_a_mistyped_ui_version_serves_no_api(admin, beside_served):
 
 @pytest.mark.django_db
 @VERSIONED
-@pytest.mark.parametrize("setting", ["v2", ["v2"], ("API_VERSION", "v2")])
+@pytest.mark.parametrize(
+    "setting", ["v2", ["v2"], ("API_VERSION", "v2"), [], "", 0, False]
+)
 def test_a_scrud_ui_that_is_not_a_mapping_is_e003(admin, served, setting):
     """A ``SCRUD_UI`` that is not a mapping is never ignored: it is
     ``scrud_django_ui.E003``, and the UI binds to no API."""
@@ -338,6 +342,22 @@ def test_a_scrud_ui_that_is_not_a_mapping_is_e003(admin, served, setting):
             embed.api_url("folders")
 
 
+def test_only_an_unset_scrud_ui_is_an_empty_mapping():
+    """``ui_settings`` maps an absent or ``None`` ``SCRUD_UI`` to ``{}``, and
+    returns any other value as set (a falsy non-mapping is not "unset")."""
+    from scrud_django.ui.conf import ui_settings
+
+    with override_settings(SCRUD_UI=None):
+        assert ui_settings() == {}
+    with override_settings():
+        del settings.SCRUD_UI
+        assert ui_settings() == {}
+    for setting in ([], "", 0, False):
+        with override_settings(SCRUD_UI=setting):
+            assert ui_settings() == setting
+            assert not isinstance(ui_settings(), Mapping)
+
+
 @pytest.mark.django_db
 @pytest.mark.urls("tests.version_twice_ui_urls")
 def test_a_ui_version_routed_under_two_namespaces_points_at_e014(admin):
@@ -349,7 +369,7 @@ def test_a_ui_version_routed_under_two_namespaces_points_at_e014(admin):
     from tests.version_twice_ui_urls import TWICE
 
     for spec in TWICE.scrud_specs:
-        spec.register(version="ui-twice")
+        spec.register(label="ui-twice")
     for setting in ({}, {"API_VERSION": "ui-twice"}):
         with override_settings(SCRUD_UI=setting):
             assert ui_version() is None, setting
@@ -431,9 +451,9 @@ def test_no_ui_version_among_versions_serves_no_api(admin, beside_served):
     the UI binds to no API, never guessing the unversioned one beside the
     version (``scrud_django_ui.E003`` reports it)."""
     from scrud_django.ui.branches.selection import api_base
-    from scrud_django.ui.conf import NO_API, ui_api, ui_version
+    from scrud_django.ui.conf import UNBOUND, ui_api, ui_version
 
-    assert ui_api() is NO_API
+    assert ui_api() is UNBOUND
     assert ui_namespace() is None
     assert ui_version() is None
     for path in ("/partner-profiles/", "/partner-profiles/7/", "/folders/"):

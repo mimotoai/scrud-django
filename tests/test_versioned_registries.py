@@ -79,7 +79,7 @@ def served(db):
 
     for api in (V1, V2):
         for spec in api.scrud_declaration.types:
-            spec.register(version=api.scrud_version.label)
+            spec.register(label=api.scrud_version.label)
 
 
 def _create(client, path):
@@ -141,13 +141,13 @@ def test_a_computed_type_computes_per_version(admin, served):
     # Each version's options, by IRI and by slug. Outside any version, a
     # computed type's are no version's: each version computes it its own
     # way (only a stored type's are the same in every version).
-    v1_compute = type_options(WORD_COUNT, version="v1").compute
-    v2_compute = type_options(WORD_COUNT, version="v2").compute
+    v1_compute = type_options(WORD_COUNT, label="v1").compute
+    v2_compute = type_options(WORD_COUNT, label="v2").compute
     assert v1_compute is not v2_compute
-    assert type_options_for_slug("word-count", version="v2").compute is v2_compute
+    assert type_options_for_slug("word-count", label="v2").compute is v2_compute
     with serving_as("v2"):
         assert type_options(WORD_COUNT).compute is v2_compute
-    assert type_options(WORD_COUNT, version=None).compute is None
+    assert type_options(WORD_COUNT, label=None).compute is None
 
 
 @pytest.mark.django_db
@@ -173,11 +173,9 @@ def test_unversioned_registries_are_untouched(monkeypatch, caplog):
     # v1's and v2's word count are each their own version's: no
     # registration replaces another's hooks.
     assert [r.getMessage() for r in caplog.records] == []
-    assert slug_for(TODO_LIST_TYPE_URI, version="v1") == "todo-lists"
-    assert slug_for(TODO_LIST_TYPE_URI, version="v2") == "todo-items"
-    assert type_options_for_slug("todo-items", version="v2") is (
-        todo_lists_spec.options
-    )
+    assert slug_for(TODO_LIST_TYPE_URI, label="v1") == "todo-lists"
+    assert slug_for(TODO_LIST_TYPE_URI, label="v2") == "todo-items"
+    assert type_options_for_slug("todo-items", label="v2") is (todo_lists_spec.options)
 
 
 def test_options_slugs_and_route_names_answer_per_version(monkeypatch):
@@ -189,33 +187,33 @@ def test_options_slugs_and_route_names_answer_per_version(monkeypatch):
     first = TypeOptions(content_filter=True)
     second = TypeOptions(methods={"GET"})
     iri = "tests://Versioned"
-    register_type_options(iri, first, slug="things", version="r1")
-    register_type_options(iri, second, slug="items", version="r2")
-    assert type_options(iri, version="r1") is first
-    assert type_options(iri, version="r2") is second
-    assert type_options_for_slug("things", version="r1") is first
-    assert type_options_for_slug("items", version="r2") is second
+    register_type_options(iri, first, slug="things", label="r1")
+    register_type_options(iri, second, slug="items", label="r2")
+    assert type_options(iri, label="r1") is first
+    assert type_options(iri, label="r2") is second
+    assert type_options_for_slug("things", label="r1") is first
+    assert type_options_for_slug("items", label="r2") is second
     # A version without the IRI or the slug: never another version's.
-    assert type_options(iri, version="r3") == TypeOptions()
-    assert type_options_for_slug("items", version="r1") == TypeOptions()
+    assert type_options(iri, label="r3") == TypeOptions()
+    assert type_options_for_slug("items", label="r1") == TypeOptions()
     # Outside any version, a stored type's by its IRI (its versions agree,
     # E016); a slug is never read in a version, where it may name another
     # IRI in each.
-    assert type_options(iri, version=None) is first
-    assert type_options_for_slug("items", version=None) == TypeOptions()
-    assert type_options_for_slug("nothing", version="r1") == TypeOptions()
+    assert type_options(iri, label=None) is first
+    assert type_options_for_slug("items", label=None) == TypeOptions()
+    assert type_options_for_slug("nothing", label="r1") == TypeOptions()
     # The serving version's, by default.
     with serving_as("r2"):
         assert type_options(iri) is second
         assert slug_for(iri) == "items"
-    assert slug_for(iri, version="r1") == "things"
+    assert slug_for(iri, label="r1") == "things"
     row = ResourceType(type_uri=iri, slug="things")
-    assert route_name(row, "detail", version="r2") == "items-detail"
-    assert route_name(row, "list", version="r1") == "things-list"
+    assert route_name(row, "detail", label="r2") == "items-detail"
+    assert route_name(row, "list", label="r1") == "things-list"
     # Outside any version, a row's route is named by its own slug, as before.
-    assert route_name(row, "detail", version=None) == "things-detail"
+    assert route_name(row, "detail", label=None) == "things-detail"
     with pytest.raises(ValueError, match="kind"):
-        route_name(row, "item", version="r1")
+        route_name(row, "item", label="r1")
     # The unversioned registries hold none of it.
     assert types._OPTIONS == types._SLUG_IRIS == types._IRI_SLUGS == {}
     # Registered unversioned too with other hooks than the versions': a
@@ -223,18 +221,16 @@ def test_options_slugs_and_route_names_answer_per_version(monkeypatch):
     with pytest.raises(ImproperlyConfigured, match="r1"):
         register_type_options(iri, TypeOptions(), slug="things")
     assert types._OPTIONS == types._SLUG_IRIS == types._IRI_SLUGS == {}
-    assert type_options(iri, version="r2") is second
+    assert type_options(iri, label="r2") is second
 
 
 def test_a_computed_type_under_another_slug_computes_with_its_version(monkeypatch):
     for name in ("_VERSIONED_OPTIONS", "_VERSIONED_SLUG_IRIS", "_VERSIONED_IRI_SLUGS"):
         monkeypatch.setattr(types, name, {})
     register_type_options(
-        WORD_COUNT, word_count_v1.options, slug="word-count", version="r1"
+        WORD_COUNT, word_count_v1.options, slug="word-count", label="r1"
     )
-    register_type_options(
-        WORD_COUNT, word_count_v2.options, slug="tallies", version="r2"
-    )
+    register_type_options(WORD_COUNT, word_count_v2.options, slug="tallies", label="r2")
     # One row, with the first registration's slug.
     row = ResourceType(type_uri=WORD_COUNT, slug="word-count")
     with serving_as("r2"):
@@ -244,7 +240,7 @@ def test_a_computed_type_under_another_slug_computes_with_its_version(monkeypatc
     with serving_as("r1"):
         content, _ = computed_answer(None, row, "a-b")
     assert content == {"key": "a-b", "words": 2}
-    assert served_slug(row, version=None) == "word-count"
+    assert served_slug(row, label=None) == "word-count"
 
 
 def _unreachable(execute, sql, params, many, context):
@@ -268,8 +264,8 @@ def test_a_versioned_registration_is_deferred_by_iri(
     # The database is unreachable while both versions register the type
     # (a URLconf imported then), the first under its own slug.
     with connections[registration.type_db()].execute_wrapper(_unreachable):
-        assert spec.register(urls_func=lambda s: [s], version="r1") == [first]
-        assert renamed.register(urls_func=lambda s: [s], version="r2") == [later]
+        assert spec.register(urls_func=lambda s: [s], label="r1") == [first]
+        assert renamed.register(urls_func=lambda s: [s], label="r2") == [later]
     # Pending by IRI (the row is the type's), not by either version's slug.
     assert list(registration._PENDING_IRIS) == [iri]
     assert first not in registration._PENDING_REGISTRATIONS
@@ -297,8 +293,8 @@ def test_a_later_version_keeps_the_rows_slug_under_debug(settings, monkeypatch):
     settings.DEBUG = True
     iri = "tests://DebugVersioned"
     spec = registration.json_resource_type_spec(iri, "first-slug")
-    spec.register(version="r1")
-    spec.with_slug("second-slug").register(version="r2")
+    spec.register(label="r1")
+    spec.with_slug("second-slug").register(label="r2")
     assert ResourceType.objects.get(type_uri=iri).slug == "first-slug"
 
 
@@ -306,7 +302,7 @@ def test_a_later_version_keeps_the_rows_slug_under_debug(settings, monkeypatch):
 def test_a_service_is_added_to_its_version_alone(monkeypatch):
     monkeypatch.setattr(services, "versioned", {})
     services.add_service(
-        "tests://Elsewhere", lambda request=None: "/r1/elsewhere/", version="r1"
+        "tests://Elsewhere", lambda request=None: "/r1/elsewhere/", label="r1"
     )
     assert "tests://Elsewhere" not in services.services
     with serving_as("r1"):
@@ -442,40 +438,40 @@ def test_a_version_cannot_drop_an_unversioned_registrations_hooks(monkeypatch):
     register_type_options(iri, guarded, slug="guarded")
     for slug in ("guarded", "shields"):
         with pytest.raises(ImproperlyConfigured) as raised:
-            register_type_options(iri, TypeOptions(), slug=slug, version="r1")
+            register_type_options(iri, TypeOptions(), slug=slug, label="r1")
         assert iri in str(raised.value) and "'r1'" in str(raised.value)
         assert "'guarded'" in str(raised.value), raised.value
     # Nor with another check in its place.
     with pytest.raises(ImproperlyConfigured):
         register_type_options(
-            iri, TypeOptions(checks=(_allow,)), slug="guarded", version="r1"
+            iri, TypeOptions(checks=(_allow,)), slug="guarded", label="r1"
         )
     assert types._VERSIONED_OPTIONS == types._VERSIONED_SLUG_IRIS == {}
-    assert type_options(iri, version="r1") is guarded
+    assert type_options(iri, label="r1") is guarded
     # The same hooks, under the version's own slug, are its to serve.
-    register_type_options(iri, guarded, slug="shields", version="r1")
-    assert type_options(iri, version="r1") is guarded
+    register_type_options(iri, guarded, slug="shields", label="r1")
+    assert type_options(iri, label="r1") is guarded
     # The version first, then an unversioned registration without its
     # check.
     _empty_registries(monkeypatch)
-    register_type_options(iri, guarded, slug="shields", version="r1")
+    register_type_options(iri, guarded, slug="shields", label="r1")
     for slug in ("guarded", "shields"):
         with pytest.raises(ImproperlyConfigured) as raised:
             register_type_options(iri, TypeOptions(), slug=slug)
         assert iri in str(raised.value) and "'r1'" in str(raised.value)
     assert types._OPTIONS == types._SLUG_IRIS == types._IRI_SLUGS == {}
     register_type_options(iri, guarded, slug="guarded")
-    assert type_options(iri, version=None) is guarded
+    assert type_options(iri, label=None) is guarded
     # Hooks built again alike (a URLconf imported again: new closures over
     # the same values) are the same hooks, in either order.
     _empty_registries(monkeypatch)
     register_type_options(iri, TypeOptions(checks=(_denying("x"),)), slug="guarded")
     register_type_options(
-        iri, TypeOptions(checks=(_denying("x"),)), slug="guarded", version="r1"
+        iri, TypeOptions(checks=(_denying("x"),)), slug="guarded", label="r1"
     )
     with pytest.raises(ImproperlyConfigured):
         register_type_options(
-            iri, TypeOptions(checks=(_denying("y"),)), slug="guarded", version="r2"
+            iri, TypeOptions(checks=(_denying("y"),)), slug="guarded", label="r2"
         )
     # Through the specs api() registers: a version's spec of the type that
     # drops its check is refused, and registers nothing.
@@ -485,14 +481,14 @@ def test_a_version_cannot_drop_an_unversioned_registrations_hooks(monkeypatch):
     register_type_options(iri, spec.options, slug="guarded")
     unguarded = dataclasses.replace(spec, options=TypeOptions())
     with pytest.raises(ImproperlyConfigured):
-        unguarded.with_slug("shields").register(version="r1")
+        unguarded.with_slug("shields").register(label="r1")
     assert services.versioned == {}
     # A computed type is each version's own (its compute, its documents).
     computed = "tests://Tally"
     register_type_options(computed, word_count_v1.options, slug="tallies")
-    register_type_options(computed, word_count_v2.options, slug="tallies", version="r1")
-    assert type_options(computed, version="r1") is word_count_v2.options
-    assert type_options(computed, version=None) is word_count_v1.options
+    register_type_options(computed, word_count_v2.options, slug="tallies", label="r1")
+    assert type_options(computed, label="r1") is word_count_v2.options
+    assert type_options(computed, label=None) is word_count_v1.options
 
 
 @pytest.mark.django_db
@@ -501,7 +497,7 @@ def test_a_version_never_answers_from_another_versions_registry(admin, caplog):
     from tests.version_removed_computed_urls import REMOVED_1
 
     for spec in REMOVED_1.scrud_declaration.types:
-        spec.register(version="removed-1")
+        spec.register(label="removed-1")
     served = admin.get("/removed-1/word-count/one-two/")
     assert served.status_code == 200, served.content
     assert served.json() == {"key": "one-two", "words": 2}
@@ -544,40 +540,40 @@ def test_no_label_slug_lookup_never_answers_another_iri(monkeypatch):
     stored, other = "tests://Stored", "tests://Other"
     guarded = TypeOptions(checks=(_deny,))
     # A version registers the type Y under ``things``.
-    register_type_options(stored, guarded, slug="things", version="r1")
+    register_type_options(stored, guarded, slug="things", label="r1")
     # Outside any version, no slug lookup reads it: ``things`` may be
     # another type's slug outside r1 (DRF's routes of the type X, here).
-    assert type_options_for_slug("things", version=None) == TypeOptions()
+    assert type_options_for_slug("things", label=None) == TypeOptions()
     with pytest.raises(LookupError):
-        slug_for(stored, version=None)
+        slug_for(stored, label=None)
     drf_row = ResourceType(type_uri=other, slug="things")
     assert hook_leaf(drf_row, "things") is None
     # By IRI, a stored type's options are the same in every version (E016,
     # and the rule above): they answer.
-    assert type_options(stored, version=None) is guarded
+    assert type_options(stored, label=None) is guarded
     # Inside a version: its registrations, then the unversioned ones, never
     # another version's.
     loose = TypeOptions(content_filter=True)
     register_type_options(other, loose, slug="loose")
-    assert type_options_for_slug("loose", version="r2") is loose
-    assert type_options(other, version="r2") is loose
-    assert slug_for(other, version="r2") == "loose"
-    assert type_options_for_slug("things", version="r2") == TypeOptions()
+    assert type_options_for_slug("loose", label="r2") is loose
+    assert type_options(other, label="r2") is loose
+    assert slug_for(other, label="r2") == "loose"
+    assert type_options_for_slug("things", label="r2") == TypeOptions()
     with pytest.raises(LookupError):
-        slug_for(stored, version="r2")
+        slug_for(stored, label="r2")
     # An unversioned slug the version registers for another IRI is that
     # IRI's in the version; the unversioned type has no slug there.
-    register_type_options(stored, guarded, slug="loose", version="r2")
-    assert type_options_for_slug("loose", version="r2") is guarded
+    register_type_options(stored, guarded, slug="loose", label="r2")
+    assert type_options_for_slug("loose", label="r2") is guarded
     with pytest.raises(LookupError):
-        slug_for(other, version="r2")
+        slug_for(other, label="r2")
     with pytest.raises(LookupError):
-        served_slug(ResourceType(type_uri=other, slug="loose"), version="r2")
+        served_slug(ResourceType(type_uri=other, slug="loose"), label="r2")
     # An unversioned slug whose IRI the version serves under a slug of its
     # own is no slug of the version.
     register_type_options(stored, guarded, slug="guarded")
-    assert type_options_for_slug("guarded", version="r1") == TypeOptions()
-    assert type_options_for_slug("guarded", version="r3") is guarded
+    assert type_options_for_slug("guarded", label="r1") == TypeOptions()
+    assert type_options_for_slug("guarded", label="r3") is guarded
 
 
 @pytest.mark.django_db
@@ -654,7 +650,7 @@ def test_rebuilding_a_label_forgets_what_it_no_longer_serves(monkeypatch, govern
         POST,
         state_of=_other_state,
         contexts_for=lambda post: [post.rbac_context],
-        version="rebuilt-other",
+        label="rebuilt-other",
     )
     scrud_django.ninja.api(
         label=label,
@@ -662,8 +658,8 @@ def test_rebuilding_a_label_forgets_what_it_no_longer_serves(monkeypatch, govern
         routers={"posts/": posts_v1},
         ui_types=False,
     )
-    assert type_options(TAG, version=label) is tags_spec.options
-    assert slug_for(WORD_COUNT, version=label) == "word-count"
+    assert type_options(TAG, label=label) is tags_spec.options
+    assert slug_for(WORD_COUNT, label=label) == "word-count"
     assert TAG in services.versioned[label]
     assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other", label]
     assert list(transitions._CONFLICTS[Post]) == [label]
@@ -683,9 +679,9 @@ def test_rebuilding_a_label_forgets_what_it_no_longer_serves(monkeypatch, govern
     ]
     assert TAG not in services.versioned[label]
     assert FOLDER in services.versioned[label]
-    assert type_options_for_slug("tags", version=label) == TypeOptions()
+    assert type_options_for_slug("tags", label=label) == TypeOptions()
     with pytest.raises(LookupError):
-        slug_for(WORD_COUNT, version=label)
+        slug_for(WORD_COUNT, label=label)
     # Its registration of posts is forgotten, and with it the conflict: the
     # other version's governs.
     assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other"]
@@ -698,7 +694,7 @@ def test_rebuilding_a_label_forgets_what_it_no_longer_serves(monkeypatch, govern
         routers={"posts/": posts_v1},
         ui_types=False,
     )
-    assert type_options(TAG, version=label) is tags_spec.options
+    assert type_options(TAG, label=label) is tags_spec.options
     assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other", label]
     assert list(transitions._CONFLICTS[Post]) == [label]
 
@@ -738,7 +734,7 @@ def test_a_bound_hooks_object_counts(monkeypatch):
             iri,
             TypeOptions(checks=(_Guard("anyone").check,)),
             slug="bound",
-            version="r1",
+            label="r1",
         )
     # Nor an equal-looking one of another object without value equality.
     with pytest.raises(ImproperlyConfigured):
@@ -746,7 +742,7 @@ def test_a_bound_hooks_object_counts(monkeypatch):
             iri,
             TypeOptions(checks=(_Guard("admin").check,)),
             slug="bound",
-            version="r1",
+            label="r1",
         )
     assert types._VERSIONED_OPTIONS == {}
     # The same object's method (a new bound method each access) is the same
@@ -755,7 +751,7 @@ def test_a_bound_hooks_object_counts(monkeypatch):
     guard = _Guard("admin")
     register_type_options(iri, TypeOptions(checks=(guard.check,)), slug="bound")
     register_type_options(
-        iri, TypeOptions(checks=(guard.check,)), slug="bound", version="r1"
+        iri, TypeOptions(checks=(guard.check,)), slug="bound", label="r1"
     )
     _empty_registries(monkeypatch)
     register_type_options(
@@ -765,14 +761,14 @@ def test_a_bound_hooks_object_counts(monkeypatch):
         iri,
         TypeOptions(checks=(_EqualGuard("admin").check,)),
         slug="bound",
-        version="r1",
+        label="r1",
     )
     with pytest.raises(ImproperlyConfigured):
         register_type_options(
             iri,
             TypeOptions(checks=(_EqualGuard("anyone").check,)),
             slug="bound",
-            version="r2",
+            label="r2",
         )
     # E016 compares versions' bound hooks by their object too.
     admin_spec = registration.json_resource_type_spec(
@@ -793,14 +789,14 @@ def test_a_bound_hooks_object_counts(monkeypatch):
             iri,
             TypeOptions(checks=(functools.partial(_deny),)),
             slug="bound",
-            version="r1",
+            label="r1",
         )
     # A closure over a mutable object is compared by its value when it
     # registers: accepted while equal (it may diverge later).
     _empty_registries(monkeypatch)
     register_type_options(iri, TypeOptions(checks=(_denying(["admin"]),)), slug="bound")
     register_type_options(
-        iri, TypeOptions(checks=(_denying(["admin"]),)), slug="bound", version="r1"
+        iri, TypeOptions(checks=(_denying(["admin"]),)), slug="bound", label="r1"
     )
 
 
@@ -814,7 +810,7 @@ def test_inside_a_version_an_unversioned_slug_resolves_by_iri(monkeypatch):
     # A version stores its type's row with the slug ``things`` first; then
     # an unversioned API serves another type as ``things``: two rows of the
     # slug, the version's the older.
-    registration.json_resource_type_spec(first, "things").register(version="pv1")
+    registration.json_resource_type_spec(first, "things").register(label="pv1")
     registration.json_resource_type_spec(unversioned, "things").register()
     assert ResourceType.objects.filter(slug="things").count() == 2
     with serving_as("pv1"):

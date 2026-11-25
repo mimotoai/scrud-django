@@ -264,7 +264,7 @@ def test_governing_is_the_first_version_s_registration(governed_registries):
         "tests://Post",
         state_of=_state_b,
         contexts_for=_contexts,
-        version="gov-b",
+        label="gov-b",
     )
     for versioned in (False, True):
         found = governing(Post, "tests://Post", versioned=versioned)

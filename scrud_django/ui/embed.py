@@ -81,7 +81,7 @@ from scrud_django.ui.branches.selection import (
     selection_value,
 )
 from scrud_django.ui.cascade import builtin_component, rules_memo
-from scrud_django.ui.conf import NO_API, ui_api, ui_reverse, ui_serving
+from scrud_django.ui.conf import UNBOUND, ui_api, ui_reverse, ui_serving
 
 logger = logging.getLogger(__name__)
 
@@ -347,7 +347,7 @@ def _in_ui_api(match) -> bool:
     URL namespace or in a noted unversioned API's (never a version's,
     which only binding names)."""
     bound = ui_api()
-    if bound is NO_API:
+    if bound is UNBOUND:
         return False
     if isinstance(bound, tuple) and bound[1] is not None:
         return match.namespace == bound[0]

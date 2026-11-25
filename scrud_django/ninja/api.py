@@ -117,7 +117,7 @@ def ui_specs() -> list[TypeSpec]:
 # ``routers`` parameter does not shadow.
 
 #: The URL namespace of an unversioned API; a version's is
-#: ``f"{DEFAULT_NAMESPACE}-{version}"``.
+#: ``f"{DEFAULT_NAMESPACE}-{label}"``.
 DEFAULT_NAMESPACE = "scrud"
 
 
@@ -339,10 +339,9 @@ def api(
             "scrud_django.ninja.api() takes no auth: scrud resolves the user of "
             "each request itself (scoped_rbac.ninja.resolve_user)."
         )
-    # The version's label, which scrud's per-version registries are keyed
-    # by; ``version`` itself is ninja's (OpenAPI's ``info.version``).
-    version = label
-    if version is None:
+    # `label` names the version, and keys scrud's per-version registries;
+    # ``version`` is ninja's (OpenAPI's ``info.version``).
+    if label is None:
         given = [
             name
             for name, value in (
@@ -366,23 +365,23 @@ def api(
         add_routers=add_routers,
         replace=replace,
         remove=remove,
-        versioned=version is not None,
+        versioned=label is not None,
     )
     if urls_namespace is None:
         urls_namespace = (
-            DEFAULT_NAMESPACE if version is None else f"{DEFAULT_NAMESPACE}-{version}"
+            DEFAULT_NAMESPACE if label is None else f"{DEFAULT_NAMESPACE}-{label}"
         )
     api_version = None
-    if version is not None:
+    if label is not None:
         api_version = ApiVersion(
-            label=version,
+            label=label,
             urls_namespace=urls_namespace,
             deprecated=deprecated,
             sunset=sunset,
             deprecation_link=deprecation_link,
             sunset_link=sunset_link,
         )
-        ninja_kwargs.setdefault("version", version)
+        ninja_kwargs.setdefault("version", label)
     # No interactive docs or OpenAPI document unless asked for (the DRF
     # routes serve none); a GET and its HEAD share an operation id, so a
     # document turned on is not strictly valid (follow-up
@@ -400,12 +399,12 @@ def api(
         register_version(api_version)
         # A version built again (its URLconf imported again) registers its
         # documents and its catalog afresh.
-        documents.clear_documents(version)
-        service_catalog.forget_version(version)
+        documents.clear_documents(label)
+        service_catalog.forget_version(label)
     scrud_api = ScrudNinjaAPI(
         urls_namespace=urls_namespace, default_router=ScrudfulRouter(), **ninja_kwargs
     )
-    ctx = ApiContext(version=version, urls_namespace=urls_namespace)
+    ctx = ApiContext(label=label, urls_namespace=urls_namespace)
     scrud_api.scrud_version = api_version
     scrud_api.scrud_context = ctx
     scrud_api.scrud_declaration = declaration
@@ -425,14 +424,14 @@ def api(
         },
     }
     # A version's types are registered as its own (their hooks, slugs and
-    # catalog entries); an unversioned API's as before (`version` None).
+    # catalog entries); an unversioned API's as before (`label` None).
     for spec in specs:
-        spec.register(version=version)
-    if version is not None:
+        spec.register(label=label)
+    if label is not None:
         # Built again, a version forgets the types it no longer serves; the
         # others it registered again, in place (never left without their
         # hooks meanwhile).
-        forget_versioned_types(version, keep=[spec.resource_type_uri for spec in specs])
+        forget_versioned_types(label, keep=[spec.resource_type_uri for spec in specs])
     # Each router is built afresh for each API, a version's for it: ninja
     # 1.7.3 binds a router to each API it is mounted on (cloning its
     # operations), but a router's link closures are its API's (`ctx`), so
@@ -458,15 +457,15 @@ def api(
     # (errors.answer_natively_when_off), as on DRF.
     with errors.building_with_uniform_errors_on():
         scrud_api.add_router("", scoped_rbac_router())
-    registration.register_role_services(version=version)
+    registration.register_role_services(label=label)
     for spec in specs:
         if spec.kind == "computed":
-            if version is not None:
+            if label is not None:
                 # The version's own documents of its computed type, which
                 # its Links name (core.computed.computed_link).
                 schema_func, context_func = spec.document_functions()
                 documents.register_documents(
-                    version,
+                    label,
                     spec.resource_type_uri,
                     slug=spec.slug,
                     schema=schema_func,
@@ -484,7 +483,7 @@ def api(
             )
     # The documents the lists' Links name.
     scrud_api.add_router("", router_kinds.collections_router())
-    if version is not None:
+    if label is not None:
         # The documents a version generates from its own code (its computed
         # types' and its own-model routers'), which their Links name.
         scrud_api.add_router("", router_kinds.type_documents_router(ctx))
@@ -503,10 +502,10 @@ def api(
         scrud_api.add_router(prefix, router)
         mounted.setdefault(prefix, router)
     scrud_api.scrud_routers = MappingProxyType(mounted)
-    if version is not None:
+    if label is not None:
         # Built again, a version forgets the models its factories no longer
         # govern for it.
-        transitions.version_built(version)
+        transitions.version_built(label)
     scrud_routes = frozenset(
         [
             *type_routes,

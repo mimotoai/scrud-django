@@ -1747,7 +1747,7 @@ bare `reverse` in UI code.
 A computed type served by several API versions with different schema or
 context functions (`tests.versioned`'s `word_count_v1` and `word_count_v2`,
 one IRI) has one `ResourceType` row, and each version's registration
-(`TypeSpec.register(version=...)`, `ResourceTypeRegistration` with the
+(`TypeSpec.register(label=...)`, `ResourceTypeRegistration` with the
 spec's `schema_func` and `context_func`) stores its own documents into it
 (`register_json_file`): each worker start writes the row twice, v1's
 documents and then v2's, a new ETag each time, as does every
@@ -1827,7 +1827,7 @@ through two own-model routers at two prefixes, is not reported, and the
 two slugs then answer the one IRI in one version. For governed models the
 information exists: `core.transitions._SERVED_BY` maps each model to the
 `Governed` entry (with its `iri`) each version label registered through
-`workflow_check(..., version=...)`; it does not say at which prefix. Fix:
+`workflow_check(..., label=...)`; it does not say at which prefix. Fix:
 let `ApiContext` record the IRI a factory serves (`register_documents`
 already takes it, under the prefix being built), or feed governed models'
 IRIs from `_SERVED_BY` with the prefix `api()` was building

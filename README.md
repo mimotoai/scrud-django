@@ -314,7 +314,7 @@ scrud base class. You write the router from scoped-rbac's public ninja blocks
 and add `scrud_django.ninja.workflow_check`, which returns a `ModelWorkflow`:
 
 ```python
-workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None, version=None)
+workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None, label=None)
 ```
 
 * `iri` is the model's type IRI, the `resource_type` of its policies.
@@ -328,7 +328,7 @@ workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None,
   `object_contexts` (`rbac_contexts`, else `rbac_context`). Pass the same
   function to scoped-rbac's blocks.
 * Call it once per model, where the router is built (once per API version
-  that serves the model, `version` its label: see
+  that serves the model, `label` its label: see
   [Versioned APIs](#versioned-apis)). It also governs the model (below).
 
 The router below is the one `tests/own_models.py` runs (the test suite checks
@@ -708,7 +708,7 @@ urlpatterns = [
   unversioned `api()` returns one too, with `scrud_version` `None`.
 
 A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
-`version` (the label; `None` for an unversioned API) and `urls_namespace`
+`label` (the label; `None` for an unversioned API) and `urls_namespace`
 (the short namespace, `scrud-v2`), and:
 
 * `ctx.full_namespace()`: the namespace the URLconf routes the API in, outer
@@ -741,7 +741,7 @@ def posts_v2(ctx):
     # The version's workflow of Post, built for its label, with the one
     # canonical state every version passes (below): the router's create and
     # update write through workflow.save_checked.
-    workflow = POST_WORKFLOW(version=ctx.version)
+    workflow = POST_WORKFLOW(label=ctx.label)
     ctx.register_documents(
         POST,
         schema=PostOutV2.json_schema,
@@ -839,7 +839,7 @@ writes to governed models go through the workflow (see
   state, whichever version carried it. A model served by several versions
   is given the same `state_of`, over the model's fields and defined once
   (or the same `schema_out` class), and the same `contexts_for`, in every
-  version's `workflow_check` (`version=` names the version it is built
+  version's `workflow_check` (`label=` names the version it is built
   for). The first registration governs the model; versions registering
   different states are `scrud_django.E017`. From `tests/versioned.py`:
 
@@ -860,7 +860,7 @@ writes to governed models go through the workflow (see
       return {"state": post.state, "title": post.title}
 
 
-  #: The workflow of ``Post`` in a version: ``POST_WORKFLOW(version=...)``,
+  #: The workflow of ``Post`` in a version: ``POST_WORKFLOW(label=...)``,
   #: called by each version's posts router with its label. Every version
   #: passes the same `post_state` and the default ``contexts_for``, so the
   #: versions govern ``Post`` alike (``scrud_django.E017`` otherwise).

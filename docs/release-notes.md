@@ -81,7 +81,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   serves the request, under any prefix and outer namespace. See the
   README's "Versioned APIs".
 * **`ApiContext`.** `scrud_django.ninja.versions.ApiContext`, the context a
-  router factory is called with: `version`, `urls_namespace` (which a
+  router factory is called with: `label`, `urls_namespace` (which a
   version's context requires),
   `full_namespace()`, `reverse(...)`, `register_documents(...)`,
   `schema_link(iri)` and `context_link(iri)`; `full_namespace()` and
@@ -117,7 +117,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   the same errors untranslated. An update's or delete's object check reads
   the row as stored, read again and locked in the write's transaction, never
   the instance the route passes, which it may have changed or read before
-  another write moved the row. `workflow_check` takes `version`.
+  another write moved the row. `workflow_check` takes `label`.
   `scrud_django.core.transitions.governing(model, iri, *, versioned=False)`
   gives the registration that governs a model's workflow state.
 * **`api_label`.** `WorkflowDecision.api_label`, and the keyword argument

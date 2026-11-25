@@ -80,7 +80,7 @@ class ScrudServices:
     startup, which records none that every process shares)."""
 
     services: dict
-    # Each API version's own catalog (`add_service` with a `version`), by
+    # Each API version's own catalog (`add_service` with a `label`), by
     # label: type URI -> list URL function, as `services`.
     versioned: dict
 
@@ -88,12 +88,12 @@ class ScrudServices:
         self.services = {}
         self.versioned = {}
 
-    def add_service(self, type_uri, value, *, version=None):
+    def add_service(self, type_uri, value, *, label=None):
         """Register `type_uri`'s list: `value` is a route name prefix (its
         ``-list`` route), a sequence of them (the first the serving API
         names, `core.urls.first_absolute_reverse`: one per front end
         naming the route differently), or a function ``f(request=None)``
-        returning a URL. With a `version` (an API version's label), it is
+        returning a URL. With a `label` (an API version's), it is
         that version's entry (its slug for the type), apart from the
         unversioned ones."""
         if callable(value):
@@ -102,15 +102,15 @@ class ScrudServices:
             url_func = functools.partial(_list_url, (value,))
         else:
             url_func = functools.partial(_list_url, tuple(value))
-        if version is None:
+        if label is None:
             self.services[type_uri] = url_func
         else:
-            self.versioned.setdefault(version, {})[type_uri] = url_func
+            self.versioned.setdefault(label, {})[type_uri] = url_func
 
-    def forget_version(self, version):
-        """Forget the API version `version`'s entries (a version being built
+    def forget_version(self, label):
+        """Forget the API version `label`'s entries (a version being built
         again adds its own afresh); the unversioned ones are kept."""
-        self.versioned.pop(version, None)
+        self.versioned.pop(label, None)
 
     def catalog(self, request=None):
         """The catalog as served to `request`: type URI -> list URL, for each

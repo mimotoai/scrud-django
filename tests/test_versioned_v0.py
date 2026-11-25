@@ -62,7 +62,7 @@ def served(db):
 
     for api in (V1, V2):
         for spec in api.scrud_declaration.types:
-            spec.register(version=api.scrud_version.label)
+            spec.register(label=api.scrud_version.label)
 
 
 @pytest.fixture

@@ -239,7 +239,7 @@ class Governed(NamedTuple):
 _GOVERNED: dict[type[Model], Governed] = {}
 
 # The registrations of the models an API version governs (`govern` with a
-# ``version``): model class -> version label (``None`` for an unversioned
+# ``label``): model class -> version label (``None`` for an unversioned
 # registration once the model has a versioned one) -> its `Governed`, in
 # the order the versions first registered it. The first governs
 # (`_GOVERNED`); a version registering again (its URLconf imported twice)
@@ -278,7 +278,7 @@ def govern(
     state_of: Callable[[Model], Mapping],
     contexts_for: Callable[[Model], Sequence[str]],
     source: object = None,
-    version: str | None = None,
+    label: str | None = None,
 ) -> None:
     """Record `model` (an app's own model, not a resource) as governed by
     the workflow policies of the type `iri`: the content they read of an
@@ -298,10 +298,10 @@ def govern(
     A model has one type: governing it under another IRI is
     ``ImproperlyConfigured``. Under the same IRI again:
 
-    * Unversioned (`version` ``None``, and no version has governed the
+    * Unversioned (`label` ``None``, and no version has governed the
       model): the last registration replaces the callables (a URLconf
       imported twice), as it always has.
-    * Versioned (`version`, the API version's label, or a registration of a
+    * Versioned (`label`, the API version's label, or a registration of a
       model a version already governs): a model served by several versions
       is governed by one canonical state, the first registration's. A
       later one whose `source` and `contexts_for` equal (``==``) the
@@ -323,25 +323,25 @@ def govern(
     # The IRI check above and the choice of branch read the registries
     # before `_VERSIONED_LOCK` is taken. The unversioned branch is
     # deliberately unlocked, as it always was (last registration wins).
-    if version is None and served is None:
+    if label is None and served is None:
         _GOVERNED[model] = entry
     else:
         with _VERSIONED_LOCK:
-            _register_version(model, entry, version)
+            _register_version(model, entry, label)
     uid = f"scrud_django.governed.{model._meta.label}"
     pre_save.connect(_governed_pre_save, sender=model, dispatch_uid=uid)
     post_save.connect(_governed_post_save, sender=model, dispatch_uid=uid)
 
 
-def _register_version(model, entry, version):
-    """`govern`'s versioned registration of `entry` for `version`, under
+def _register_version(model, entry, label):
+    """`govern`'s versioned registration of `entry` for `label`, under
     `_VERSIONED_LOCK`."""
     served = _SERVED_BY.get(model)
     if served is None:
         # Governed unversioned so far: that registration is the first.
         governed = _GOVERNED.get(model)
         served = _SERVED_BY[model] = {} if governed is None else {None: governed}
-    served[version] = entry
+    served[label] = entry
     _settle(model, served)
 
 
@@ -379,10 +379,10 @@ def version_built(label: str) -> None:
     what it registers now is noted for its next build. A registration made
     again since (a router factory's, or one made before the build) is
     kept, in its place: a version built again (its URLconf imported again)
-    keeps governing what it still serves. A ``govern(version=label)`` (a
-    ``workflow_check(version=label)``) made once, outside the URLconf, is
+    keeps governing what it still serves. A ``govern(label=label)`` (a
+    ``workflow_check(label=label)``) made once, outside the URLconf, is
     forgotten by the version's next build: the documented pattern makes it
-    inside the version's router factory (``version=ctx.version``), which
+    inside the version's router factory (``label=ctx.label``), which
     every build calls."""
     with _VERSIONED_LOCK:
         for model, entry in _BUILT_BY.get(label, {}).items():
@@ -414,7 +414,7 @@ def governing(
     """The registration whose state and contexts decide a checked write of
     `model` under the type `iri`, made by a workflow registered for an API
     version (`versioned`) or not: once an API version governs the model
-    (`govern` with a ``version``), or for a `versioned` workflow, the
+    (`govern` with a ``label``), or for a `versioned` workflow, the
     governing registration (the first; ``scrud_django.E017`` reports the
     others), whatever state the writing workflow registered, so that a
     transition is decided alike whichever version or hand-written route

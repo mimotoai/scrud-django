@@ -22,9 +22,7 @@ from .versioned import (
 
 
 def posts_a(ctx):
-    workflow = workflow_check(
-        POST, model=Post, schema_out=PostOutV1, version=ctx.version
-    )
+    workflow = workflow_check(POST, model=Post, schema_out=PostOutV1, label=ctx.label)
     return _read_router(
         ctx,
         model=Post,
@@ -37,9 +35,7 @@ def posts_a(ctx):
 
 
 def posts_b(ctx):
-    workflow = workflow_check(
-        POST, model=Post, schema_out=PostOutV2, version=ctx.version
-    )
+    workflow = workflow_check(POST, model=Post, schema_out=PostOutV2, label=ctx.label)
     return _read_router(
         ctx,
         model=Post,

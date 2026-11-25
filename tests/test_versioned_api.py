@@ -66,7 +66,7 @@ def served(db):
 
     for api in (V1, V2):
         for spec in api.scrud_declaration.types:
-            spec.register(version=api.scrud_version.label)
+            spec.register(label=api.scrud_version.label)
 
 
 def _rows():
@@ -145,7 +145,7 @@ def test_a_carried_forward_resource_is_built_for_the_new_version():
     assert V1.scrud_routers["posts/"] is not V2.scrud_routers["posts/"]
     assert isinstance(V1, ScrudNinjaAPI) and isinstance(V2, ScrudNinjaAPI)
     assert V1.scrud_version is versions()["v1"]
-    assert V2.scrud_context == ApiContext(version="v2", urls_namespace="scrud-v2")
+    assert V2.scrud_context == ApiContext(label="v2", urls_namespace="scrud-v2")
 
 
 @pytest.mark.django_db
@@ -247,7 +247,7 @@ def test_a_router_instance_needs_an_unversioned_api():
         ui_types=False,
     )
     assert unversioned.scrud_routers["plain/"] is plain
-    assert built == [ApiContext(version=None, urls_namespace="unversioned-routers")]
+    assert built == [ApiContext(label=None, urls_namespace="unversioned-routers")]
     assert unversioned.scrud_version is None
 
 

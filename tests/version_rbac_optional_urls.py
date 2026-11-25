@@ -28,7 +28,7 @@ def posts_optional(ctx):
         iri=POST,
         schema=PostOutV2,
         name="post",
-        workflow=POST_WORKFLOW(version=ctx.version),
+        workflow=POST_WORKFLOW(label=ctx.label),
         schema_in=PostInOptional,
         fields={"headline": "title", "status": "state"},
     )

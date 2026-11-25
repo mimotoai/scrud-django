@@ -78,7 +78,7 @@ def test_ninjas_version_is_openapis_and_the_label_names_a_version(admin):
 
     assert UNVERSIONED.urls_namespace == "scrud"
     assert UNVERSIONED.scrud_version is None
-    assert UNVERSIONED.scrud_context.version is None
+    assert UNVERSIONED.scrud_context.label is None
     assert "1.0.0" not in versions()
     assert (LABELLED.urls_namespace, OVERRIDDEN.urls_namespace) == (
         "scrud-oav-label",

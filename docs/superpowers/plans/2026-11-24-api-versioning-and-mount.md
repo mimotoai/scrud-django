@@ -158,7 +158,7 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
   - `based_on` requires `label`. It copies `based_on.scrud_declaration`, then applies `remove`, then `replace`, then `add` / `add_routers`. Keys are slugs (types) or prefixes (routers).
     - `remove` or `replace` of a key the base lacks raises `ImproperlyConfigured`. So does `add` of a key it has.
   - The deprecation kwargs require `label`, and go into the `ApiVersion` (Task 1 validates them).
-  - Each declared spec registers with `spec.register()` exactly as today. Task 3 switches this to `spec.register(version=version)`.
+  - Each declared spec registers with `spec.register()` exactly as today. Task 3 switches this to `spec.register(label=label)`.
   - `ninja.versions.serve_version(api: ScrudNinjaAPI) -> None` is installed by `api()` for a versioned API. It is the all-pattern wrapper, modelled on `errors.answer_natively_when_off` (`ninja/errors.py:125-145`): it wraps every `pattern.callback` of the API in `serving_as(label)`. Install it after `services.as_drf_api_view_function` (`api.py:255`) and **before** `routers.mark_core_routes` (260), because route marks need `mark.view is view` (`core/types.py:418-448`; `tests/test_resource_view_mark.py`). Task 10 adds the headers to it.
   - `type_router`, `computed_router`, `services_router` and the role routes are built per call. The closures take `ctx: ApiContext` in place of `urls_namespace`, and keep `urls_namespace=` working for the unversioned path.
 - Checks:
@@ -203,17 +203,17 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
 - Test: `tests/test_versioned_registries.py`
 
 **Interfaces:**
-- Consumes: `serving_label()` (Task 1); `api(label=...)` calling `spec.register(version=...)` (Task 2).
+- Consumes: `serving_label()` (Task 1); `api(label=...)` calling `spec.register(label=...)` (Task 2).
 - Produces, in `scrud_django.core.types`:
-  - `register_type_options(type_iri, options, *, slug, version=None)`.
-  - `type_options(type_iri, *, version=SERVING)` and `type_options_for_slug(slug, *, version=SERVING)`. The sentinel `SERVING` reads `serving_label()`.
+  - `register_type_options(type_iri, options, *, slug, label=None)`.
+  - `type_options(type_iri, *, label=SERVING)` and `type_options_for_slug(slug, *, label=SERVING)`. The sentinel `SERVING` reads `serving_label()`.
     - With a label that has versioned entries, read `_VERSIONED_OPTIONS[(label, iri)]` / `_VERSIONED_SLUG_IRIS[(label, slug)]`.
     - With no label, or a label without an entry for the IRI, read the unversioned dicts.
     - If those lack the IRI too, read the first version that registered it. Stored types are identical across versions (E016), so any version's entry is correct.
-  - `slug_for(type_iri, *, version=SERVING) -> str` and `route_name(resource_type, kind: str, *, version=SERVING) -> str`, which returns `f"{slug_for(resource_type.type_uri)}-{kind}"`.
+  - `slug_for(type_iri, *, label=SERVING) -> str` and `route_name(resource_type, kind: str, *, label=SERVING) -> str`, which returns `f"{slug_for(resource_type.type_uri)}-{kind}"`.
   - The unversioned `_OPTIONS`, `_SLUG_IRIS`, `_IRI_SLUGS` and their rules are untouched. A versioned registration never writes them.
-- `TypeSpec.register(*, urls_func=None, version=None)`.
-- `ScrudServices.add_service(type_uri, value, *, version=None)`. `catalog(request)` reads the serving label's entries (falling back to unversioned when there is no label).
+- `TypeSpec.register(*, urls_func=None, label=None)`.
+- `ScrudServices.add_service(type_uri, value, *, label=None)`. `catalog(request)` reads the serving label's entries (falling back to unversioned when there is no label).
 - `get_resource_type_for_iri(type_uri, using=None) -> ResourceType | None`, with `get_resource_type_for`'s retry semantics. The routers' `_resource_type` and `collections_router` resolve slug → IRI (version-aware) → row.
 - Link sites use `route_name(rtype, "detail")`, not `rtype.route_name_detail()`: `core/lists.py:567` and `core/writes.py:1188`. The json-schema and json-ld built-ins in `headers.py` keep theirs.
 - The `ResourceType` row keeps the slug of the first registration (spec §2). Record in `docs/follow-ups.md` `type-spec-nits` that routing no longer reads the column.
@@ -311,14 +311,14 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
 - Test: `tests/test_versioned_workflow.py`
 
 **Interfaces:**
-- `workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None, version=None) -> ModelWorkflow`. Factories pass `version=ctx.version`.
+- `workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None, label=None) -> ModelWorkflow`. Factories pass `label=ctx.label`.
 - `Governed` gains `source: object`: the user's `state_of` callable, or the `schema_out` class.
-- `govern(model, iri, *, state_of, contexts_for, source=None, version=None)`:
-  - **Unversioned** (`version=None` and no versioned registration of the model): today's last-wins, unchanged.
+- `govern(model, iri, *, state_of, contexts_for, source=None, label=None)`:
+  - **Unversioned** (`label=None` and no versioned registration of the model): today's last-wins, unchanged.
   - **Versioned:** the first registration governs. A later one with `source` and `contexts_for` equal (`==`) to the first is a no-op. Any other is recorded in `_CONFLICTS[model]` and does **not** replace the first.
 - **E017:** a model with a conflict. The message says the model is served by versions X and Y without one explicit `state_of`.
 - `ninja/workflow.py`'s docstring (374-375) and `transitions.py:255-257` state the rule.
-- `tests/versioned.py`: `POST_WORKFLOW = workflow_check(POST, model=Post, state_of=lambda p: {"state": p.state, "title": p.title}, version=...)`, called from both factories with the same module-level `state_of` and the same `contexts_for`.
+- `tests/versioned.py`: `POST_WORKFLOW = workflow_check(POST, model=Post, state_of=lambda p: {"state": p.state, "title": p.title}, label=...)`, called from both factories with the same module-level `state_of` and the same `contexts_for`.
 
 - [ ] **Step 1: Write the failing tests.**
   - A stored policy on the `Post` IRI: `draft -> published` is allowed only when `title != ""`.

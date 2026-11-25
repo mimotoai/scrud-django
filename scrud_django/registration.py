@@ -225,7 +225,7 @@ def get_resource_type_for_iri(type_uri, using=None):
     slug of its first registration).
 
     A type whose registration by an API version is pending
-    (`register_or_defer` with a `version`) is registered first
+    (`register_or_defer` with a `label`) is registered first
     (`retry_registration_of`), and that registration's error raised if it
     fails again."""
     retry_registration_of(type_uri)
@@ -518,7 +518,7 @@ def register_or_defer(
     register_service=True,
     retry=None,
     urls_func=None,
-    version=None,
+    label=None,
 ):
     """The routes of the resource type `slug` that `register` registers (a
     function returning its `ResourceTypeRegistration`), run in a
@@ -535,7 +535,7 @@ def register_or_defer(
     a process that started while the database was unreachable serves the
     type once it is back, without a restart. Until then a request for the
     type fails with the retry's error (a 500), not a 404. The retry calls
-    `retry` (default: `register`). A registration by an API `version` is
+    `retry` (default: `register`). A registration by the API version `label` is
     left pending by its IRI (`_PENDING_IRIS`), which the version reads its
     type by (`get_resource_type_for_iri`).
 
@@ -589,7 +589,7 @@ def register_or_defer(
                 db,
             )
         with _PENDING_LOCK:
-            if version is None:
+            if label is None:
                 _PENDING_REGISTRATIONS[slug] = retry or register
             else:
                 # The first version's registration stays pending: the row
@@ -670,7 +670,7 @@ def retry_registration(slug):
 
 def retry_registration_of(type_uri):
     """Register the resource type `type_uri` if an API version's
-    registration of it is pending (`register_or_defer` with a `version`;
+    registration of it is pending (`register_or_defer` with a `label`;
     `_retry_pending` of `_PENDING_IRIS`). Its stored row's slug is not
     compared with any: a version reads its type by IRI."""
     _retry_pending(_PENDING_IRIS, type_uri)
@@ -1273,7 +1273,7 @@ class TypeSpec:
         self,
         *,
         urls_func: Callable[[str], list] | None = None,
-        version: str | None = None,
+        label: str | None = None,
     ) -> list:
         """Register the type: record its hooks (`register_type_options`,
         replacing any registered for its IRI before; a different set logs a
@@ -1283,7 +1283,7 @@ class TypeSpec:
         error the registration is left pending, and retried when the type
         is next read). Nothing of a front end is built here.
 
-        With a `version` (an API version's label, as ``api(label=...)``
+        With a `label` (an API version's label, as ``api(label=...)``
         registers its types), the hooks and the catalog entry are that
         version's, under this spec's slug, and nothing unversioned is
         recorded; the type's row is the type's, by IRI: a stored row keeps
@@ -1292,7 +1292,7 @@ class TypeSpec:
         Returns its routes, ``urls_func(slug)`` (built when it registers, or
         when its registration is deferred), or ``[]`` without `urls_func`."""
         register_row = self._register_row
-        if version is not None:
+        if label is not None:
             register_row = functools.partial(self._register_row, versioned=True)
         return _register_type(
             self.resource_type_uri,
@@ -1303,7 +1303,7 @@ class TypeSpec:
                 "register_service", True
             ),
             urls_func=urls_func,
-            version=version,
+            label=label,
         )
 
 
@@ -1367,19 +1367,19 @@ def _register_type(
     *,
     register_service,
     urls_func,
-    version=None,
+    label=None,
 ):
     """Register the type `resource_type_uri` (`TypeSpec.register`): record
     its hooks `options` (unless ``None``), then store its row with
     `register_row`, ``(force=False) -> ResourceTypeRegistration``
     (`register_or_defer`, which retries it with ``force=True``). With a
-    `version`, the hooks and the catalog entry (when `register_service`)
+    `label`, the hooks and the catalog entry (when `register_service`)
     are that version's, under `slug`, whatever slug the row keeps. Returns
     ``urls_func(slug)``, or ``[]`` without `urls_func`."""
     if options is not None:
-        register_type_options(resource_type_uri, options, slug=slug, version=version)
-    if version is not None and register_service:
-        services.add_service(resource_type_uri, slug, version=version)
+        register_type_options(resource_type_uri, options, slug=slug, label=label)
+    if label is not None and register_service:
+        services.add_service(resource_type_uri, slug, label=label)
 
     def urls(slug, viewset_class=None):
         return [] if urls_func is None else urls_func(slug)
@@ -1394,7 +1394,7 @@ def _register_type(
         resource_type_uri,
         slug,
         None,
-        register_service=register_service and version is None,
+        register_service=register_service and label is None,
         # A retry registers the type again rather than return a built-in
         # one cached: one registered (as another type's document type) in
         # a transaction that was then rolled back is cached but not
@@ -1402,7 +1402,7 @@ def _register_type(
         # try.
         retry=functools.partial(register_row, force=True),
         urls_func=urls,
-        version=version,
+        label=label,
     )
 
 
@@ -1738,12 +1738,12 @@ ROLE_LIST_ROUTES = MappingProxyType(
 )
 
 
-def register_role_services(*, version=None):
+def register_role_services(*, label=None):
     """Add scoped-rbac's roles and role assignments to the service catalog
     (by their collection type URIs), each on the front end serving the
     request (`ROLE_LIST_ROUTES`): ``scrud_django.drf.urls`` and the ninja API
     (``scrud_django.ninja.api``), which mount them, both call it; a
-    versioned API to its `version`'s catalog."""
+    versioned API to its `label`'s catalog."""
     from scoped_rbac.models import Role, RoleAssignment
 
     from scrud_django import collection_type_uri_for
@@ -1752,7 +1752,7 @@ def register_role_services(*, version=None):
         services.add_service(
             collection_type_uri_for(model.resource_type.iri),
             ROLE_LIST_ROUTES[model.__name__],
-            version=version,
+            label=label,
         )
 
 

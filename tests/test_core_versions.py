@@ -304,9 +304,9 @@ def test_a_versioned_context_names_its_namespace():
     from scrud_django.ninja.versions import ApiContext
 
     with pytest.raises(ImproperlyConfigured, match="urls_namespace"):
-        ApiContext(version="v1", urls_namespace=None)
+        ApiContext(label="v1", urls_namespace=None)
     with pytest.raises(ImproperlyConfigured, match="urls_namespace"):
-        ApiContext(version="v1", urls_namespace="")
+        ApiContext(label="v1", urls_namespace="")
     # Unversioned, None is a router built outside any API.
-    assert ApiContext(version=None, urls_namespace=None).urls_namespace is None
-    assert ApiContext(version="v1", urls_namespace="scrud-v1").version == "v1"
+    assert ApiContext(label=None, urls_namespace=None).urls_namespace is None
+    assert ApiContext(label="v1", urls_namespace="scrud-v1").label == "v1"
