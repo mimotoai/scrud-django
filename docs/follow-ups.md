@@ -1749,8 +1749,10 @@ context functions (`tests.versioned`'s `word_count_v1` and `word_count_v2`,
 one IRI) has one `ResourceType` row, and each version's registration
 (`TypeSpec.register(version=...)`, `ResourceTypeRegistration` with the
 spec's `schema_func` and `context_func`) stores its own documents into it
-(`register_json_file`): every process start, and every re-registration,
-writes v1's documents and then v2's, a new revision and ETag each time.
+(`register_json_file`): each worker start writes the row twice, v1's
+documents and then v2's, a new ETag each time, as does every
+re-registration; with `uses_reversion` it also adds revisions to the row
+on every deploy, as each worker restarts.
 Since versions serve their computed types' documents from their own code
 (`scrud_django.core.documents`, `type-documents/<slug>/`), a versioned API
 links to none of those rows. Fix: a versioned registration of a computed
@@ -1778,10 +1780,63 @@ removes the rule but needs a scoped-rbac API change (a hook between the
 body and its evaluation). Test that would expose the gap: serve one
 own-model type in v1 and v2, v2 renaming a field a condition reads
 (`title` to `headline`), with one grant conditioned on `title != ""`. The
-same write through both versions is decided differently (v2's body has no
-`title`: the condition is undetermined, so denied); the test fails until a
-canonical body is evaluated. `tests/test_versioned_rbac.py` shows the
+same write through both versions would answer differently (v2's body has
+no `title` for the condition to read); the test fails until a canonical
+body is evaluated. `tests/test_versioned_rbac.py` shows the
 passing case, a condition on `rbac_context`.
+
+<a id="versioned-e014-blind-spots"></a>
+## versioned-e014-blind-spots: E014 misses a version built outside the URLconf's import
+
+`scrud_django.E014` reports a version "declared and not routed" only when
+`scrud_django.ninja.versions.declared_in(label)` is the URLconf's module
+name, which `note_built` records when the API is built while that URLconf
+is still importing (`core.urls._urlconf_importing`). Two cases slip
+through:
+
+- A version first built elsewhere, say in an `AppConfig.ready()` or a
+  module the URLconf imports after it was already imported by something
+  else, has `declared_in` `None`: it is never reported as unrouted, though
+  none of its routes is served and no link into it reverses.
+- After `importlib.reload` of the URLconf (or any rebuild outside its
+  first import), the URLconf module already has its `urlpatterns`, so
+  `declared_in` becomes `None` and a version that the reloaded URLconf no
+  longer routes is not reported either.
+
+Fix: record what a URLconf declares from the URLconf itself (a module
+attribute the check reads, or the versions reachable from its
+`urlpatterns`' `ScrudNinjaAPI`s and their `based_on` chain) instead of
+inferring it from import timing, or report every registered version not
+routed as a Warning. Test: a URLconf module that imports a helper module
+which builds `api(label="ready-built")` at its own import, the helper
+imported first by an `AppConfig.ready()` stand-in (import it in the test
+before the URLconf), the URLconf routing none of it: `check_api_versions`
+reports nothing today, and should report `E014`; and the same with
+`tests.version_unrouted_urls` reloaded (`importlib.reload`) before the
+check: `unrouted` is reported before the reload and not after.
+
+<a id="versioned-e015-own-model-iris"></a>
+## versioned-e015-own-model-iris: E015 cannot see the IRIs own-model routers serve
+
+`scrud_django.E015`'s IRI branch (`ninja.versions.slug_conflicts`: a type
+IRI served under two slugs within one version) reads the version's type
+specs only. An own-model router factory declares no IRI (it is
+`callable(ctx) -> Router`), so a version serving one IRI through a stored
+or computed type at `folders/` and an own-model router at `binders/`, or
+through two own-model routers at two prefixes, is not reported, and the
+two slugs then answer the one IRI in one version. For governed models the
+information exists: `core.transitions._SERVED_BY` maps each model to the
+`Governed` entry (with its `iri`) each version label registered through
+`workflow_check(..., version=...)`; it does not say at which prefix. Fix:
+let `ApiContext` record the IRI a factory serves (`register_documents`
+already takes it, under the prefix being built), or feed governed models'
+IRIs from `_SERVED_BY` with the prefix `api()` was building
+(`_building_prefix`), into `slug_conflicts`. Test: a URLconf with one
+version serving `tests.versioned.POST` both as an own-model router at
+`posts/` (`posts_v1`) and at `articles/` (a second factory calling
+`tests.versioned._read_router` for `POST` with `name="article"`):
+`check_version_slugs` reports nothing today, and should report
+`E015` naming the IRI and both slugs.
 
 # Decided
 

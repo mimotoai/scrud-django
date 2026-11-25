@@ -583,9 +583,11 @@ def test_a_save_writing_other_than_the_checked_values_is_refused(
 ):
     # The workflow check passed draft -> published; the router's save (or a
     # Model.save override) writes archived instead. Until 0.18 that was
-    # saved and logged as a skipped check; the checked body must be the
-    # saved body now: CheckedBodyMismatch, the write rolled back, nothing
-    # sent and nothing logged.
+    # saved and logged as a skipped check; now each field the checked
+    # values name must hold its checked value in the saved row (as the
+    # field stores it), and the transitions must be the authorized ones:
+    # CheckedBodyMismatch, the write rolled back, nothing sent and nothing
+    # logged.
     workflow = own_models().ARTICLE_WORKFLOW
     request = put_request(assign_role(WRITER, "a"))
     article = draft_in_a()

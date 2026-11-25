@@ -316,6 +316,9 @@ def govern(
             f"{model._meta.label} is governed as {first.iri!r}; it cannot "
             f"also be governed as {iri!r}."
         )
+    # The IRI check above and the choice of branch read the registries
+    # before `_VERSIONED_LOCK` is taken. The unversioned branch is
+    # deliberately unlocked, as it always was (last registration wins).
     if version is None and served is None:
         _GOVERNED[model] = entry
     else:
