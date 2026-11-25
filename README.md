@@ -501,7 +501,10 @@ def destroy_article(request, pk: str, obj):
   reads the stored row again, locked (`select_for_update`), runs the
   workflow check against the stored and the proposed state, then copies
   the stored fields onto `instance` (dropping its cached related objects;
-  a refused write leaves `instance` as you passed it) and runs
+  a write refused before `save` leaves `instance` as you passed it, while
+  one refused after it, by scoped-rbac's post-save check or
+  `CheckedBodyMismatch`, is rolled back in the database but not on
+  `instance`) and runs
   scoped-rbac's `save_checked` under `authorizing_write`, and your `save`.
   Both states are read from the stored row (the proposed one from a copy of
   it with `values` set), never from `instance`: `state_of` and

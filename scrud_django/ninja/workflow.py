@@ -170,7 +170,9 @@ class ModelWorkflow:
         `instance`, the write takes `values` and `save` only. Once the
         workflow check has passed, `instance` is given the stored column
         values, and loses its cached related objects and prefetches, before
-        `save` runs (a refused write leaves it as passed; a write committed
+        `save` runs (a write refused before `save` leaves it as passed, one
+        refused after it is rolled back in the database but not on
+        `instance`; a write committed
         meanwhile is not reverted; an edit the route made to a cached
         related object is not saved through `instance`: save the relation
         itself).
