@@ -24,7 +24,7 @@ from django.utils import timezone
 from scrud_django import services
 from scrud_django.core.types import (
     TypeOptions,
-    _same_hook_values,
+    _same_hook_code,
     _same_hooks,
     mark_route,
     note_type_slug,
@@ -1313,11 +1313,14 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     each argument they store the type with (``"schema_func"``,
     ``"context_func"``, ``"revision"``, ...), sorted after them. Empty when
     they are one representation, served under any slugs. Functions (hooks,
-    document functions) are the same when they are one by name and by the
+    document functions) are the same when they are one by name, by the
     values they close over and default to (each call of a spec helper
-    builds new, equal closures), as `register_type_options` compares them."""
+    builds new, equal closures), by their code (two lambdas are not one)
+    and, bound to an object, by that object (the same one, or an equal
+    one), as `register_type_options` compares an unversioned and a
+    versioned registration of a stored type (`_same_hook_code`)."""
     names = []
-    if not _same_hooks(spec.options, other.options, same=_same_hook_values):
+    if not _same_hooks(spec.options, other.options, same=_same_hook_code):
         names.append("options")
     if spec.document_media_type != other.document_media_type:
         names.append("document_media_type")
@@ -1339,7 +1342,7 @@ _ABSENT = object()
 
 def _same_value(value, other) -> bool:
     if callable(value) and callable(other):
-        return _same_hook_values(value, other)
+        return _same_hook_code(value, other)
     return value == other
 
 

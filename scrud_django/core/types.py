@@ -315,7 +315,9 @@ def _same_hook_values(old, new) -> bool:
     bound to the same object (``is``, else ``==``) and their functions
     (``__func__``) are one: ``Guard("admin").check`` is not
     ``Guard("anyone").check``. A built-in method without ``__func__`` is
-    compared with ``==``.
+    compared with ``==``. A raw ``staticmethod`` or ``classmethod``
+    descriptor is compared by its function (``__func__``), of the same
+    descriptor type.
 
     Known limits: a closure over a mutable object is accepted while the
     objects are equal, and may diverge afterwards (they are compared once,
@@ -337,6 +339,15 @@ def _same_hook_values(old, new) -> bool:
             new_func = getattr(new, "__func__", None)
             if old_func is None or new_func is None:
                 return bool(old == new)
+            return _same_hook_values(old_func, new_func)
+        old_func = getattr(old, "__func__", None)
+        new_func = getattr(new, "__func__", None)
+        if old_func is not None or new_func is not None:
+            # A raw staticmethod or classmethod descriptor proxies its
+            # function's name but not its closure or defaults: compare the
+            # function's.
+            if type(old) is not type(new) or old_func is None or new_func is None:
+                return False
             return _same_hook_values(old_func, new_func)
         return (
             getattr(old, "__module__", None) == getattr(new, "__module__", None)
@@ -443,8 +454,9 @@ def register_type_options(
                         f"{_VERSIONED_IRI_SLUGS.get((label, iri))!r}): a "
                         "write through one would skip the other's checks. "
                         "Register the same hooks wherever the type is "
-                        "served, or give each representation its own type "
-                        "IRI."
+                        "served (a hook bound to an object, the same object "
+                        "or one equal to it, by an __eq__ of its own), or "
+                        "give each representation its own type IRI."
                     )
         previous = _OPTIONS.get(type_iri)
         others = _IRI_SLUGS.get(type_iri, set()) - {slug}
@@ -493,8 +505,9 @@ def _register_versioned(type_iri, options, *, slug, version) -> None:
                 f"{sorted(_IRI_SLUGS.get(type_iri, ()))}): a write through "
                 "the version would skip the unversioned registration's "
                 "checks. Register the same hooks wherever the type is "
-                "served, or give the version's representation its own type "
-                "IRI."
+                "served (a hook bound to an object, the same object or one "
+                "equal to it, by an __eq__ of its own), or give the "
+                "version's representation its own type IRI."
             )
         previous = _VERSIONED_OPTIONS.get(key)
         if previous is not None and not _same_hooks(

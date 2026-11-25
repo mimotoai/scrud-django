@@ -774,7 +774,7 @@ def test_a_bound_hooks_object_counts(monkeypatch):
             slug="bound",
             version="r2",
         )
-    # E016 compares versions' hooks the same way.
+    # E016 compares versions' bound hooks by their object too.
     admin_spec = registration.json_resource_type_spec(
         iri, "bound", checks=(_Guard("admin").check,)
     )
@@ -826,3 +826,52 @@ def test_inside_a_version_an_unversioned_slug_resolves_by_iri(monkeypatch):
         assert found.type_uri == unversioned
         found = registration.get_resource_type_for("things", using="default")
         assert found.type_uri == unversioned
+
+
+def test_e016_compares_hook_code():
+    iri = "tests://Lambdas"
+    # Two lambdas of one scope share a name and close over nothing: only
+    # their code tells the weaker check from the other.
+    denying = registration.json_resource_type_spec(
+        iri, "lambdas", checks=(lambda r, t, b, c: False,)
+    )
+    allowing = registration.json_resource_type_spec(
+        iri, "lambdas", checks=(lambda r, t, b, c: True,)
+    )
+    assert registration.representation_differences(denying, allowing) == ["options"]
+    (problem,) = representation_conflicts({"a": [denying], "b": [allowing]})
+    assert iri in problem and "options" in problem, problem
+    # As the cross-registration rule does.
+    assert not types._same_hook_code(
+        denying.options.checks[0], allowing.options.checks[0]
+    )
+    # The same spec, under another slug, is one representation.
+    assert (
+        representation_conflicts({"a": [denying], "b": [denying.with_slug("x")]}) == []
+    )
+
+
+def _making(role):
+    def check(request, resource_type, body, context, *, want=role):
+        return role == "admin"
+
+    return check
+
+
+def test_a_descriptor_hook_compares_its_functions_state():
+    # A raw staticmethod or classmethod proxies its function's name, not its
+    # closure or defaults.
+    assert not types._same_hook_values(
+        staticmethod(_making("admin")), staticmethod(_making(None))
+    )
+    assert not types._same_hook_code(
+        classmethod(_making("admin")), classmethod(_making(None))
+    )
+    assert types._same_hook_code(
+        staticmethod(_making("admin")), staticmethod(_making("admin"))
+    )
+    # Not one hook with the bare function, or the other descriptor type.
+    assert not types._same_hook_values(staticmethod(_making("admin")), _making("admin"))
+    assert not types._same_hook_values(
+        staticmethod(_making("admin")), classmethod(_making("admin"))
+    )

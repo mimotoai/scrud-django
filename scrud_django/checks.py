@@ -1067,9 +1067,11 @@ def check_stored_type_versions(app_configs, **kwargs):
             "version.",
             hint=(
                 "Serve one spec of a stored type in every version "
-                "(spec.with_slug(...) serves it under another slug), or give "
-                "the new representation (a changed spec, a computed type or "
-                "an own-model router) a type IRI of its own."
+                "(spec.with_slug(...) serves it under another slug; a hook "
+                "bound to an object needs the same object, or one equal to "
+                "it by an __eq__ of its own), or give the new "
+                "representation (a changed spec, a computed type or an "
+                "own-model router) a type IRI of its own."
             ),
             id="scrud_django.E016",
         )
