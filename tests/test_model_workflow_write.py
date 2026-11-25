@@ -658,6 +658,139 @@ def test_a_create_in_a_bare_string_context_is_checked_in_that_one_context(
     assert item_received == []
 
 
+def _bare_string_item_workflow():
+    """A workflow of ``tests.ChecklistItem`` whose ``contexts_for`` returns
+    the checklist's ``rbac_context`` as a bare ``str``, built directly (not
+    through ``workflow_check``: the model stays governed by
+    ``tests.checklists.ITEM_WORKFLOW``, and an unversioned workflow checks
+    with its own ``contexts_for``)."""
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    from .checklists import CHECKLIST_ITEM, item_state
+    from .models import ChecklistItem
+
+    return ModelWorkflow(
+        iri=CHECKLIST_ITEM,
+        model=ChecklistItem,
+        state_of=item_state,
+        contexts_for=lambda item: item.checklist.rbac_context,
+    )
+
+
+def _item_policy_in(context):
+    """A stored workflow policy of checklist items in `context` alone: an
+    item starts published and may only be archived. In "a" and "b" no
+    policy applies, so a check split per character allows anything."""
+    from scrud_django.registration import (
+        ResourceRegistration,
+        workflow_policy_resource_type,
+    )
+
+    from .checklists import CHECKLIST_ITEM
+
+    workflow_policy_resource_type()
+    ResourceRegistration.register(
+        {
+            "resource_type": CHECKLIST_ITEM,
+            "rbac_context": context,
+            "initial_states": {"published": 'state == "published"'},
+            "states": {"archived": 'state == "archived"'},
+            "transitions": {"archive": {"from": "published", "to": "archived"}},
+        },
+        "workflow-policies",
+    )
+
+
+def _item_writer():
+    """A user who may read, create and update checklist items in "" (where
+    a create names its context) and "ab" (where the items land)."""
+    from .checklists import CHECKLIST_ITEM
+
+    grants = {
+        "http.GET": [CHECKLIST_ITEM],
+        "http.POST": [CHECKLIST_ITEM],
+        "http.PUT": [CHECKLIST_ITEM],
+    }
+    return user_with((grants, ""), (grants, "ab"))
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("state, allowed", [("published", True), ("draft", False)])
+def test_a_create_in_a_bare_string_context_takes_that_contexts_policy(
+    served, item_received, state, allowed
+):
+    # A contexts_for returning the bare str "ab" puts the item in context
+    # "ab" for the workflow check too: the policy of "ab" decides (an item
+    # starts published there), not those of "a" and "b" (none).
+    from .models import Checklist, ChecklistItem
+
+    workflow = _bare_string_item_workflow()
+    _item_policy_in("ab")
+    checklist = Checklist.objects.create(title="list", rbac_context="ab")
+    values = {"checklist": checklist, "title": "x", "state": state}
+
+    def create():
+        return workflow.write(
+            _request(_item_writer(), "post"),
+            instance=None,
+            values=values,
+            save=lambda: ChecklistItem.objects.create(**values),
+        )
+
+    if not allowed:
+        with pytest.raises(WorkflowTransitionError):
+            create()
+        assert not ChecklistItem.objects.exists()
+        assert item_received == []
+        return
+    create()
+    (sent,) = item_received
+    assert {entry.context for entry in sent["decision"].contexts} == {"ab"}
+    assert set(sent["transitions"]) == {"ab"}
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("state, allowed", [("archived", True), ("draft", False)])
+def test_an_update_in_a_bare_string_context_takes_that_contexts_policy(
+    served, item_received, state, allowed
+):
+    # The stored row's contexts (before) and the proposed ones (after) are
+    # both the one context "ab": its policy allows published -> archived
+    # only.
+    from .models import Checklist, ChecklistItem
+
+    workflow = _bare_string_item_workflow()
+    _item_policy_in("ab")
+    checklist = Checklist.objects.create(title="list", rbac_context="ab")
+    with transitions.checked_save(ChecklistItem):
+        item = ChecklistItem.objects.create(
+            checklist=checklist, title="t", state="published"
+        )
+    values = {"state": state}
+
+    def update():
+        return workflow.write(
+            _request(_item_writer(), "post"),
+            instance=item,
+            values=values,
+            save=_updater(item, values),
+        )
+
+    if not allowed:
+        with pytest.raises(WorkflowTransitionError):
+            update()
+        assert ChecklistItem.objects.get(pk=item.pk).state == "published"
+        assert item_received == []
+        return
+    update()
+    assert ChecklistItem.objects.get(pk=item.pk).state == "archived"
+    (sent,) = item_received
+    assert {entry.context for entry in sent["decision"].contexts} == {"ab"}
+    assert set(sent["transitions"]) == {"ab"}
+
+
 @pytest.mark.django_db
 @VERSIONED
 def test_a_create_where_the_user_may_create_is_allowed(
