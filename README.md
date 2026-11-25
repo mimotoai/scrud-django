@@ -1105,21 +1105,30 @@ def legacy_posts(workflow):
   own method (the legacy update above is a POST to the item): the user
   resolved (scoped-rbac's `resolve_user`), the write authorized in the
   contexts `values` writes (`rbac_context`), inside `covering` (so a grant
-  conditioned on `scrud_workflow` allows it and the workflow check decides),
-  then `save_checked`: for an update, the row read again and locked, and the
-  PUT checked on that stored row in its contexts, then the workflow check
-  against the governing state, your `save`, scoped-rbac's post-save check,
-  the checked-body check, then `scrud_post_save` and the
+  conditioned on `scrud_workflow` allows it and the workflow check decides).
+  Then, in one transaction, for an update: the row read again and locked,
+  and `write`'s own object check, the PUT on that freshly read row in its
+  contexts; then what `save_checked` does: the workflow check against the
+  governing state, your `save`, scoped-rbac's post-save check, the
+  checked-body check, then `scrud_post_save` and the
   `SCRUD_WORKFLOW_ACTIONS` on commit, and the outbox. `delete` authorizes a
-  DELETE, then `delete_checked`, which reads the row again, locks it and
-  checks the DELETE on it before deleting it (no workflow check: a delete
-  runs none, as an own-model route's does not, follow-up
-  `delete-no-workflow-check`). The object checks read the row as stored,
-  never your `instance`: an instance the route changed first (its
-  `rbac_context`, say), or read before another write moved the row, is
-  checked where the row is, and is given the stored values before your
-  `save`, so `values` are all the write changes. The checks read a copy of `request`
-  with that method; `request` itself is left as it was. So scoped-rbac's
+  DELETE, then, in one transaction, reads the row again, locks it and
+  checks the DELETE on it, then deletes it as `delete_checked` does (no
+  workflow check: a delete runs none, as an own-model route's does not,
+  follow-up `delete-no-workflow-check`). These object checks are `write`'s
+  and `delete`'s, not `save_checked`'s or `delete_checked`'s: a route that
+  calls `save_checked` or `delete_checked` directly must still authorize
+  the row itself (scoped-rbac's `rbac_load`, as the own-model router above
+  does; follow-up `own-model-load-to-lock-race`). They read the row as
+  stored, never your `instance`: an instance the route changed first (its
+  `rbac_context`, a cached parent a `contexts_for` of your own reads, an
+  `rbac_contexts` attribute), or read before another write moved the row,
+  is checked where the row is. The lock is taken before the check, so no
+  write moves the row between the check and the save. Your `instance` is
+  given the stored column values and loses its cached related objects
+  before your `save`, so `values` are all the write changes. The checks
+  read a copy of `request` with that method; `request` itself is left as
+  it was. So scoped-rbac's
   record of the objects `save_checked` saved lands on the copy: a
   hand-written route that also loads the row with scoped-rbac's `rbac_load`
   under scrudful does not see that record on its own request, so when the

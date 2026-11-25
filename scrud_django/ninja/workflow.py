@@ -155,12 +155,19 @@ class ModelWorkflow:
         transaction on the model's write database.
 
         For an update the row is first read again on that database with
-        ``select_for_update()`` and its stored values set on `instance`, so
-        that the check and the save start from the current row, held until
-        the write commits, not from the one the route loaded before the
+        ``select_for_update()``, its stored values set on `instance` and
+        `instance`'s cached related objects and prefetches dropped, so that
+        the check and the save start from the current row, held until the
+        write commits, not from the one the route loaded before the
         transaction (a write committed meanwhile is not reverted);
         ``scoped_rbac.access.ObjectNotFound`` (404) when it was deleted
-        meanwhile. Then:
+        meanwhile.
+
+        It makes no RBAC object check of the stored row: a route calling it
+        authorizes the row itself, as ``tests.own_models``' routes do with
+        ``scoped_rbac.ninja.rbac_load`` before the transaction (follow-up
+        ``own-model-load-to-lock-race``). `write` makes that check itself,
+        on the locked row. Then:
 
         1. the workflow check (``core.workflow.workflow_check``) of a
            `Create`, or an `Update` from ``state(instance)``, of
@@ -222,8 +229,9 @@ class ModelWorkflow:
         check_stored: Callable[[Model], None] | None = None,
     ) -> Model:
         """`save_checked`, with `check_stored` (`write`'s object check) run
-        on an update's row once it is read again and locked, in the write's
-        transaction, before the workflow check."""
+        on an update's row as read again and locked (`_lock_current`'s
+        fresh instance, not `instance`), in the write's transaction, before
+        the workflow check."""
         model = self.model
         state_of, contexts_for = self._governing()
         db = router.db_for_write(model, instance=instance)
@@ -232,9 +240,9 @@ class ModelWorkflow:
             # receivers of scrud_post_save save.
             with acting_as(request_actor(request)), transaction.atomic(using=db):
                 if instance is not None:
-                    self._lock_current(instance, db)
+                    current = self._lock_current(instance, db)
                     if check_stored is not None:
-                        check_stored(instance)
+                        check_stored(current)
                 applied = model() if instance is None else copy.copy(instance)
                 for name, value in values.items():
                     setattr(applied, name, value)
@@ -367,10 +375,15 @@ class ModelWorkflow:
             saved=saved,
         )
 
-    def _lock_current(self, instance: Model, db: str) -> None:
+    def _lock_current(self, instance: Model, db: str) -> Model:
         """Read `instance`'s row again on `db`, locked until the transaction
-        ends (``select_for_update``), and set its stored values on
-        `instance`; ``access.ObjectNotFound`` when it is gone."""
+        ends (``select_for_update``), set its stored values on `instance`
+        and drop `instance`'s cached related objects and prefetches (a
+        parent loaded before, or changed by the route, is read again from
+        the database when the workflow next reads it); return the row as
+        read, a fresh instance with no cache and no attribute of the
+        caller's, which the object check of `write` and `delete` reads.
+        ``access.ObjectNotFound`` when it is gone."""
         model = self.model
         try:
             current = (
@@ -380,6 +393,9 @@ class ModelWorkflow:
             raise access.ObjectNotFound() from None
         for field in model._meta.concrete_fields:
             setattr(instance, field.attname, getattr(current, field.attname))
+        instance._state.fields_cache.clear()
+        instance.__dict__.pop("_prefetched_objects_cache", None)
+        return current
 
     def delete_checked(
         self,
@@ -397,7 +413,10 @@ class ModelWorkflow:
         ``scoped_rbac.access.ObjectNotFound`` (404) when another request
         deleted it meanwhile, and nothing is sent. A delete runs no workflow
         check (follow-up ``delete-no-workflow-check``), as a resource's does
-        not; the route authorizes it (``scoped_rbac.ninja.rbac_load``)."""
+        not. It makes no RBAC check either: a route calling it authorizes
+        the row itself (``scoped_rbac.ninja.rbac_load``, before the
+        transaction: follow-up ``own-model-load-to-lock-race``); `delete`
+        makes that check itself, on the locked row."""
         self._delete_checked(request, instance=instance, delete=delete)
 
     def _delete_checked(
@@ -409,14 +428,15 @@ class ModelWorkflow:
         check_stored: Callable[[Model], None] | None = None,
     ) -> None:
         """`delete_checked`, with `check_stored` (`delete`'s object check)
-        run on the row once it is read again and locked, in the delete's
-        transaction, before it is deleted."""
+        run on the row as read again and locked (`_lock_current`'s fresh
+        instance, not `instance`), in the delete's transaction, before it
+        is deleted."""
         db = router.db_for_write(self.model, instance=instance)
         pk = instance.pk
         with acting_as(request_actor(request)), transaction.atomic(using=db):
-            self._lock_current(instance, db)
+            current = self._lock_current(instance, db)
             if check_stored is not None:
-                check_stored(instance)
+                check_stored(current)
             (instance.delete if delete is None else delete)()
             scrud_post_delete.send(
                 sender=self.model,
@@ -453,23 +473,30 @@ class ModelWorkflow:
            none) with `values` as the resource; for an update, the PUT in
            the contexts `values` writes (any, when it names none: the row
            keeps its own), before any lookup;
-        2. `save_checked`, in one transaction: for an update, the row read
-           again and locked (``select_for_update``; ``ObjectNotFound`` when
-           it is gone) and, on that stored row, the PUT in its contexts
-           (``access.check_object_access``: ``AccessDenied``, or
-           ``ObjectNotFound`` for a row the user may not read or one in a
-           reserved context); then the workflow check, the save, the
-           post-save RBAC check and the checked-body check, then
-           ``scrud_post_save`` and the workflow actions on commit.
+        2. in one transaction, for an update: the row read again and locked
+           (``select_for_update``; ``ObjectNotFound`` when it is gone), then
+           `write`'s own object check, the PUT on that freshly read row in
+           its contexts (``access.check_object_access``: ``AccessDenied``,
+           or ``ObjectNotFound`` for a row the user may not read or one in
+           a reserved context);
+        3. in that transaction, what `save_checked` does (it makes no
+           object check of its own; a route calling it directly authorizes
+           the row itself): the workflow check, the save, the post-save
+           RBAC check and the checked-body check, then ``scrud_post_save``
+           and the workflow actions on commit.
 
         The RBAC checks run inside `covering`, so a grant conditioned on
         ``scrud_workflow`` allows them, the workflow check deciding. The
-        object check reads the row as stored, never `instance` as passed: a
-        route that changed `instance` (its ``rbac_context``, say) before the
-        call, or passes one read before another write moved the row, is
-        checked on where the row is, and `instance` is given the stored
-        values before the save (`save_checked`), so `values` are all the
-        write changes.
+        object check reads the row as stored, a fresh instance read under
+        the lock, never `instance` as passed: a route that changed
+        `instance` (its ``rbac_context``, a cached parent its contexts are
+        read from, an ``rbac_contexts`` attribute) before the call, or
+        passes one read before another write moved the row, is checked on
+        where the row is. The lock is taken before the object check, so no
+        write can move the row between the check and the save (a request
+        refused there has held the lock for one query). `instance` is
+        given the stored column values and loses its cached related
+        objects before the save, so `values` are all the write changes.
 
         Every check reads a copy of `request` whose method is ``"POST"`` (a
         create) or ``"PUT"`` (an update), as scoped-rbac's post-save check
@@ -577,14 +604,19 @@ class ModelWorkflow:
     ) -> None:
         """Delete `instance` from any ninja route, with the checks a scrud
         own-model route's DELETE applies: the user resolved, the RBAC check
-        of a DELETE (``http.DELETE`` on the IRI, before any lookup), then
-        `delete_checked`, in whose transaction the row is read again and
-        locked and the DELETE checked on that stored row in its contexts
+        of a DELETE (``http.DELETE`` on the IRI, before any lookup), then,
+        in one transaction, the row read again and locked and `delete`'s own
+        object check, the DELETE on that freshly read row in its contexts
         (``access.AccessDenied``, or ``ObjectNotFound`` for a row the user
         may not read, one in a reserved context or one gone, untranslated,
-        as `write` raises them) before it is deleted: never on `instance`
-        as passed, which a route may have changed, or read before another
-        write moved the row. No workflow check: a delete runs none, as an
+        as `write` raises them), and then what `delete_checked` does (it
+        makes no RBAC check of its own; a route calling it directly
+        authorizes the row itself): the delete and ``scrud_post_delete``.
+        The object check never reads `instance` as passed, which a route
+        may have changed (a cached parent its contexts are read from, say),
+        or read before another write moved the row; the lock is taken
+        before it, so no write moves the row between the check and the
+        delete. No workflow check: a delete runs none, as an
         own-model or resource delete does not (follow-up
         ``delete-no-workflow-check``, decided). The checks read a copy of
         `request` whose method is ``"DELETE"``; with `api_label`, the

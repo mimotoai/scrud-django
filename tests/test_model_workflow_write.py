@@ -262,3 +262,222 @@ def test_write_inherits_the_serving_label(served, post_policy, received):
             api_label="v0",
         )
     assert received[-1]["decision"].api_label == "v0"
+
+
+@pytest.mark.django_db
+@VERSIONED
+@READS_B
+@VALUES
+def test_a_stray_rbac_contexts_attribute_does_not_change_the_decision(
+    served, post_policy, received, reads_b, refused, values
+):
+    # object_contexts reads an instance's rbac_contexts before its
+    # rbac_context column: an attribute the route set on its instance is
+    # not where the row is.
+    workflow = _v0_workflow()
+    user = _put_in_a(reads_b)
+    stored = _stored("t", "b")
+    before = list(_row(stored))
+    obj = Post.objects.get(pk=stored.pk)
+    obj.rbac_contexts = ["a"]
+    with pytest.raises(refused):
+        workflow.write(
+            _request(user, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    obj.rbac_contexts = ["a"]
+    with pytest.raises(refused):
+        workflow.delete(_request(user, "delete"), instance=obj)
+    assert list(_row(stored)) == before
+    assert received == []
+
+
+@pytest.fixture
+def item_workflow():
+    """`tests.checklists.ITEM_WORKFLOW`: ``tests.ChecklistItem`` governed,
+    its contexts its checklist's."""
+    from .checklists import ITEM_WORKFLOW
+
+    return ITEM_WORKFLOW
+
+
+def _item_in(context):
+    """A checklist in `context` and an item of it, saved as the toolkit
+    saves it."""
+    from .models import Checklist, ChecklistItem
+
+    checklist = Checklist.objects.create(title="list", rbac_context=context)
+    with transitions.checked_save(ChecklistItem):
+        return ChecklistItem.objects.create(checklist=checklist, title="t")
+
+
+def _loaded(item):
+    """`item` as a route loads it, its checklist cached
+    (``select_related``)."""
+    from .models import ChecklistItem
+
+    loaded = ChecklistItem.objects.select_related("checklist").get(pk=item.pk)
+    assert "checklist" in loaded._state.fields_cache
+    return loaded
+
+
+def _item_user(*contexts, reads=()):
+    """A user who may read, update and delete checklist items in each of
+    `contexts`, and read them in each of `reads`."""
+    from .checklists import CHECKLIST_ITEM
+
+    read = {"http.GET": [CHECKLIST_ITEM, WORKFLOW_POLICY_TYPE_URI]}
+    writes = {**read, "http.PUT": [CHECKLIST_ITEM], "http.DELETE": [CHECKLIST_ITEM]}
+    return user_with(
+        *[(writes, context) for context in contexts],
+        *[(read, context) for context in reads],
+    )
+
+
+def _item_received():
+    """The ``scrud_post_save``/``scrud_post_delete`` keyword dicts of
+    checklist items sent from now on, and the disconnect."""
+    from scrud_django.core.signals import scrud_post_delete, scrud_post_save
+
+    from .checklists import CHECKLIST_ITEM
+
+    sent = []
+
+    def receiver(sender, **kwargs):
+        if kwargs.get("resource_type_uri") == CHECKLIST_ITEM:
+            sent.append(kwargs)
+
+    for signal in (scrud_post_save, scrud_post_delete):
+        signal.connect(receiver, weak=False, dispatch_uid="test-checklist-items")
+
+    def disconnect():
+        for signal in (scrud_post_save, scrud_post_delete):
+            signal.disconnect(dispatch_uid="test-checklist-items")
+
+    return sent, disconnect
+
+
+@pytest.fixture
+def item_received():
+    sent, disconnect = _item_received()
+    yield sent
+    disconnect()
+
+
+def _move_checklist(item, context):
+    """`item`'s checklist moved to `context` by another request."""
+    from .models import Checklist
+
+    Checklist.objects.filter(pk=item.checklist_id).update(rbac_context=context)
+
+
+def _route_moved(item):
+    """A route that loaded `item` (stored in "b") and changed its cached
+    checklist's context to "a" before writing."""
+    loaded = _loaded(item)
+    loaded.checklist.rbac_context = "a"
+    return loaded
+
+
+def _stale(item):
+    """A route that loaded `item` while its checklist was in "a"; the
+    checklist then moved to "b"."""
+    _move_checklist(item, "a")
+    loaded = _loaded(item)
+    _move_checklist(item, "b")
+    return loaded
+
+
+#: How the route's instance came to see its checklist in "a" while it is
+#: stored in "b".
+PARENTS = pytest.mark.parametrize(
+    "prepare", [_route_moved, _stale], ids=["route-mutated-parent", "stale-parent"]
+)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@READS_B
+@PARENTS
+def test_relation_contexts_are_read_from_the_stored_parent(
+    served, item_workflow, item_received, reads_b, refused, prepare
+):
+    from .models import ChecklistItem
+
+    user = _item_user("a", reads=["b"] if reads_b else [])
+    item = _item_in("b")
+    obj = prepare(item)
+    values = {"title": "edited"}
+    with pytest.raises(refused):
+        item_workflow.write(
+            _request(user, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    obj = prepare(item)
+    with pytest.raises(refused):
+        item_workflow.delete(_request(user, "delete"), instance=obj)
+    stored = ChecklistItem.objects.get(pk=item.pk)
+    assert stored.title == "t"
+    assert item_received == []
+
+
+def _item_policies():
+    """Workflow policies of checklist items: in "b", any draft; in "a", only
+    a draft titled "t" (an edited title is in no state there)."""
+    from scrud_django.registration import (
+        ResourceRegistration,
+        workflow_policy_resource_type,
+    )
+
+    from .checklists import CHECKLIST_ITEM
+
+    workflow_policy_resource_type()
+    for context, draft in (("b", 'state == "draft"'), ("a", 'title == "t"')):
+        ResourceRegistration.register(
+            {
+                "resource_type": CHECKLIST_ITEM,
+                "rbac_context": context,
+                "initial_states": {"draft": draft},
+                "states": {},
+                "transitions": {},
+            },
+            "workflow-policies",
+        )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@PARENTS
+def test_a_write_and_delete_of_a_relation_contexted_row_are_allowed_where_it_is(
+    served, item_workflow, item_received, prepare
+):
+    # The control: the same writes by a user who may write where the
+    # parent is stored are allowed, and the workflow reads the stored
+    # parent's context too: the decision is "b"'s policy's, and "a"'s,
+    # which refuses the edited title, is not consulted.
+    from .models import ChecklistItem
+
+    _item_policies()
+
+    user = _item_user("b")
+    item = _item_in("b")
+    obj = prepare(item)
+    values = {"title": "edited"}
+    saved = item_workflow.write(
+        _request(user, "post"),
+        instance=obj,
+        values=values,
+        save=_updater(obj, values),
+    )
+    assert saved.title == ChecklistItem.objects.get(pk=item.pk).title == "edited"
+    assert obj.checklist.rbac_context == "b"
+    (sent,) = item_received
+    assert {entry.context for entry in sent["decision"].contexts} == {"b"}
+    assert set(sent["transitions"]) == {"b"}
+    obj = prepare(item)
+    item_workflow.delete(_request(user, "delete"), instance=obj)
+    assert not ChecklistItem.objects.filter(pk=item.pk).exists()

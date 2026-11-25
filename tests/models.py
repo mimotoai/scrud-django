@@ -58,3 +58,21 @@ class Event(models.Model):
     starts_at = models.DateTimeField(null=True, blank=True)
     price = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
     rbac_context = models.CharField(max_length=255, default="")
+
+
+class Checklist(models.Model):
+    """A parent whose ``rbac_context`` its items are in
+    (``tests.checklists``)."""
+
+    title = models.CharField(max_length=200, default="")
+    rbac_context = models.CharField(max_length=255, default="")
+
+
+class ChecklistItem(models.Model):
+    """A model of an adopter's own, governed by a workflow
+    (``tests.checklists``) whose contexts are its checklist's: it has no
+    ``rbac_context`` of its own."""
+
+    checklist = models.ForeignKey(Checklist, on_delete=models.CASCADE)
+    title = models.CharField(max_length=200, default="")
+    state = models.CharField(max_length=20, default="draft")

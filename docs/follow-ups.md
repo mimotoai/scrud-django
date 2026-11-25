@@ -2426,6 +2426,35 @@ load but before its PUT is saved (a `before` hook that pauses); the second,
 who may write only the old context, sends the old context: it should get
 403 and gets 200.
 
+<a id="own-model-load-to-lock-race"></a>
+## own-model-load-to-lock-race: an own-model route checks the row as loaded, not as locked
+
+`ModelWorkflow.write` and `.delete` check the stored row after
+`_lock_current` has read it again under `select_for_update`, in the
+write's transaction, on a fresh instance (not the caller's, whose cached
+parent or stray `rbac_contexts` attribute could say otherwise). The public
+`ModelWorkflow.save_checked` and `delete_checked` make no object check:
+an own-model route (`tests/own_models.py`, scoped-rbac's `crud_router`
+shape) authorizes the row with `rbac_load` before calling them, on the row
+as it loaded it, outside the transaction. A concurrent write that moves
+the row (its `rbac_context`, or the parent a custom `contexts_for` reads)
+between that load and the lock is not seen by the object check; the
+post-save check covers only the contexts after the save, so a PUT that
+writes the old context back, or a DELETE, acts on a row in a context the
+user may not write. This is the race of
+[`own-model-router-checks-before-transaction`](#own-model-router-checks-before-transaction),
+which `write` and `delete` now close for hand-written routes. Options:
+expose the hook `write` uses as a public keyword (`save_checked(...,
+check_stored=...)` and `delete_checked(..., check_stored=...)`, run on the
+locked fresh row before the workflow check or the delete), so an own-model
+route can repeat its object check under the lock; or have `save_checked`
+and `delete_checked` repeat the request method's object check themselves
+on the locked row (a behaviour change for routes whose own `before` check
+differs). Test: an own-model PUT and DELETE (`tests.own_models`) by a user
+who may write in "a" only, the row moved to "b" by another write after
+`rbac_load` and before the lock (a `before` hook that moves it); both
+should be refused and the row stay in "b".
+
 <a id="context-limits-test-alone"></a>
 ## context-limits-test-alone: a test that fails when run by itself
 
