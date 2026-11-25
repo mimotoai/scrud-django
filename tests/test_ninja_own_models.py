@@ -616,6 +616,43 @@ def test_a_save_writing_other_than_the_checked_values_is_refused(
     assert not _workflow_authorized(request, type_iri=ARTICLE, stored_pk=article.pk)
 
 
+def test_an_own_model_route_answers_a_mismatched_save_without_its_internals(
+    writer, calls, monkeypatch, caplog
+):
+    # A Model.save override rewriting the checked state: the route's bug, a
+    # 500 whose message (the model, its key, the type IRI, the fields) is
+    # logged at ERROR, never answered: the body's detail is the generic
+    # default_detail.
+    article = draft_in_a()
+    original = Article.save
+
+    def rewriting(self, *args, **kwargs):
+        if self.state == "published":
+            self.state = "archived"
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Article, "save", rewriting)
+    with caplog.at_level(logging.ERROR):
+        response = writer.put(
+            item(article.pk), {"state": "published"}, content_type="application/json"
+        )
+    assert response.status_code == 500, response.content
+    assert response["Content-Type"] == PROBLEM_JSON
+    body = response.json()
+    assert body["detail"] == CheckedBodyMismatch.default_detail, body
+    assert body["status"] == 500
+    for internal in ("tests.Article", ARTICLE, f"pk {article.pk}", "differs in"):
+        assert internal not in response.content.decode(), (internal, body)
+    # (Django's own django.request record of the 500 names the path only.)
+    (logged,) = [r for r in caplog.records if r.name == "scrud_django.errors"]
+    assert logged.levelno == logging.ERROR
+    assert f"tests.Article pk {article.pk}" in logged.getMessage()
+    assert ARTICLE in logged.getMessage()
+    assert "differs in state" in logged.getMessage()
+    assert Article.objects.get(pk=article.pk).state == "draft"
+    assert calls == []
+
+
 def test_a_save_writing_another_checked_value_in_the_same_state_is_refused(
     calls, django_capture_on_commit_callbacks
 ):

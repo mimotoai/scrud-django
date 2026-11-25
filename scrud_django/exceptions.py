@@ -1,4 +1,9 @@
+import logging
+
 from django.urls import NoReverseMatch
+
+#: Where a server error's message, which its answer leaves out, is logged.
+errors_logger = logging.getLogger("scrud_django.errors")
 
 
 def _drf_is_absent(error: ImportError) -> bool:
@@ -1073,9 +1078,13 @@ class CheckedBodyMismatch(ScrudException):
     ``Model.save`` override, writing what was not checked), not the
     client's: a 500, whose message names the model, the primary key, the
     type IRI and the fields that differ (none when only the transitions
-    differ), not their values. The message is for the server's log: a route
-    answering it should send the generic `default_detail` (follow-up
-    ``scrud-500-detail-message``)."""
+    differ), not their values. The message is for the server's log:
+    `response_data`, which scrud's error handlers answer with (ninja's,
+    DRF's ``scrud_exception_handler`` and the UI's notices), logs it at
+    ERROR on ``scrud_django.errors`` and answers the generic
+    `default_detail` as the problem's ``detail``; a hand-written route
+    answering it in its own shape should do the same. ``str()`` of it is
+    the full message."""
 
     status_code = 500
     default_detail = "The save wrote other content than the workflow check authorized."
@@ -1086,3 +1095,11 @@ class CheckedBodyMismatch(ScrudException):
         super().__init__(message)
         self.checked = checked
         self.saved = saved
+
+    def response_data(self, context):
+        """The problem with the generic `default_detail` as its ``detail``;
+        the message (the route's bug report) is logged at ERROR instead."""
+        errors_logger.error("Answered a 500 checked_body_mismatch: %s", self.detail)
+        data = super().response_data(context)
+        data["detail"] = self.default_detail
+        return data

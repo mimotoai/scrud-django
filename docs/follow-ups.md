@@ -2531,21 +2531,24 @@ A `ScrudException`'s `detail` is the message it was raised with
 (`ScrudException.__init__`), and `response_data` answers it as the problem's
 `detail` (`scrud_django/exceptions.py`), whatever the status. For a client's
 error (a 400 `WorkflowTransitionError`) that message is meant for the
-client. For a server error it is not: a `CheckedBodyMismatch` (500) raised
-by an own-model route's `ModelWorkflow.save_checked` names the model's app
-label, the primary key, the type IRI and the fields that differ, the
-route's bug report, and scrud's error handlers (ninja's `errors.install`,
-DRF's `scrud_exception_handler`) answer it to the client as `detail`. The
-legacy routes of `tests/versioned.py` (the README's "Writing governed
-models from a hand-written API") answer `default_detail` for a status of
-500 or more and log the message instead; scrud's own handlers do not yet.
-Fix: for a status of 500 or more, answer `default_detail` as `detail` and
-log the message at ERROR. Test: through `tests/own_models.py`'s router, a
-PUT whose save writes another state than it checked (a monkeypatched
-`Article.save`, as
-`tests/test_versioned_v0.py::test_a_v0_save_writing_other_than_checked_answers_no_internals`
-patches `Post.save`) answers 500 whose body's `detail` does not contain
-`tests.Article` or the IRI; it does today.
+client. For a server error it is not. `CheckedBodyMismatch` (500), whose
+message names the model's app label, the primary key, the type IRI and the
+fields that differ, is done: its `response_data` answers its generic
+`default_detail` and logs the message at ERROR on `scrud_django.errors`, on
+both front ends and in the UI's notices
+(`tests/test_ninja_own_models.py::test_an_own_model_route_answers_a_mismatched_save_without_its_internals`,
+`tests/test_core_errors.py::test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message`).
+What remains is the general case: any other `ScrudException` raised with a
+status of 500 or more (a subclass of an adopter's, or a plain
+`ScrudException(message)`, whose class default is 500) still answers its
+message as `detail` through scrud's error handlers (ninja's
+`errors.install`, DRF's `scrud_exception_handler`, the UI's
+`error_answer`). Fix: in `ScrudException.response_data`, for a status of
+500 or more, answer `default_detail` as `detail` and log the message at
+ERROR (then drop `CheckedBodyMismatch`'s own override). Test: a route
+raising `ScrudException("internal tests.Article")` answers 500 whose body's
+`detail` is `ScrudException.default_detail` and does not contain
+`tests.Article`, on ninja and DRF alike; it contains it today.
 
 <a id="ninja-hsr-link-targets"></a>
 ## ninja-hsr-link-targets: an API included under an outer namespace cannot describe its links

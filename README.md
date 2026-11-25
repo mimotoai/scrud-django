@@ -521,7 +521,10 @@ def destroy_article(request, pk: str, obj):
   another value in the saved row, or the saved row's transitions are not
   the authorized ones, it raises
   `scrud_django.exceptions.CheckedBodyMismatch` (a 500), rolls the write back
-  and sends nothing. Values are compared as their fields store them (an aware
+  and sends nothing. The client gets its generic message as the problem's
+  `detail`; the full message (the model, the primary key, the type IRI and
+  the fields that differ) is logged at ERROR on `scrud_django.errors`.
+  Values are compared as their fields store them (an aware
   datetime at another offset, or a decimal at another scale, is the same
   value), and a value the database assigns, such as a create's primary key,
   is not compared. An instance in no context, `contexts_for` giving none, is
@@ -1123,10 +1126,11 @@ def legacy_posts(workflow):
     [Your own models with workflow](#your-own-models-with-workflow-ninja)).
     Its message names the model, the primary key, the type IRI and the
     fields that differ (none when only the transitions differ): it is for
-    the server's log, not the client. The legacy routes above log it and
-    answer its generic `default_detail` (follow-up
-    `scrud-500-detail-message` records that scrud's own error handler still
-    answers a 500 `ScrudException`'s message as its `detail`).
+    the server's log, not the client. scrud's own error handlers answer
+    its generic `default_detail` as the problem's `detail` and log the
+    message at ERROR on `scrud_django.errors`; the legacy routes above,
+    which answer in their own shape, log it and answer `default_detail`
+    the same way.
 * **The label.** With `api_label` the write is served as that label: its
   decision, `scrud_post_save` (or `scrud_post_delete`) and outbox event carry
   it, for audit (`"v0"` above). Without one, they carry the label of the

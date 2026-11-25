@@ -29,7 +29,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   transitions than the authorized ones: a `save` callable or a
   `Model.save` override changing what the policies read), it raises
   `scrud_django.exceptions.CheckedBodyMismatch` (500, code
-  `checked_body_mismatch`), rolls the write back and sends nothing. Before,
+  `checked_body_mismatch`), rolls the write back and sends nothing. The
+  client gets its generic message as the problem's `detail` on either
+  front end; the full message, which names the model, the primary key, the
+  type IRI and the differing fields, is logged at ERROR on
+  `scrud_django.errors`. Before,
   it sent the recomputed decision (`checked` false) and logged a WARNING.
   What a checked save guarantees is that the checked values are saved,
   field by field as the field stores them, and that the transitions are the

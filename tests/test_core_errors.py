@@ -4,6 +4,7 @@ routes answer it with (``scrud_exception_handler``, the configured
 ``EXCEPTION_HANDLER``), uniform errors on and off."""
 
 import json
+import logging
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
@@ -22,6 +23,7 @@ from scoped_rbac import access
 from scrud_django.core.errors import error_answer, parse_error_detail
 from scrud_django.drf.exceptions import scrud_exception_handler
 from scrud_django.exceptions import (
+    CheckedBodyMismatch,
     ContentFilterError,
     JsonValidationError,
     MethodNotAllowedError,
@@ -59,6 +61,7 @@ CASES = {
     "UIComponentNameTakenError": same(UIComponentNameTakenError("row")),
     "JsonValidationError": same(json_invalid()),
     "QueryParameterError": same(QueryParameterError({"a": ["Not a key."]})),
+    "CheckedBodyMismatch": same(CheckedBodyMismatch("The save of tests.Article")),
     # The scrud errors standing for an error DRF answers through
     # scoped-rbac's handler: answered as that one.
     "ContentFilterError": (
@@ -163,6 +166,30 @@ def test_error_answer_matches_the_drf_answer_to_the_anonymous(case, uniform):
             assert (status, _body, headers) == drf_answer(
                 drf_exc, anonymous, view=Challenging()
             )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("uniform", [True, False])
+def test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message(
+    admin_login, uniform, caplog
+):
+    # Its message names the model, the key, the type IRI and the fields: the
+    # route's bug report, for the server's log; the client (ninja, DRF, the
+    # UI's notice, all through response_data) gets the generic detail.
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    for answer in (core_answer, drf_answer):
+        caplog.clear()
+        with uniform_errors_set(uniform), caplog.at_level(logging.ERROR):
+            status, body, _headers = answer(CheckedBodyMismatch(message), admin_login)
+        assert status == 500
+        assert body["detail"] == CheckedBodyMismatch.default_detail, body
+        assert body["status"] == 500
+        assert body["title"] == "Checked body mismatch"
+        for internal in ("tests.Article", "tests://Article", "pk 7", "state"):
+            assert internal not in json.dumps(body), (internal, body)
+        (logged,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert logged.name == "scrud_django.errors"
+        assert message in logged.getMessage()
 
 
 @pytest.mark.parametrize("exc", [ValueError("x"), KeyError("k"), RuntimeError()])
