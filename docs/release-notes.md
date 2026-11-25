@@ -48,50 +48,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `instance` also loses its cached related objects and prefetches before
   `save`, so an edit made to a cached related object is not saved through
   it.
-* **Within a versioned API a failed reverse never falls back to another
-  API's route.** A link a version emits (an `href`, `Location`, a `Link`,
-  the catalog, an HTTP Schema Resource, a workflow policy's URL) is
-  reversed within the version's full namespace only: when it does not
-  reverse there, `scrud_django.core.urls.absolute_reverse` and
-  `first_absolute_reverse` log at ERROR on `scrud_django.urls` and raise
-  `NoReverseMatch`, rather than trying the bare name and every other API's
-  namespace.
-* **The UI's and `absolute_reverse`'s last-resort fallbacks never pick a
-  version's namespace.** A reverse with no request, or for a request no API
-  serves, tries the other noted namespaces as before, but never a
-  version's: a version's route is found by naming the version (the UI's
-  `SCRUD_UI["API_VERSION"]`), never by trial. Processes with no version see
-  no change.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
   now holds `type-documents` for every API: a `TypeSpec` with that slug is
   `ImproperlyConfigured` when any `api()` is built, where an unversioned
   API served it in 0.18.0.
-* **A version must keep the hooks of an unversioned registration of the
-  same stored type.** A stored type registered both unversioned (an
-  `api()` without `label`, or `TypeSpec.register()`) and by a version must
-  carry the same hooks (`TypeOptions`) in both, in either order:
-  otherwise the later registration is `ImproperlyConfigured`, naming both,
-  and nothing of it is recorded, as a write through the version would skip
-  the unversioned registration's checks. Hooks are compared by value (the
-  same code, closed-over values and defaults; a bound method's object the
-  same or equal by an `__eq__` of its own), so a URLconf imported again is
-  accepted. Computed types are registered per version and are exempt.
-* **Inside a version, no lookup answers from another version.** A type's
-  hooks (`core.types.type_options`), a slug's type
-  (`type_options_for_slug`, `registration.get_resource_type_for`) and a
-  type's slug (`slug_for`, `served_slug`, `route_name`) are looked up in
-  the serving version, then in the unversioned registrations, never in
-  another version's: a slug the version does not serve answers 404, and
-  an unversioned slug that the version uses for another type, or whose
-  type it serves under another slug, is not used. `served_slug` and
-  `route_name` raise `LookupError` in a version for a type it does not
-  serve, where they answered the row's slug. Outside any version the
-  lookups read the unversioned registrations only (a stored type only a
-  version registered still answers its hooks there). Building a label
-  again forgets what the new build no longer serves: its types, catalog
-  entries and governed models.
 
 ### Added
 
@@ -125,6 +87,36 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   request's own `request.urlconf` included). `ScrudNinjaAPI` describes a
   built API (`scrud_version`, `scrud_context`, `scrud_declaration`,
   `scrud_specs`, `scrud_routers`).
+* **Links stay in their version.** A link a version emits (an `href`,
+  `Location`, a `Link`, the catalog, an HTTP Schema Resource, a workflow
+  policy's URL) is reversed within the version's full namespace only:
+  when it does not reverse there, `scrud_django.core.urls.absolute_reverse`
+  and `first_absolute_reverse` log at ERROR on `scrud_django.urls` and
+  raise `NoReverseMatch`, never trying the bare name or another API's
+  namespace. The last-resort fallbacks (a reverse with no request, or for
+  a request no API serves, the UI's included) never pick a version's
+  namespace: a version's route is found by naming the version (the UI's
+  `SCRUD_UI["API_VERSION"]`), never by trial.
+* **One stored type, one set of hooks; lookups per version.** A stored
+  type registered both unversioned (an `api()` without `label`, or
+  `TypeSpec.register()`) and by a version carries the same hooks
+  (`TypeOptions`) in both, in either order: otherwise the later
+  registration is `ImproperlyConfigured`, naming both, and nothing of it
+  is recorded, as a write through the version would skip the unversioned
+  registration's checks. Hooks are compared by value (the same code,
+  closed-over values and defaults; a bound method's object the same or
+  equal by an `__eq__` of its own), so a URLconf imported again is
+  accepted; computed types are registered per version and are exempt.
+  Inside a version, a type's hooks (`core.types.type_options`), a slug's
+  type (`type_options_for_slug`, `registration.get_resource_type_for`)
+  and a type's slug (`slug_for`, `served_slug`, `route_name`) are looked
+  up in the serving version, then in the unversioned registrations, never
+  in another version's: a slug the version does not serve answers 404,
+  an unversioned slug that the version uses for another type, or whose
+  type it serves under another slug, is not used, and `served_slug` and
+  `route_name` raise `LookupError` for a type the version does not serve.
+  Building a label again forgets what the new build no longer serves: its
+  types, catalog entries and governed models.
 * **Version-local documents.** A version serves the JSON Schema and JSON-LD
   context of its computed and own-model types as its own code generates
   them, at `type-documents/<slug>/json-schema/` and
@@ -138,7 +130,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   another.
 * **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
   through and links into. Unset, the UI binds to the one scrud API the
-  URLconf routes; when it cannot bind, it binds to no API (see Changed).
+  URLconf routes. Three setups bind it to no API: an `API_VERSION` that
+  names no version the URLconf routes exactly once (a typo, or a version
+  routed under several namespaces); a `SCRUD_UI` that is not a mapping (a
+  falsy one, `[]`, `""`, `0` or `False`, included: only an unset or
+  `None` `SCRUD_UI` is `{}`); and several scrud APIs, one of them a
+  version, with no `API_VERSION`. Its pages then answer 404, its embeds
+  refuse and its branch prefixes find no API base: it never reads through
+  another API than the one named. `scrud_django_ui.E003` reports each case
+  (for a version routed under several namespaces, pointing at
+  `scrud_django.E014`). One scrud API, or several unversioned ones only,
+  need no setting and bind as before.
   The UI looks for a type's routes with `scrud_django.ui.conf.ui_route_name`
   and `ui_reverse`; `ui_api()` gives the binding
   (`scrud_django.ui.conf.UNBOUND` for none) that `ui_namespace()` and
@@ -151,9 +153,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   the row as stored, read again and locked in the write's transaction, never
   the instance the route passes, which it may have changed or read before
   another write moved the row. They evaluate no conditional request (no
-  `If-Match`, 412 or 428): a hand-written route compares an ETag itself
-  (follow-up `model-workflow-write-if-match`). `workflow_check` takes
-  `label`.
+  `If-Match`, 412 or 428): a route comparing an ETag itself before the
+  call narrows the lost-update window but does not close it, as the
+  comparison runs outside the row's lock (follow-up
+  `model-workflow-write-if-match`). `workflow_check` takes `label`.
   `scrud_django.core.transitions.governing(model, iri, *, versioned=False)`
   gives the registration that governs a model's workflow state.
 * **`api_label`.** `WorkflowDecision.api_label`, and the keyword argument
@@ -207,19 +210,6 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Changed
 
-* **The UI binds to the API it is told to, or to none.** Three setups bind
-  the UI app to no API (`scrud_django.ui.conf.UNBOUND`): an
-  `SCRUD_UI["API_VERSION"]` that names no version the URLconf routes
-  exactly once (a typo, or a version routed under several namespaces); a
-  `SCRUD_UI` that is not a mapping (a falsy one, `[]`, `""`, `0` or
-  `False`, included: only an unset or `None` `SCRUD_UI` is `{}`); and
-  several scrud APIs, one of them a version, with no `API_VERSION`. Its
-  pages then answer 404, its embeds refuse and its branch prefixes find
-  no API base: it never reads through another API than the one named,
-  where with several APIs it read through the first that routed a type.
-  `scrud_django_ui.E003` reports each case (for a version routed under
-  several namespaces, pointing at `scrud_django.E014`). One scrud API, or
-  several unversioned ones only, keep their behaviour.
 * **`CheckedBodyMismatch` keeps its diagnosis apart.** Its `detail`, its
   `str()` and DRF's view of it (`as_drf`, DRF's own exception handler)
   are its generic `default_detail`, which scrud's error handlers answer as
@@ -257,9 +247,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's
   `instance` once the stored columns were copied onto it, so its cached
-  related objects, prefetches, plain attributes (an `rbac_contexts`,
-  which scoped-rbac's `object_contexts` reads before the column) or a
-  value set outside `values` could decide the transition: a move out of
+  related objects, prefetches or plain attributes that are no column (an
+  `rbac_contexts`, which scoped-rbac's `object_contexts` reads before the
+  column) could decide the transition: a move out of
   a context whose policy refuses it could be checked under another
   context's policy, or a refusal not hidden from a user who may not read
   the stored row. Every input is now read from the row as read again

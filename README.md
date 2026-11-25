@@ -843,8 +843,8 @@ writes to governed models go through the workflow (see
   also refuses a computed type under its IRI in another version). Its
   `ResourceType` row keeps the slug of the first version that registered
   it; a version's routing never reads the row's `ResourceType.slug`
-  column: it finds the row by the type's IRI, under any slug the version
-  serves it at. (An unversioned API still finds a row by its slug column,
+  column (a built-in type's slug aside): it finds the row by the type's
+  IRI, under any slug the version serves it at. (An unversioned API still finds a row by its slug column,
   follow-up `unversioned-slug-column-ambiguity`.) Its content and ETag are
   the same in every version.
 * **A stored type has one set of hooks.** A version that serves a stored
@@ -1221,11 +1221,18 @@ def legacy_posts(workflow):
   non-empty `str` of at most 64 characters, which the outbox's column holds;
   any other is a `ValueError` before any check.
 * **No conditional request.** `write` and `delete` evaluate no
-  precondition: no `If-Match` (412) and no required precondition (428), as
-  scrudful's routes do. Two clients that read the same row and then write
-  it through a hand-written route both succeed, the second overwriting the
-  first, unless the route compares the row's ETag itself before the call
-  (follow-up `model-workflow-write-if-match`).
+  precondition: no `If-Match` (412) and no required precondition (428),
+  which scrudful's routes evaluate. Two clients that read the same row and
+  then write it through a hand-written route both succeed, the second
+  overwriting the first. A route that compares the row's ETag itself
+  before the call narrows that window but does not close it: the
+  comparison runs outside the lock, so another write can land between it
+  and the lock `write` takes. Closing it needs the comparison made under
+  the lock (follow-up `model-workflow-write-if-match`). Your `save` and
+  `delete` callables do run under it, in the write's transaction, after
+  `instance` is given the stored column values: one that compares there
+  and raises rolls the write back, though only after the other checks
+  (RBAC, and a write's workflow check) have answered.
 * Writes through `write` are checked saves: nothing is logged as skipping the
   workflow check. A model that versions govern is checked against the
   governing state, so `/v0/` decides a transition exactly as `/v1/` and
