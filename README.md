@@ -326,7 +326,12 @@ workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None,
   = None`), else a create is a `TypeError` that says so; or pass `state_of=`.
 * `contexts_for` is the instance's contexts, by default scoped-rbac's
   `object_contexts` (`rbac_contexts`, else `rbac_context`). Pass the same
-  function to scoped-rbac's blocks.
+  function to scoped-rbac's blocks. It gives a `str` (one context) or an
+  iterable of `str` (`None` items allowed, as `object_contexts` gives a
+  nullable `rbac_context`); anything else (`[ctx, 5]`, say) is a
+  `TypeError` naming the model, on a checked save, on a save outside the
+  check (the admin, the shell) and on a delete, not a context no policy
+  names.
 * Call it once per model, where the router is built (once per API version
   that serves the model, `label` its label: see
   [Versioned APIs](#versioned-apis)). It also governs the model (below).
@@ -524,14 +529,13 @@ def destroy_article(request, pk: str, obj):
   route's object check given as `check_stored=` on that row (above,
   `stored_check`: what `rbac_load` checked of the row as it loaded it,
   checked again where the row is now, in case another request moved it
-  meanwhile), runs the
-  workflow check against the stored and the proposed state, then copies
-  the stored fields onto `instance` (dropping its cached related objects;
-  a write refused before `save` leaves `instance` as you passed it, while
-  one refused after it, by scoped-rbac's post-save check or
-  `CheckedBodyMismatch`, is rolled back in the database but not on
-  `instance`) and runs
-  scoped-rbac's `save_checked` under `authorizing_write`, and your `save`.
+  meanwhile), runs the workflow check against the stored and the proposed
+  state, then copies the stored fields onto `instance` (dropping its cached
+  related objects; a write refused before `save` leaves `instance` as you
+  passed it, while one refused after it, by scoped-rbac's post-save check
+  or `CheckedBodyMismatch`, is rolled back in the database but not on
+  `instance`) and runs scoped-rbac's `save_checked` under
+  `authorizing_write`, and your `save`.
   Both states are read from the stored row (the proposed one from a copy of
   it with `values` set), never from `instance`: `state_of` and
   `contexts_for` see stored fields and relations only, not a queryset
@@ -570,7 +574,9 @@ def destroy_article(request, pk: str, obj):
   `delete_checked` locks the row the same way
   (a 404 when another request deleted it meanwhile, and no signal), runs
   its `check_stored=` on it, and sends
-  `scrud_post_delete` on commit, with the `user`.
+  `scrud_post_delete` on commit, with the `user`. `check_stored=` is for
+  an update or a delete: passed to a create (`instance` `None`, no stored
+  row to check) it is a `TypeError`, never skipped.
 * Per-transition grants (conditioned on `scrud_workflow`) work because the
   router wraps its request and object checks with `covering` and `covered`,
   which run them inside `authorizing_write`: a grant conditioned on
@@ -595,7 +601,8 @@ def destroy_article(request, pk: str, obj):
   `scrud_django.core.transitions.checked_save(Model)`. As for a resource,
   `QuerySet.update()`, `bulk_create()` and `bulk_update()` send no signals and
   are not logged. The model's `state_of` and `contexts_for` run on every such
-  save too: one that raises fails it (in the admin, say).
+  save too: one that raises, or a `contexts_for` giving other than `str`
+  contexts, fails it (in the admin, say).
 * Deletes are not checked against the workflow, only authorized (follow-up
   `delete-no-workflow-check`).
 * The router is written by hand because scoped-rbac 0.12.1's `crud_router`
@@ -827,7 +834,8 @@ def posts_v2(ctx):
 ```
 
 `manage.py check` reports what one version, or the versions together, would
-serve wrongly (each an Error but W011, with Django's `urls` tag):
+serve wrongly (each an Error, except the Warning `W011`; all with Django's
+`urls` tag):
 
 * `scrud_django.E010`: a version's namespace included more than once in the
   same full namespace;
@@ -852,10 +860,9 @@ serve wrongly (each an Error but W011, with Django's `urls` tag):
   root `$ref`, percent-encoded pointers too) and reads an Enum's type as
   its JSON type (a `str` Enum is a string, an `int` Enum an integer;
   `rbac_context` reached by several models of a union has all their
-  types); a
-  schema it cannot read (a class, what is not a JSON Schema object, a
-  `$ref` pointing at nothing) is reported as an E018 too, naming the type
-  and the version;
+  types); a schema it cannot read (a class, what is not a JSON Schema
+  object, a `$ref` pointing at nothing) is reported as an E018 too, naming
+  the type and the version;
 * `scrud_django.W011` (a Warning): a document callable that raised a
   database error (`django.db.DatabaseError`) when the checks called it,
   naming the type, the version and the exception; E018 leaves that version
@@ -1218,6 +1225,9 @@ def legacy_posts(workflow):
   resolved (scoped-rbac's `resolve_user`), the write authorized in the
   contexts `values` writes (`rbac_context`), inside `covering` (so a grant
   conditioned on `scrud_workflow` allows it and the workflow check decides).
+  A create is authorized again where the row lands, as `save_checked`'s is
+  (above): the method must be allowed on the saved row in its
+  `contexts_for` (`AccessDenied` otherwise, rolled back).
   Then, in one transaction, for an update: the row read again and locked,
   and `write`'s own object check, the PUT on that freshly read row in its
   contexts; then what `save_checked` does: the workflow check against the

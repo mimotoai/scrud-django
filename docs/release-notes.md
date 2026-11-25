@@ -48,6 +48,16 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `instance` also loses its cached related objects and prefetches before
   `save`, so an edit made to a cached related object is not saved through
   it.
+* **A governed model's `contexts_for` must give `str` contexts.** A
+  `contexts_for` (the model's own, or scoped-rbac's `object_contexts` by
+  default) giving anything but a `str` (one context) or an iterable of `str`
+  (`None` items allowed, as `object_contexts` gives a nullable
+  `rbac_context`), such as `[ctx, 5]`, whose non-`str` items the workflow
+  check read as contexts no policy names, is a `TypeError` naming the
+  model: on `ModelWorkflow`'s checked saves, on the object checks of
+  `write` and `delete`, and on a save outside the check (a plain
+  `.save()`, the admin, a script), which used to save and log, as it fails
+  one whose `contexts_for` raises.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -149,10 +159,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `None` `SCRUD_UI` is `{}`); and several scrud APIs, one of them a
   version, with no `API_VERSION`. Its pages and the studio then answer
   404, its embeds refuse and its branch prefixes find no API base: it
-  never reads through another API than the one named. `scrud_django_ui.E003` reports each case
-  (for a version routed under several namespaces, pointing at
-  `scrud_django.E014`). One scrud API, or several unversioned ones only,
-  need no setting and bind as before.
+  never reads through another API than the one named.
+  `scrud_django_ui.E003` reports each case (for a version routed under
+  several namespaces, pointing at `scrud_django.E014`). One scrud API, or
+  several unversioned ones only, need no setting and bind as before.
   The UI looks for a type's routes with `scrud_django.ui.conf.ui_route_name`
   and `ui_reverse`; `ui_api()` gives the binding
   (`scrud_django.ui.conf.UNBOUND` for none) that `ui_namespace()` and
@@ -243,8 +253,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 * **`CheckedBodyMismatch` keeps its diagnosis apart.** Its `detail`, its
   `str()`, its `args` (so its `repr()`) and DRF's view of it (`as_drf`,
-  DRF's own exception handler) are its generic `default_detail`, which scrud's error handlers answer as
-  the problem's `detail` on either front end and in the UI's notices. The
+  DRF's own exception handler) are its generic `default_detail`, which
+  scrud's error handlers answer as the problem's `detail` on either front
+  end and in the UI's notices. The
   diagnosis, naming the model, the primary key, the type IRI and the
   differing fields, is on `CheckedBodyMismatch.diagnosis` (the
   constructor's first argument) and is logged once at ERROR on the
@@ -288,7 +299,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   skips a created object with no `rbac_context` or `rbac_contexts` of its
   own, so a create was authorized only in the contexts the body named. The
   request's method is now required on the saved object in
-  `contexts_for(obj)` (`AccessDenied` otherwise, rolled back). Follow-up
+  `contexts_for(obj)` (`AccessDenied` otherwise, rolled back): a create
+  that 0.18.0 accepted for want of that check is refused. It is listed
+  here, not under Breaking, as it closes an authorization gap. Follow-up
   `scoped-rbac-create-recheck-skips-contexts-for`.
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
@@ -308,18 +321,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **The studio bound to an API version serves that version's types only.**
   Its type pages for a type only another API serves (an unversioned one
   beside the version) answered 200; they answer 404, as the UI's pages do,
-  and its type browser no longer lists such a type.
-* **A governed model's `contexts_for` gives `str` contexts or fails
-  closed.** `ModelWorkflow`'s checked saves, and the object checks of its
-  `write` and `delete`, raise `TypeError`, naming the model, for a
-  `contexts_for` giving anything but a `str` (one context) or an iterable
-  of `str` (`None` items allowed, as scoped-rbac's `object_contexts` gives
-  a nullable `rbac_context`), such as `[ctx, 5]`, whose non-`str` items the
-  workflow check read as contexts no policy names.
-* **A save of a governed model that skipped the workflow check reads its
-  contexts as the check does.** A `contexts_for` giving a bare `str` is
-  logged in that one context, not one per character; one giving no `str`
-  contexts fails the save (`TypeError`), as one that raises does.
+  and its type browser lists only the types the UI serves in the version
+  (so it hides a type the UI refuses, a custom `viewset_class` say). Outside
+  a version binding the studio is unchanged.
+* **A bare `str` from a governed model's `contexts_for` is one context.**
+  The workflow check, a create's authorization and a save that skipped the
+  check (logged) read it as one context, not one per character.
 * **`api_route_name` and `api_reverse` find a nested API's routes.** Given
   a request an API serves under an outer namespace (`/x/v2/...` in
   `x:scrud-v2`, or an unversioned API in `a:b:inner`), they answer the name

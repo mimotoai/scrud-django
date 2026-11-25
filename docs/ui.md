@@ -87,7 +87,11 @@ SCRUD_UI = {"API_VERSION": "v2"}
 Its pages, embeds, branch prefixes and the studio then read through that
 version and link into it alone, at its full namespace (outer includes
 included), so the version must serve the UI's own types (`ui_types=True`,
-the default). Unset, the UI binds to the one scrud API the URLconf routes,
+the default). Bound to a version, the studio's type pages and its type
+browser serve and list only that version's types: a type only another API
+serves, or one the UI refuses (a custom `viewset_class`, below), answers 404
+and is not listed; outside a version binding the studio serves every
+registered type. Unset, the UI binds to the one scrud API the URLconf routes,
 versioned or not: a project with a single API needs no setting. The system
 check `scrud_django_ui.E003` is an error when the UI cannot bind:
 
@@ -1822,8 +1826,9 @@ user may select (else 404, the same for every cause; the push preview instead
 needs `GET` on each of its two branches, [below](#what-a-push-will-change)),
 and an item or conflict on a row the item's own read check allows. The type
 catalog checks nothing: it lists every registered type, as the type browser
-does outside a version binding, and reading a type's items is checked where they are read. Packaged
-[layer](#packaged-ui-layers) items are public. The bootstrap studio's strip and picker read the same functions
+does outside a version binding, and reading a type's items is checked where
+they are read. Packaged [layer](#packaged-ui-layers) items are public. The
+bootstrap studio's strip and picker read the same functions
 (`scrud_django.ui.studio.page`), so they agree on the items, changes and
 branches, but not on conflicts: the strip lists every conflict a pull recorded
 on the branch (its `conflicts` field, which a user who may GET the branch reads
