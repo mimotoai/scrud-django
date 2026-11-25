@@ -13,6 +13,7 @@ never another version's; building a version again forgets what it no
 longer serves."""
 
 import dataclasses
+import functools
 import importlib
 import logging
 
@@ -700,3 +701,128 @@ def test_rebuilding_a_label_forgets_what_it_no_longer_serves(monkeypatch, govern
     assert type_options(TAG, version=label) is tags_spec.options
     assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other", label]
     assert list(transitions._CONFLICTS[Post]) == [label]
+
+
+class _Guard:
+    """A check bound to a role: an object without an ``__eq__`` of its own,
+    so one guard equals only itself."""
+
+    def __init__(self, role):
+        self.role = role
+
+    def check(self, request, resource_type, body, context):
+        return self.role == "admin"
+
+
+@dataclasses.dataclass(frozen=True)
+class _EqualGuard:
+    """`_Guard` with value equality: two guards of one role are one."""
+
+    role: str
+
+    def check(self, request, resource_type, body, context):
+        return self.role == "admin"
+
+
+def test_a_bound_hooks_object_counts(monkeypatch):
+    iri = "tests://Bound"
+    # Bound methods proxy their function's name, code and closure: their
+    # objects are compared too, so a version cannot weaken the check by
+    # binding it to another object.
+    _empty_registries(monkeypatch)
+    register_type_options(
+        iri, TypeOptions(checks=(_Guard("admin").check,)), slug="bound"
+    )
+    with pytest.raises(ImproperlyConfigured):
+        register_type_options(
+            iri,
+            TypeOptions(checks=(_Guard("anyone").check,)),
+            slug="bound",
+            version="r1",
+        )
+    # Nor an equal-looking one of another object without value equality.
+    with pytest.raises(ImproperlyConfigured):
+        register_type_options(
+            iri,
+            TypeOptions(checks=(_Guard("admin").check,)),
+            slug="bound",
+            version="r1",
+        )
+    assert types._VERSIONED_OPTIONS == {}
+    # The same object's method (a new bound method each access) is the same
+    # hook; so is an equal object's.
+    _empty_registries(monkeypatch)
+    guard = _Guard("admin")
+    register_type_options(iri, TypeOptions(checks=(guard.check,)), slug="bound")
+    register_type_options(
+        iri, TypeOptions(checks=(guard.check,)), slug="bound", version="r1"
+    )
+    _empty_registries(monkeypatch)
+    register_type_options(
+        iri, TypeOptions(checks=(_EqualGuard("admin").check,)), slug="bound"
+    )
+    register_type_options(
+        iri,
+        TypeOptions(checks=(_EqualGuard("admin").check,)),
+        slug="bound",
+        version="r1",
+    )
+    with pytest.raises(ImproperlyConfigured):
+        register_type_options(
+            iri,
+            TypeOptions(checks=(_EqualGuard("anyone").check,)),
+            slug="bound",
+            version="r2",
+        )
+    # E016 compares versions' hooks the same way.
+    admin_spec = registration.json_resource_type_spec(
+        iri, "bound", checks=(_Guard("admin").check,)
+    )
+    anyone_spec = registration.json_resource_type_spec(
+        iri, "bound", checks=(_Guard("anyone").check,)
+    )
+    assert "options" in registration.representation_differences(admin_spec, anyone_spec)
+    # A hook with no code of its own (a partial, a callable object) is one
+    # only with itself.
+    _empty_registries(monkeypatch)
+    register_type_options(
+        iri, TypeOptions(checks=(functools.partial(_deny),)), slug="bound"
+    )
+    with pytest.raises(ImproperlyConfigured):
+        register_type_options(
+            iri,
+            TypeOptions(checks=(functools.partial(_deny),)),
+            slug="bound",
+            version="r1",
+        )
+    # A closure over a mutable object is compared by its value when it
+    # registers: accepted while equal (it may diverge later).
+    _empty_registries(monkeypatch)
+    register_type_options(iri, TypeOptions(checks=(_denying(["admin"]),)), slug="bound")
+    register_type_options(
+        iri, TypeOptions(checks=(_denying(["admin"]),)), slug="bound", version="r1"
+    )
+
+
+@pytest.mark.django_db
+def test_inside_a_version_an_unversioned_slug_resolves_by_iri(monkeypatch):
+    _empty_registries(monkeypatch)
+    monkeypatch.setattr(types, "_TYPE_SLUGS", set())
+    monkeypatch.setattr(services, "services", {})
+    monkeypatch.setattr(services, "versioned", {})
+    first, unversioned = "tests://SlugFirst", "tests://SlugUnversioned"
+    # A version stores its type's row with the slug ``things`` first; then
+    # an unversioned API serves another type as ``things``: two rows of the
+    # slug, the version's the older.
+    registration.json_resource_type_spec(first, "things").register(version="pv1")
+    registration.json_resource_type_spec(unversioned, "things").register()
+    assert ResourceType.objects.filter(slug="things").count() == 2
+    with serving_as("pv1"):
+        assert registration.get_resource_type_for("things").type_uri == first
+    # Another version reads the unversioned slug by its type's IRI, never
+    # the older row of the slug.
+    with serving_as("pv2"):
+        found = registration.get_resource_type_for("things")
+        assert found.type_uri == unversioned
+        found = registration.get_resource_type_for("things", using="default")
+        assert found.type_uri == unversioned

@@ -2717,3 +2717,28 @@ reverses its links (a list with no arguments, an item with its key alone),
 as under a prefix that captures a path parameter
 (`tests/test_versioned_api.py::test_a_version_whose_type_routes_do_not_reverse_is_an_error`).
 An own-model router's route names are the app's and are not reversed.
+
+<a id="unversioned-slug-column-ambiguity"></a>
+## unversioned-slug-column-ambiguity: outside any API version, a slug is read by the slug column, which can name another type's row
+
+`registration.get_resource_type_for(slug)` outside any API version (an
+unversioned ninja API, the DRF routes) reads
+`ResourceType.objects.filter(slug=slug)`, the latest revision, oldest row
+first. The slug column is not unique: a row keeps the slug of its type's
+first registration, and an API version may serve its type under a slug
+an unversioned API later uses for another type. The unversioned type's
+routes then read the version's type's row (the older row of the slug),
+validating and storing their writes against the other type's schema.
+This predates API versions (two types stored with one slug), but versions
+make it reachable by configuration alone. Inside a version, such a slug
+is read by its type's IRI (`scrud_django.core.types.unversioned_type_iri`,
+`tests/test_versioned_registries.py::test_inside_a_version_an_unversioned_slug_resolves_by_iri`);
+outside any version it is not. Fix: outside a version, read a slug an
+unversioned registration names (`core.types._SLUG_IRIS`) by its IRI,
+keeping the slug column for a slug no registration in this process names
+(rows registered by another process, built-in types), and consider an
+`E0xx` check for two registered types whose rows share a slug. Test:
+register `json_resource_type_spec("tests://A", "things")` for a version
+(its row first), then `json_resource_type_spec("tests://B", "things")`
+unversioned; outside any version, `get_resource_type_for("things")` should
+answer B's row (it answers A's).

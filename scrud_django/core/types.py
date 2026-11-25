@@ -308,10 +308,36 @@ def _cells(hook):
 
 def _same_hook_values(old, new) -> bool:
     """Whether two hooks are one by name and by the values they close over
-    and default to (a URLconf imported again builds new, equal closures)."""
+    and default to (a URLconf imported again builds new, equal closures).
+
+    A bound method (one with a ``__self__``, which proxies its function's
+    name, code and closure) is one hook with another only when both are
+    bound to the same object (``is``, else ``==``) and their functions
+    (``__func__``) are one: ``Guard("admin").check`` is not
+    ``Guard("anyone").check``. A built-in method without ``__func__`` is
+    compared with ``==``.
+
+    Known limits: a closure over a mutable object is accepted while the
+    objects are equal, and may diverge afterwards (they are compared once,
+    at registration); a hook closing over a closure built afresh (a nested
+    hook) compares unequal to the one a URLconf imported again builds, as
+    functions compare by identity, so a registration compared with it is
+    refused, or logged, as a different hook."""
     if old is new:
         return True
     try:
+        old_self = getattr(old, "__self__", _EMPTY)
+        new_self = getattr(new, "__self__", _EMPTY)
+        if old_self is not _EMPTY or new_self is not _EMPTY:
+            if old_self is _EMPTY or new_self is _EMPTY:
+                return False
+            if old_self is not new_self and not bool(old_self == new_self):
+                return False
+            old_func = getattr(old, "__func__", None)
+            new_func = getattr(new, "__func__", None)
+            if old_func is None or new_func is None:
+                return bool(old == new)
+            return _same_hook_values(old_func, new_func)
         return (
             getattr(old, "__module__", None) == getattr(new, "__module__", None)
             and getattr(old, "__qualname__", None) == getattr(new, "__qualname__", None)
@@ -351,12 +377,18 @@ def _identical(x, y) -> bool:
 
 def _same_hook_code(old, new) -> bool:
     """Whether two hooks are one by name, by the values they close over and
-    default to, and by their code (`_same_hook_values`, and equal code
-    objects): a URLconf imported again builds new, equal closures, while
-    two functions of one name (two lambdas) are not one hook."""
-    return _same_hook_values(old, new) and getattr(old, "__code__", None) == getattr(
-        new, "__code__", None
-    )
+    default to (a bound method's by its object too), and by their code
+    (`_same_hook_values`, and equal code objects): a URLconf imported again
+    builds new, equal closures, while two functions of one name (two
+    lambdas) are not one hook. A hook with no code (a callable object, a
+    ``functools.partial``, a built-in) is one only with itself."""
+    if old is new:
+        return True
+    if not _same_hook_values(old, new):
+        return False
+    old_code = getattr(getattr(old, "__func__", old), "__code__", None)
+    new_code = getattr(getattr(new, "__func__", new), "__code__", None)
+    return old_code is not None and new_code is not None and old_code == new_code
 
 
 def _stored(options: TypeOptions) -> bool:

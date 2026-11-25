@@ -351,8 +351,9 @@ def _settle(model, served):
     With none left, `model` is no longer governed; with only an unversioned
     one, it is governed unversioned, as before versions."""
     if not served or list(served) == [None]:
-        _SERVED_BY.pop(model, None)
+        # The conflicts first: `state_conflicts` reads `_SERVED_BY` of each.
         _CONFLICTS.pop(model, None)
+        _SERVED_BY.pop(model, None)
         if served:
             _GOVERNED[model] = served[None]
         else:
@@ -378,7 +379,11 @@ def version_built(label: str) -> None:
     what it registers now is noted for its next build. A registration made
     again since (a router factory's, or one made before the build) is
     kept, in its place: a version built again (its URLconf imported again)
-    keeps governing what it still serves."""
+    keeps governing what it still serves. A ``govern(version=label)`` (a
+    ``workflow_check(version=label)``) made once, outside the URLconf, is
+    forgotten by the version's next build: the documented pattern makes it
+    inside the version's router factory (``version=ctx.version``), which
+    every build calls."""
     with _VERSIONED_LOCK:
         for model, entry in _BUILT_BY.get(label, {}).items():
             served = _SERVED_BY.get(model)
