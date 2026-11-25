@@ -155,13 +155,24 @@ class ModelWorkflow:
         transaction on the model's write database.
 
         For an update the row is first read again on that database with
-        ``select_for_update()``, its stored values set on `instance` and
-        `instance`'s cached related objects and prefetches dropped, so that
-        the check and the save start from the current row, held until the
-        write commits, not from the one the route loaded before the
-        transaction (a write committed meanwhile is not reverted);
-        ``scoped_rbac.access.ObjectNotFound`` (404) when it was deleted
-        meanwhile.
+        ``select_for_update()``, held until the write commits, as a fresh
+        instance (the stored row); ``scoped_rbac.access.ObjectNotFound``
+        (404) when it was deleted meanwhile. Every input of the workflow
+        check is read from that stored row, never from `instance`: the
+        prior state and contexts are ``state(stored)`` and
+        ``contexts_for(stored)``, the proposed ones those of a copy of the
+        stored row with `values` set, and the 404-or-400 choice of a
+        refusal is made on the stored row in its stored contexts. So
+        `state_of` and `contexts_for` see the row's stored fields and
+        relations only: not a queryset annotation, a cached related object
+        or a plain attribute (an ``rbac_contexts``, say) of the route's
+        `instance`, nor a value the route set on it outside `values`. Of
+        `instance`, the write takes `values` and `save` only. `instance` is
+        then given the stored column values, and loses its cached related
+        objects and prefetches, before `save` runs (a write committed
+        meanwhile is not reverted; an edit the route made to a cached
+        related object is not saved through `instance`: save the relation
+        itself).
 
         It makes no RBAC object check of the stored row: a route calling it
         authorizes the row itself, as ``tests.own_models``' routes do with
@@ -170,8 +181,9 @@ class ModelWorkflow:
         on the locked row. Then:
 
         1. the workflow check (``core.workflow.workflow_check``) of a
-           `Create`, or an `Update` from ``state(instance)``, of
-           ``state(<instance, or a new model instance, with values set>)``:
+           `Create`, or an `Update` from ``state(stored)``, of
+           ``state(<a copy of the stored row, or a new model instance, with
+           values set>)``:
            a ``WorkflowTransitionError`` (or a subclass) when it is invalid
            or not authorized, hidden (``HiddenWorkflowTransitionError``) for a
            requester who may not read the stored row (``http.GET`` on the
@@ -239,34 +251,38 @@ class ModelWorkflow:
             # The request's user acts for the save and for what the
             # receivers of scrud_post_save save.
             with acting_as(request_actor(request)), transaction.atomic(using=db):
+                # Every input of the workflow check comes from the row as
+                # stored (`current`, read again under the lock), never from
+                # the caller's instance: of it, only `values` and `save`.
+                current = None
                 if instance is not None:
                     current = self._lock_current(instance, db)
                     if check_stored is not None:
                         check_stored(current)
-                applied = model() if instance is None else copy.copy(instance)
+                applied = model() if current is None else copy.copy(current)
                 for name, value in values.items():
                     setattr(applied, name, value)
                 proposed = state_of(applied)
                 contexts_after = list(contexts_for(applied))
-                if instance is None:
+                if current is None:
                     prior = None
                     contexts_before = []
                     write = Create(proposed, contexts_after=contexts_after)
                 else:
-                    prior = state_of(instance)
-                    contexts_before = list(contexts_for(instance))
+                    prior = state_of(current)
+                    contexts_before = list(contexts_for(current))
                     write = Update(
                         prior,
                         proposed,
                         readable=lambda: access.may_read(
-                            request, self.iri, instance, contexts_before
+                            request, self.iri, current, contexts_before
                         ),
-                        stored_pk=instance.pk,
+                        stored_pk=current.pk,
                         contexts_before=contexts_before,
                         contexts_after=contexts_after,
                     )
                 decision = check_write(request, type_iri=self.iri, write=write)
-                stored_pk = None if instance is None else instance.pk
+                stored_pk = None if current is None else current.pk
                 with (
                     authorizing_write(
                         request,
@@ -382,7 +398,8 @@ class ModelWorkflow:
         parent loaded before, or changed by the route, is read again from
         the database when the workflow next reads it); return the row as
         read, a fresh instance with no cache and no attribute of the
-        caller's, which the object check of `write` and `delete` reads.
+        caller's, which the object check of `write` and `delete` and every
+        input of `save_checked`'s workflow check read.
         ``access.ObjectNotFound`` when it is gone."""
         model = self.model
         try:
@@ -494,9 +511,13 @@ class ModelWorkflow:
         passes one read before another write moved the row, is checked on
         where the row is. The lock is taken before the object check, so no
         write can move the row between the check and the save (a request
-        refused there has held the lock for one query). `instance` is
-        given the stored column values and loses its cached related
-        objects before the save, so `values` are all the write changes.
+        refused there has held the lock for one query). The workflow check
+        reads the same stored row (`save_checked`): `state_of` and
+        `contexts_for` see its stored fields and relations only, never an
+        annotation or attribute of `instance`. `instance` contributes
+        `values` and `save` only: it is given the stored column values and
+        loses its cached related objects before the save, so `values` are
+        all the write changes.
 
         Every check reads a copy of `request` whose method is ``"POST"`` (a
         create) or ``"PUT"`` (an update), as scoped-rbac's post-save check

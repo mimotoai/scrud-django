@@ -11,7 +11,10 @@ from scoped_rbac import access
 
 from scrud_django.core import transitions
 from scrud_django.core.versions import serving_as
-from scrud_django.exceptions import WorkflowTransitionError
+from scrud_django.exceptions import (
+    HiddenWorkflowTransitionError,
+    WorkflowTransitionError,
+)
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 
 from .fixtures import assign_role
@@ -481,3 +484,122 @@ def test_a_write_and_delete_of_a_relation_contexted_row_are_allowed_where_it_is(
     obj = prepare(item)
     item_workflow.delete(_request(user, "delete"), instance=obj)
     assert not ChecklistItem.objects.filter(pk=item.pk).exists()
+
+
+#: A strict workflow policy of posts in "b": a draft, with no transition
+#: out of it. `tests.versioned.POST_POLICY` (the `post_policy` fixture)
+#: lets "a" publish a titled draft.
+STRICT_B = {
+    "resource_type": POST,
+    "rbac_context": "b",
+    "initial_states": {"draft": 'state == "draft"'},
+    "states": {},
+    "transitions": {},
+}
+
+#: Whether the route's instance carries a stray ``rbac_contexts``
+#: attribute naming "a": the answer is the same either way.
+STRAY = pytest.mark.parametrize("stray", [False, True], ids=["plain", "stray-attr"])
+
+
+def _strict_b():
+    from scrud_django.registration import ResourceRegistration
+
+    return ResourceRegistration.register(STRICT_B, "workflow-policies")
+
+
+def _loaded_post(post, stray):
+    """`post` as a route loads it, with a stray ``rbac_contexts = ["a"]``
+    when `stray`."""
+    obj = Post.objects.get(pk=post.pk)
+    if stray:
+        obj.rbac_contexts = ["a"]
+    return obj
+
+
+def _refused_by_the_workflow(workflow, user, post, values, stray):
+    """`values` written to `post` by `user`, refused by the workflow: the
+    error raised (a ``WorkflowTransitionError``, never the 500 of a
+    ``CheckedBodyMismatch``)."""
+    obj = _loaded_post(post, stray)
+    with pytest.raises(WorkflowTransitionError) as raised:
+        workflow.write(
+            _request(user, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    return raised.value
+
+
+@pytest.mark.django_db
+@VERSIONED
+@STRAY
+def test_the_stored_contexts_policy_refuses_a_move_whatever_the_instance_says(
+    served, post_policy, received, stray
+):
+    # The user may write in "a" and "b". Leaving "b" for "a" while
+    # publishing is checked by "b"'s strict policy, which the row is
+    # stored under, not by "a"'s, which a stray rbac_contexts on the
+    # instance names.
+    _strict_b()
+    workflow = _v0_workflow()
+    writes = {**READ, "http.PUT": [POST]}
+    user = user_with((writes, "a"), (writes, "b"))
+    post = _stored("t", "b")
+    before = list(_row(post))
+    values = {"state": "published", "rbac_context": "a"}
+    _refused_by_the_workflow(workflow, user, post, values, stray)
+    assert list(_row(post)) == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@STRAY
+def test_a_stray_attribute_gives_the_answer_the_stored_row_gives(
+    served, post_policy, received, stray
+):
+    # No move: the publish of a titled draft stored in "b" is "b"'s
+    # strict policy's to refuse, a clean 400, with or without the stray
+    # attribute (with it, the check used to decide in "a" and the
+    # checked-body check then refused the save with a 500).
+    _strict_b()
+    workflow = _v0_workflow()
+    writes = {**READ, "http.PUT": [POST]}
+    user = user_with((writes, "a"), (writes, "b"))
+    post = _stored("t", "b")
+    before = list(_row(post))
+    error = _refused_by_the_workflow(
+        workflow, user, post, {"state": "published"}, stray
+    )
+    assert not isinstance(error, HiddenWorkflowTransitionError)
+    assert list(_row(post)) == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@STRAY
+@pytest.mark.parametrize("reads_b", [False, True], ids=["unreadable", "readable"])
+def test_a_refusals_hiding_is_decided_on_the_stored_row(
+    served, post_policy, received, stray, reads_b
+):
+    # The user may update posts in "b", and read them only in "a" (and,
+    # with reads_b, in "b"). "b"'s strict policy refuses the publish: the
+    # refusal is hidden (404) from a user who may not read the stored row,
+    # a 400 otherwise, whatever contexts the instance names.
+    _strict_b()
+    workflow = _v0_workflow()
+    grants = [(READ, "a"), ({"http.PUT": [POST]}, "b")]
+    if reads_b:
+        grants.append((READ, "b"))
+    user = user_with(*grants)
+    post = _stored("t", "b")
+    before = list(_row(post))
+    error = _refused_by_the_workflow(
+        workflow, user, post, {"state": "published"}, stray
+    )
+    assert isinstance(error, HiddenWorkflowTransitionError) is not reads_b
+    assert list(_row(post)) == before
+    assert received == []

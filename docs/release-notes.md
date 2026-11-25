@@ -29,6 +29,20 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   What a checked save guarantees is that the checked values are saved,
   field by field as the field stores them, and that the transitions are the
   authorized ones. See the README's "Your own models with workflow (ninja)".
+* **`ModelWorkflow.save_checked` reads the workflow state from the stored
+  row, not from the route's instance.** The prior state and contexts, the
+  proposed ones (a copy of the stored row with `values` set) and the
+  404-or-400 choice of a refusal are read from the row as read again under
+  the lock. Before, they were read from the route's `instance` once the
+  stored columns had been copied onto it, so a cached related object, a
+  plain attribute (an `rbac_contexts` the route set, which scoped-rbac's
+  `object_contexts` reads before the column) or a queryset annotation could
+  decide the transition: a move out of a context whose policy refuses it
+  could be checked under another context's policy. `state_of` and
+  `contexts_for` now see stored fields and relations only; one that reads
+  an annotation of the route's queryset fails. `instance` also loses its
+  cached related objects and prefetches before `save`, so an edit made to
+  a cached related object is not saved through it.
 * **Within a versioned API a failed reverse never falls back to another
   API's route.** A link a version emits (an `href`, `Location`, a `Link`,
   the catalog, an HTTP Schema Resource, a workflow policy's URL) is

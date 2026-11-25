@@ -498,11 +498,17 @@ def destroy_article(request, pk: str, obj):
 ```
 
 * `save_checked` runs the whole write in one transaction: for an update it
-  locks the stored row (`select_for_update`) and copies the row's stored fields
-  onto `instance`, then runs the workflow check against the stored and the
-  proposed state, scoped-rbac's `save_checked` under `authorizing_write`, and
-  your `save`. So a router must pass every change through `values` and `save`:
-  a field set on the instance beforehand is overwritten. The transaction
+  reads the stored row again, locked (`select_for_update`), and copies its
+  stored fields onto `instance` (dropping its cached related objects), then
+  runs the workflow check against the stored and the proposed state,
+  scoped-rbac's `save_checked` under `authorizing_write`, and your `save`.
+  Both states are read from the stored row (the proposed one from a copy of
+  it with `values` set), never from `instance`: `state_of` and
+  `contexts_for` see stored fields and relations only, not a queryset
+  annotation or a plain attribute of `instance`. So a router must pass
+  every change through `values` and `save`: a field set on the instance
+  beforehand is overwritten, and an edit to a cached related object is not
+  saved through it (save the relation itself). The transaction
   commits, and `scrud_post_save` and the `SCRUD_WORKFLOW_ACTIONS` for the IRI
   run on commit, with `sender` the model class, `instance`, `resource_type_uri`
   the IRI, `using` the write's database, `user` and `prior_content`, and
@@ -1119,17 +1125,24 @@ def legacy_posts(workflow):
   and `delete`'s, not `save_checked`'s or `delete_checked`'s: a route that
   calls `save_checked` or `delete_checked` directly must still authorize
   the row itself (scoped-rbac's `rbac_load`, as the own-model router above
-  does; follow-up `own-model-load-to-lock-race`). They read the row as
-  stored, never your `instance`: an instance the route changed first (its
-  `rbac_context`, a cached parent a `contexts_for` of your own reads, an
-  `rbac_contexts` attribute), or read before another write moved the row,
-  is checked where the row is. The lock is taken before the check, so no
-  write moves the row between the check and the save. Your `instance` is
-  given the stored column values and loses its cached related objects
-  before your `save`, so `values` are all the write changes. The checks
-  read a copy of `request` with that method; `request` itself is left as
-  it was. So scoped-rbac's
-  record of the objects `save_checked` saved lands on the copy: a
+  does; follow-up `own-model-load-to-lock-race`). The lock is taken
+  before the check, so no write moves the row between the check and the
+  save. Every check `write` and `delete` make, RBAC and workflow, reads the
+  row as stored, read again under the lock, never your `instance`: an
+  instance the route changed first (its `rbac_context`, a cached parent a
+  `contexts_for` of your own reads, an `rbac_contexts` attribute), or read
+  before another write moved the row, is checked where the row is and in
+  the state it is stored in.
+  So `state_of` and `contexts_for` see the row's stored fields and
+  relations only, not a queryset annotation or a plain attribute of your
+  `instance`; this holds for `save_checked` called directly too. Your
+  `instance` contributes `values` and your `save` only: it is given the
+  stored column values and loses its cached related objects before your
+  `save`, so `values` are all the write changes, and an edit you made to a
+  cached related object is not saved through it (save the relation
+  yourself). The checks read a copy of `request` with that method;
+  `request` itself is left as it was. So scoped-rbac's record of the
+  objects `save_checked` saved lands on the copy: a
   hand-written route that also loads the row with scoped-rbac's `rbac_load`
   under scrudful does not see that record on its own request, so when the
   write moved the row out of what the user may read, scrudful's reload
