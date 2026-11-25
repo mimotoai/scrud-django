@@ -770,11 +770,12 @@ A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
   input_schema=None)`: the type's JSON Schema and JSON-LD context as this
   version generates them (each a mapping, or a callable of no arguments
   returning one, called when served, and the schemas also when the system
-  checks run: a callable that raises there, say for want of a table
-  `migrate` has not created yet, is `scrud_django.W011`), and the JSON
-  Schema of the body it accepts (`input_schema`, never served: what
-  `scrud_django.E018` compares, falling back to `schema`). Call it from the factory: a version serves them
-  under the slug of the prefix the router is mounted at (below);
+  checks run: a callable that raises a database error there, say for want
+  of a table `migrate` has not created yet, is `scrud_django.W011`), and
+  the JSON Schema of the body it accepts (`input_schema`, never served:
+  what `scrud_django.E018` compares, falling back to `schema`). Call it
+  from the factory: a version serves them under the slug of the prefix the
+  router is mounted at (below);
 * `ctx.schema_link(iri)` and `ctx.context_link(iri)`: `@scrudful`'s
   `schema_link_or_func` and `context_link_or_func` naming those documents
   (an unversioned API's are scoped-rbac's global `semantic/` documents, as
@@ -855,9 +856,10 @@ serve wrongly (each an Error but W011, with Django's `urls` tag):
   schema it cannot read (a class, what is not a JSON Schema object, a
   `$ref` pointing at nothing) is reported as an E018 too, naming the type
   and the version;
-* `scrud_django.W011` (a Warning): a document callable that raised when
-  the checks called it, naming the type, the version and the exception;
-  E018 leaves that version out of its comparison;
+* `scrud_django.W011` (a Warning): a document callable that raised a
+  database error (`django.db.DatabaseError`) when the checks called it,
+  naming the type, the version and the exception; E018 leaves that version
+  out of its comparison. Any other exception from the call is an E018;
 * `scrud_django.E019`: a version whose types' routes (`<slug>-list`,
   `<slug>-detail`) do not reverse within its namespace as scrud reverses its
   links (a prefix that captures a path parameter, say);

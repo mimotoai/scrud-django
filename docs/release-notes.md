@@ -223,9 +223,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   the version, never a crash of `manage.py check`; a `$ref` into a list
   (`#/allOf/0`, `#/prefixItems/1`), a self-referencing model's root
   `$ref` and a percent-encoded pointer are followed, and an Enum's type is
-  its JSON type. The check calls document callables: one that raises (a
-  table `migrate` has not created yet) is the Warning
-  `scrud_django.W011`, so `migrate` still runs.
+  its JSON type. The check calls document callables: one that raises a
+  database error (a table `migrate` has not created yet) is the Warning
+  `scrud_django.W011`, so `migrate` still runs; any other exception from
+  the call is an `E018`.
   `E019`: a routed version whose types' routes do not reverse within its
   namespace as scrud reverses its links (a prefix that captures a path
   parameter, say). `E015` reports, in practice, what involves an

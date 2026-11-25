@@ -4,6 +4,7 @@ import re
 from urllib.parse import unquote
 
 from django.core import checks
+from django.db import DatabaseError
 
 from scrud_django.conf import DefaultWorkflowPolicies
 from scrud_django.core.urls import _namespace_counts
@@ -964,9 +965,12 @@ def _json_type(kinds):
     string comparable across spellings: one type by its name, several as
     their sorted list, so ``["string", "null"]`` and ``anyOf: [{"type":
     "string"}, {"type": "null"}]`` agree; ``"[]"`` for a schema that
-    states none (``true``, ``{}``)."""
+    states none (``true``, ``{}``: it admits anything), ``"nothing"`` for
+    one that admits no type (``enum: []``, a contradictory ``allOf``)."""
     if kinds is None:
         return "[]"
+    if not kinds:
+        return "nothing"
     if len(kinds) == 1:
         return next(iter(kinds))
     return str(sorted(kinds))
@@ -1033,8 +1037,9 @@ def _listed(value):
 
 
 class _UncalledDocument(Exception):
-    """A document callable that raised when called; its message names the
-    exception."""
+    """A document callable that raised a database error (a ``DatabaseError``:
+    a table ``migrate`` has not created yet) when called; its message names
+    the exception."""
 
 
 class _UnreadableSchema(Exception):
@@ -1109,9 +1114,9 @@ def _describe_placement(found):
 
 def _placement(document):
     """The ``rbac_context`` placements of `document`; raises
-    `_UncalledDocument` when it is a callable that raises,
-    `_UnreadableSchema` when what it is (or returns) cannot be read as a
-    JSON Schema."""
+    `_UncalledDocument` when it is a callable that raises a database error,
+    `_UnreadableSchema` when it is a callable that raises anything else, or
+    when what it is (or returns) cannot be read as a JSON Schema."""
     from scrud_django.core import documents
 
     if isinstance(document, type):
@@ -1122,8 +1127,13 @@ def _placement(document):
     if callable(document):
         try:
             document = document()
-        except Exception as error:
+        except DatabaseError as error:
             raise _UncalledDocument(f"{type(error).__name__}: {error}") from error
+        except Exception as error:
+            raise _UnreadableSchema(
+                f"calling it raised {type(error).__name__}: {error}",
+                hint="Fix the callable so that it returns the JSON Schema.",
+            ) from error
     try:
         schema = documents.resolved(document)
     except Exception as error:
@@ -1184,12 +1194,13 @@ def check_rbac_context_versions(app_configs, **kwargs):
     condition reads are not checked statically. Registered with Django's
     ``urls`` tag.
 
-    The check calls document callables. One that raises (a callable
-    querying a database ``migrate`` has not created yet) is a Warning
-    (``scrud_django.W011``), not an Error, naming the type, the version
-    and the exception: that version is left out of the comparison. A
+    The check calls document callables. One that raises a database error
+    (``django.db.DatabaseError``: a callable querying a database ``migrate``
+    has not created yet) is a Warning (``scrud_django.W011``), not an
+    Error, naming the type, the version and the exception: that version is
+    left out of the comparison. One that raises anything else, and a
     document that is (or a callable returns) something other than a
-    readable JSON Schema is an E018."""
+    readable JSON Schema, is an E018."""
     from django.urls import get_resolver
 
     from scrud_django.ninja.versions import built_versions
@@ -1209,7 +1220,8 @@ def check_rbac_context_versions(app_configs, **kwargs):
             errors.append(
                 checks.Warning(
                     f"Calling the input schema (or schema) callable of the "
-                    f"type {iri} in the API version {label!r} raised {error}, "
+                    f"type {iri} in the API version {label!r} raised the "
+                    f"database error {error}, "
                     "so its rbac_context placement was not compared with "
                     "the other versions'.",
                     hint=(

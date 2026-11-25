@@ -147,8 +147,8 @@ declared and not routed), `E015` (a slug or IRI served twice in a version),
 `E016` (a stored type's specs differing across versions, or its IRI
 served as a computed type by another), `E017` (a governed model's state
 differing across versions), `E018` (`rbac_context` placed differently in
-the schemas versions generate for a type; a document callable raising when
-it calls it is the Warning `W011`) and `E019` (a version's type
+the schemas versions generate for a type; a document callable raising a
+database error when it calls it is the Warning `W011`) and `E019` (a version's type
 routes that do not reverse in its namespace) cover versions, all with
 `Tags.urls`; a stored type registered both unversioned and by a version
 must carry the same hooks in both (`ImproperlyConfigured`), and inside a

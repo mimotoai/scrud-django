@@ -86,7 +86,7 @@ class ApiContext:
         back to `schema`). Each is a mapping, or a callable of no
         arguments returning one, called each time it is served (and, for
         the schemas, by the system checks: ``scrud_django.W011`` when it
-        raises there); ``None``: none. `schema_link` and `context_link` name the first two. Call it from an own-model router factory,
+        raises a database error there); ``None``: none. `schema_link` and `context_link` name the first two. Call it from an own-model router factory,
         which ``api()`` calls with this context.
 
         A version's are its own (`scrud_django.core.documents`), served at

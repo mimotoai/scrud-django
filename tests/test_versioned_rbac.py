@@ -10,7 +10,7 @@ import enum
 
 import pytest
 from django.core import checks
-from django.db.utils import OperationalError
+from django.db.utils import OperationalError, ProgrammingError
 from pydantic import BaseModel, TypeAdapter
 
 from scrud_django.checks import (
@@ -232,6 +232,42 @@ def test_a_raising_document_callable_is_a_warning_not_an_error(served):  # noqa:
     assert warning.obj == POST, warning
     ids = {m.id for m in ran}
     assert "scrud_django.W011" in ids and "scrud_django.E018" not in ids, ran
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_any_database_error_from_a_document_callable_is_w011(served):  # noqa: F811
+    def missing_relation():
+        raise ProgrammingError('relation "posts_schema" does not exist')
+
+    with _v2_registers(input_schema=missing_relation):
+        messages = check_rbac_context_versions(None)
+    assert [m.id for m in messages] == ["scrud_django.W011"], messages
+    assert "ProgrammingError" in messages[0].msg, messages[0].msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "error",
+    [TypeError("bad arguments"), KeyError("title"), AttributeError("no attr")],
+    ids=["TypeError", "KeyError", "AttributeError"],
+)
+def test_a_document_callable_raising_another_error_is_e018(served, error):  # noqa: F811
+    # A broken callable, not a database not migrated yet: E018 must not
+    # leave the version out of its comparison silently.
+    def broken():
+        raise error
+
+    with _v2_registers(input_schema=broken):
+        messages = check_rbac_context_versions(None)
+    assert [m.id for m in messages] == ["scrud_django.E018"], messages
+    (message,) = messages
+    assert message.is_serious(), message
+    assert POST in message.msg and "'v2'" in message.msg, message.msg
+    assert f"calling it raised {type(error).__name__}: {error}" in message.msg, (
+        message.msg
+    )
 
 
 @pytest.mark.django_db
@@ -614,3 +650,22 @@ def test_one_path_reached_with_two_types_keeps_both(served, v1, v2, path):  # no
         (error,) = check_rbac_context_versions(None)
     assert error.id == "scrud_django.E018", error
     assert f"'v1': {path} (['integer', 'string'])" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "nothing",
+    [
+        {"enum": []},
+        {"type": []},
+        {"allOf": [{"type": "string"}, {"type": "integer"}]},
+    ],
+    ids=["empty-enum", "empty-type", "contradictory-allOf"],
+)
+def test_admitting_anything_and_admitting_nothing_differ(served, nothing):  # noqa: F811
+    with _input_schemas(_plain({}), _plain(nothing)):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "'v1': rbac_context ([])" in error.msg, error.msg
+    assert "'v2': rbac_context (nothing)" in error.msg, error.msg
