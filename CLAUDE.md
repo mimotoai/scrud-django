@@ -143,9 +143,11 @@ RBAC and workflow policies stay keyed by IRI, and a governed model has one
 state whatever the version (`core.transitions.govern`, `governing`).
 Unversioned `api()` keeps its registries and fallback order unchanged. The
 `checks.py` checks `E014` (a version routed under several namespaces, or
-declared and not routed), `E015` (a slug or IRI served twice in a version),
-`E016` (a stored type's specs differing across versions, or its IRI
-served as a computed type by another), `E017` (a governed model's state
+declared and not routed), `E015` (a slug or IRI served twice in a version;
+for a version built by `api()`, which refuses its own types colliding, it
+sees only collisions involving an own-model router's prefix), `E016` (a
+stored type's specs differing across versions, or its IRI served as a
+computed type by another), `E017` (a governed model's state
 differing across versions), `E018` (`rbac_context` placed differently in
 the schemas versions generate for a type; a document callable raising a
 database error when it calls it is the Warning `W011`) and `E019` (a version's type
