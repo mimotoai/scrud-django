@@ -232,19 +232,6 @@ def _etag_of(schema):
     return etag
 
 
-def _updater(obj, values):
-    """The save of an update: `values` set on `obj` (the row as
-    ``save_checked`` locked it), then saved."""
-
-    def save():
-        for name, value in values.items():
-            setattr(obj, name, value)
-        obj.save()
-        return obj
-
-    return save
-
-
 def _read_router(
     ctx, *, model, iri, schema, name, workflow=None, schema_in=None, fields=None
 ):
@@ -369,7 +356,7 @@ def _read_router(
             request,
             instance=obj,
             values=values,
-            save=_updater(obj, values),
+            save=updater(obj, values),
             queryset=queryset,
         )
 
@@ -417,6 +404,20 @@ LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
 logger = logging.getLogger(__name__)
 
 
+def updater(obj, values):
+    """The save of an update, for ``ModelWorkflow.write``'s `save`: a
+    callable that sets `values` (by model field) on `obj`, the row to
+    update, saves it and returns it."""
+
+    def save():
+        for name, value in values.items():
+            setattr(obj, name, value)
+        obj.save()
+        return obj
+
+    return save
+
+
 def _legacy_answer(status, write):
     """The legacy API's answer to `write()`: the post it returns as
     `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
@@ -445,7 +446,8 @@ def _legacy_answer(status, write):
         )
     if post is None:
         return HttpResponse(status=204)
-    return JsonResponse(PostOutV1.from_orm(post).model_dump(mode="json"), status=status)
+    body = PostOutV1.model_validate(post, from_attributes=True)
+    return JsonResponse(body.model_dump(mode="json"), status=status)
 
 
 def legacy_posts(workflow):
@@ -490,7 +492,7 @@ def legacy_posts(workflow):
                 request,
                 instance=post,
                 values=values,
-                save=_updater(post, values),
+                save=updater(post, values),
                 api_label="v0",
             ),
         )

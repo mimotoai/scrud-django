@@ -986,13 +986,27 @@ from scrud_django.exceptions import ScrudException
 from scrud_django.ninja.entry import entry
 
 from .models import Post
-from .versioned import PostInV1, PostOutV1, _updater
+from .versioned import PostInV1, PostOutV1
 
 #: The legacy body of each refusal's code (scoped-rbac's
 #: ``AccessError.code``), else 400.
 LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
 
 logger = logging.getLogger(__name__)
+
+
+def updater(obj, values):
+    """The save of an update, for ``ModelWorkflow.write``'s `save`: a
+    callable that sets `values` (by model field) on `obj`, the row to
+    update, saves it and returns it."""
+
+    def save():
+        for name, value in values.items():
+            setattr(obj, name, value)
+        obj.save()
+        return obj
+
+    return save
 
 
 def _legacy_answer(status, write):
@@ -1023,7 +1037,8 @@ def _legacy_answer(status, write):
         )
     if post is None:
         return HttpResponse(status=204)
-    return JsonResponse(PostOutV1.from_orm(post).model_dump(mode="json"), status=status)
+    body = PostOutV1.model_validate(post, from_attributes=True)
+    return JsonResponse(body.model_dump(mode="json"), status=status)
 
 
 def legacy_posts(workflow):
@@ -1068,7 +1083,7 @@ def legacy_posts(workflow):
                 request,
                 instance=post,
                 values=values,
-                save=_updater(post, values),
+                save=updater(post, values),
                 api_label="v0",
             ),
         )
