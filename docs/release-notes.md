@@ -123,8 +123,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   alike (a second URLconf routing it) it is registered again in place,
   nothing of it forgotten meanwhile; building it again with another
   version (namespace, deprecation, OpenAPI `version`), or re-registering
-  a type with other hooks or a governed model with another state, is
-  `ImproperlyConfigured`, and a label's first build that fails declares
+  a type with other hooks or a governed model with another state (its
+  `contexts_for` and `state_of` compared by the same by-value rule as
+  hooks), is `ImproperlyConfigured`, and a label's first build that fails
+  declares
   nothing. A version cannot take the unversioned API's namespace,
   `scrud`.
 * **Version-local documents.** A version serves the JSON Schema and JSON-LD

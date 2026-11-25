@@ -10,6 +10,7 @@ logged as a resource's is (`log_skipped_check`), not refused.
 
 import logging
 import threading
+import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -306,7 +307,8 @@ def govern(
       first's changes nothing; any other is recorded as a conflict
       (`_CONFLICTS`, ``scrud_django.E017``) and does not replace it. A
       version registering again (its URLconf imported twice) replaces its
-      own registration with the same state only (``ImproperlyConfigured``
+      own registration with the same state only, compared by value as a
+      type's hooks are (`_same_registration`; ``ImproperlyConfigured``
       otherwise, nothing recorded), and its conflict is decided again."""
     if source is None:
         source = state_of
@@ -336,19 +338,20 @@ def _register_version(model, entry, label):
     """`govern`'s versioned registration of `entry` for `label`, under
     `_VERSIONED_LOCK`: ``ImproperlyConfigured``, and nothing recorded, when
     the version `label` registered the model before with another state
-    (`Governed.same_state`), as every route of the version, whichever
+    (`_same_registration`), as every route of the version, whichever
     URLconf built it, checks its writes with the governing one."""
     served = _SERVED_BY.get(model)
     earlier = None if served is None or label is None else served.get(label)
-    if earlier is not None and not earlier.same_state(entry):
+    if earlier is not None and not _same_registration(earlier, entry):
         raise ImproperlyConfigured(
             f"The API version {label!r} governs {model._meta.label} again "
             "with another state (state_of or schema_out, or contexts_for) "
             "than it registered before: the writes of every route of the "
             "version, whichever URLconf built it, would be checked with it. "
             "A label's declaration is fixed for the process: register the "
-            "same state (the same callables, defined once), or give the "
-            "other declaration a label of its own."
+            "same state (compared by value, as a type's hooks are: the same "
+            "code, closed-over values and defaults; a schema_out class the "
+            "same class), or give the other declaration a label of its own."
         )
     if served is None:
         # Governed unversioned so far: that registration is the first.
@@ -356,6 +359,36 @@ def _register_version(model, entry, label):
         served = _SERVED_BY[model] = {} if governed is None else {None: governed}
     served[label] = entry
     _settle(model, served)
+
+
+def _same_registration(earlier: Governed, entry: Governed) -> bool:
+    """Whether `entry`, a version's registration of a model it registered
+    before as `earlier`, reads the same state, compared by value as a
+    type's hooks are (``core.types._same_hook_code``: the same code,
+    closed-over values and defaults, a bound method's object the same or
+    equal): its `contexts_for`, and its `source` when both are functions
+    (a ``schema_out`` class is compared with ``==``). A URLconf imported
+    again, or a second URLconf building the version alike, builds new,
+    equal functions. (``scrud_django.E017``, across versions, compares
+    `Governed.same_state`.)"""
+    # Imported here: core.types imports what imports this module
+    # (scrud_django.mixins.resource_mixin).
+    from scrud_django.core.types import _same_hook_code
+
+    def functions(*found):
+        return all(isinstance(x, types.FunctionType | types.MethodType) for x in found)
+
+    old_source, new_source = earlier.source, entry.source
+    same_source = (
+        _same_hook_code(old_source, new_source)
+        if functions(old_source, new_source)
+        else old_source is new_source or old_source == new_source
+    )
+    return (
+        earlier.iri == entry.iri
+        and same_source
+        and _same_hook_code(earlier.contexts_for, entry.contexts_for)
+    )
 
 
 def _settle(model, served):

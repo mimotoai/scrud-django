@@ -1272,3 +1272,96 @@ def test_a_failed_build_declares_nothing(monkeypatch):
         assert versions()[label].label == label
     finally:
         _reset_version(label)
+
+
+def _governing_inline(ctx):
+    """A router factory governing ``Post`` with a ``contexts_for`` built
+    inline, afresh at each build."""
+    import ninja
+
+    from scrud_django.ninja import workflow_check
+
+    from .versioned import post_state
+
+    workflow_check(
+        POST,
+        model=Post,
+        state_of=post_state,
+        contexts_for=lambda post: [post.rbac_context],
+        label=ctx.label,
+    )
+    return ninja.Router()
+
+
+def _governing_in(context):
+    """A router factory governing ``Post`` with a ``contexts_for`` closing
+    over `context`."""
+
+    def factory(ctx):
+        import ninja
+
+        from scrud_django.ninja import workflow_check
+
+        from .versioned import post_state
+
+        workflow_check(
+            POST,
+            model=Post,
+            state_of=post_state,
+            contexts_for=lambda post: [context],
+            label=ctx.label,
+        )
+        return ninja.Router()
+
+    return factory
+
+
+@pytest.mark.django_db
+def test_a_label_built_again_alike_governs_alike_by_value(monkeypatch, governed):
+    label = "gov-inline"
+    try:
+        # A contexts_for built inline is a new function at each build: the
+        # same by value (code, closure, defaults), so the same governance.
+        for _ in range(2):
+            scrud_django.ninja.api(
+                label=label, routers={"posts/": _governing_inline}, ui_types=False
+            )
+        assert list(transitions._SERVED_BY[Post]) == [label]
+        # One closing over another value is other governance: refused, the
+        # first kept.
+        _reset_version(label)
+        scrud_django.ninja.api(
+            label=label, routers={"posts/": _governing_in("a")}, ui_types=False
+        )
+        # Built again alike (a new closure over the same value): accepted.
+        scrud_django.ninja.api(
+            label=label, routers={"posts/": _governing_in("a")}, ui_types=False
+        )
+        kept = transitions._SERVED_BY[Post][label]
+        with pytest.raises(ImproperlyConfigured, match=f"'{label}'"):
+            scrud_django.ninja.api(
+                label=label, routers={"posts/": _governing_in("b")}, ui_types=False
+            )
+        assert transitions._SERVED_BY[Post][label] is kept
+        assert transitions._GOVERNED[Post] is kept
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_reloaded_urlconf_governs_alike(monkeypatch, governed):
+    name = "tests.version_governed_reload_urls"
+    try:
+        module = importlib.import_module(name)
+        first = transitions._SERVED_BY[Post]["gov-reload"]
+        assert first.contexts_for is module.reload_contexts
+        # Reloaded: new, equal module-level functions govern alike.
+        module = importlib.reload(module)
+        again = transitions._SERVED_BY[Post]["gov-reload"]
+        assert again.contexts_for is module.reload_contexts
+        assert again.source is module.reload_state
+        assert again.contexts_for is not first.contexts_for
+        assert Post not in transitions._CONFLICTS
+    finally:
+        sys.modules.pop(name, None)
+        _reset_version("gov-reload")

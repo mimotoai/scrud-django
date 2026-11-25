@@ -718,7 +718,9 @@ urlpatterns = [
   same namespace: a URLconf imported twice, or a second URLconf routing
   the same version) registers it again in place; with another served set,
   another namespace, deprecation or OpenAPI `version`, or other hooks or
-  workflow state for a type or model it serves, it is
+  workflow state for a type or model it serves (a governed model's
+  `contexts_for` and `state_of` compared by the same by-value rule as
+  hooks, below, so an inline lambda built again alike is the same), it is
   `ImproperlyConfigured`. A first build that fails declares nothing.
   Without `label`, `api()` is unversioned, in the namespace `scrud`: it
   takes `types` and `routers` as below, but none of the versioning
