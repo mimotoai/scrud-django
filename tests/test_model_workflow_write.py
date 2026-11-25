@@ -130,6 +130,70 @@ def test_a_stale_instance_cannot_write_or_delete_a_moved_row(
     assert received == []
 
 
+def _columns(post):
+    """`post`'s column values, as its instance holds them."""
+    return {field.attname: getattr(post, field.attname) for field in Post._meta.fields}
+
+
+@pytest.mark.django_db
+@VERSIONED
+@READS_B
+@VALUES
+def test_a_refused_write_or_delete_leaves_the_callers_instance_as_passed(
+    served, post_policy, received, reads_b, refused, values
+):
+    workflow = _v0_workflow()
+    user = _put_in_a(reads_b)
+    stored = _stored("t", "b")
+    before = list(_row(stored))
+    # The route's instance holds values of its own: another title and
+    # state, and the context the user may write.
+    obj = Post.objects.get(pk=stored.pk)
+    obj.title, obj.state, obj.rbac_context = "mine", "published", "a"
+    own = _columns(obj)
+    with pytest.raises(refused):
+        workflow.write(
+            _request(user, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    # Refused (unreadable: 404, else 403): none of the stored row's columns
+    # was copied onto the instance.
+    assert _columns(obj) == own
+    with pytest.raises(refused):
+        workflow.delete(_request(user, "delete"), instance=obj)
+    assert _columns(obj) == own
+    assert list(_row(stored)) == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_write_the_workflow_refuses_leaves_the_callers_instance_as_passed(
+    served, post_policy, received
+):
+    workflow = _v0_workflow()
+    user = _put_in_a(False)
+    # The policy publishes a draft only with a title.
+    stored = _stored("", "a")
+    before = list(_row(stored))
+    obj = Post.objects.get(pk=stored.pk)
+    obj.title = "mine"
+    own = _columns(obj)
+    publish = {"state": "published"}
+    with pytest.raises(WorkflowTransitionError):
+        workflow.write(
+            _request(user, "post"),
+            instance=obj,
+            values=publish,
+            save=_updater(obj, publish),
+        )
+    assert _columns(obj) == own
+    assert list(_row(stored)) == before
+    assert received == []
+
+
 def _conditioned(*methods, transitions):
     """Grants in "a": read posts and workflow policies, and each of
     `methods` on posts conditioned on ``scrud_workflow`` allowing

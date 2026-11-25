@@ -498,9 +498,10 @@ def destroy_article(request, pk: str, obj):
 ```
 
 * `save_checked` runs the whole write in one transaction: for an update it
-  reads the stored row again, locked (`select_for_update`), and copies its
-  stored fields onto `instance` (dropping its cached related objects), then
-  runs the workflow check against the stored and the proposed state,
+  reads the stored row again, locked (`select_for_update`), runs the
+  workflow check against the stored and the proposed state, then copies
+  the stored fields onto `instance` (dropping its cached related objects;
+  a refused write leaves `instance` as you passed it) and runs
   scoped-rbac's `save_checked` under `authorizing_write`, and your `save`.
   Both states are read from the stored row (the proposed one from a copy of
   it with `values` set), never from `instance`: `state_of` and
@@ -1172,9 +1173,11 @@ def legacy_posts(workflow):
   So `state_of` and `contexts_for` see the row's stored fields and
   relations only, not a queryset annotation or a plain attribute of your
   `instance`; this holds for `save_checked` called directly too. Your
-  `instance` contributes `values` and your `save` only: it is given the
-  stored column values and loses its cached related objects before your
-  `save`, so `values` are all the write changes, and an edit you made to a
+  `instance` contributes `values` and your `save` only: once every check
+  before your `save` (or the delete) has passed, it is given the stored
+  column values and loses its cached related objects (a refused call,
+  a 404 for a row the user may not read included, leaves it as you passed
+  it), so `values` are all the write changes, and an edit you made to a
   cached related object is not saved through it (save the relation
   yourself). The checks read a copy of `request` with that method;
   `request` itself is left as it was. So scoped-rbac's record of the

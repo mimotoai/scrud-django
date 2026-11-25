@@ -152,9 +152,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   the same errors untranslated. An update's or delete's object check reads
   the row as stored, read again and locked in the write's transaction, never
   the instance the route passes, which it may have changed or read before
-  another write moved the row. They evaluate no conditional request (no
-  `If-Match`, 412 or 428): a route comparing an ETag itself before the
-  call narrows the lost-update window but does not close it, as the
+  another write moved the row. A refused call (a 404 for a row the user may
+  not read included) leaves that instance as passed. They evaluate no
+  conditional request (no `If-Match`, 412 or 428): a route comparing an
+  ETag itself before the call narrows the lost-update window but does not close it, as the
   comparison runs outside the row's lock (follow-up
   `model-workflow-write-if-match`). `workflow_check` takes `label`.
   `scrud_django.core.transitions.governing(model, iri, *, versioned=False)`
@@ -240,6 +241,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   unversioned API too.
 * **The bare-name fallback of `absolute_reverse` is logged at DEBUG** on the
   `scrud_django.urls` logger, outside versions (the order is unchanged).
+* **A write `ModelWorkflow.save_checked` refuses leaves the route's
+  `instance` as passed.** The stored column values are copied onto it (and
+  its cached related objects dropped) once the workflow check has passed,
+  just before `save`; before, they were copied as soon as the row was
+  locked, so a refused write left `instance` holding the stored row's
+  columns.
 
 ### Fixed
 

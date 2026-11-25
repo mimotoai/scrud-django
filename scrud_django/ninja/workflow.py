@@ -167,9 +167,10 @@ class ModelWorkflow:
         relations only: not a queryset annotation, a cached related object
         or a plain attribute (an ``rbac_contexts``, say) of the route's
         `instance`, nor a value the route set on it outside `values`. Of
-        `instance`, the write takes `values` and `save` only. `instance` is
-        then given the stored column values, and loses its cached related
-        objects and prefetches, before `save` runs (a write committed
+        `instance`, the write takes `values` and `save` only. Once the
+        workflow check has passed, `instance` is given the stored column
+        values, and loses its cached related objects and prefetches, before
+        `save` runs (a refused write leaves it as passed; a write committed
         meanwhile is not reverted; an edit the route made to a cached
         related object is not saved through `instance`: save the relation
         itself).
@@ -243,7 +244,8 @@ class ModelWorkflow:
         """`save_checked`, with `check_stored` (`write`'s object check) run
         on an update's row as read again and locked (`_lock_current`'s
         fresh instance, not `instance`), in the write's transaction, before
-        the workflow check."""
+        the workflow check. `instance` is given the stored values only once
+        both checks have passed (`_take_stored`)."""
         model = self.model
         state_of, contexts_for = self._governing()
         db = router.db_for_write(model, instance=instance)
@@ -283,6 +285,10 @@ class ModelWorkflow:
                     )
                 decision = check_write(request, type_iri=self.iri, write=write)
                 stored_pk = None if current is None else current.pk
+                if current is not None:
+                    # Every check before the save has passed: only now is
+                    # `instance` given the stored values `save` builds on.
+                    self._take_stored(instance, current)
                 with (
                     authorizing_write(
                         request,
@@ -397,26 +403,30 @@ class ModelWorkflow:
 
     def _lock_current(self, instance: Model, db: str) -> Model:
         """Read `instance`'s row again on `db`, locked until the transaction
-        ends (``select_for_update``), set its stored values on `instance`
-        and drop `instance`'s cached related objects and prefetches (a
-        parent loaded before, or changed by the route, is read again from
-        the database when the workflow next reads it); return the row as
-        read, a fresh instance with no cache and no attribute of the
-        caller's, which the object check of `write` and `delete` and every
-        input of `save_checked`'s workflow check read.
-        ``access.ObjectNotFound`` when it is gone."""
+        ends (``select_for_update``), and return it as read: a fresh
+        instance with no cache and no attribute of the caller's, which the
+        object check of `write` and `delete` and every input of
+        `save_checked`'s workflow check read. `instance` is left as it is
+        (`_take_stored` updates it once every check before the save or
+        delete has passed). ``access.ObjectNotFound`` when it is gone."""
         model = self.model
         try:
-            current = (
-                model._base_manager.using(db).select_for_update().get(pk=instance.pk)
-            )
+            return model._base_manager.using(db).select_for_update().get(pk=instance.pk)
         except model.DoesNotExist:
             raise access.ObjectNotFound() from None
-        for field in model._meta.concrete_fields:
+
+    def _take_stored(self, instance: Model, current: Model) -> None:
+        """Set `current`'s stored values (the row as `_lock_current` read
+        it) on `instance` and drop `instance`'s cached related objects and
+        prefetches (a parent loaded before, or changed by the route, is read
+        again from the database when it is next read), just before the save
+        or delete: a call refused by a check before it (the object check of
+        `write` or `delete`, its 404 included, or the workflow check) leaves
+        `instance` as the caller passed it."""
+        for field in self.model._meta.concrete_fields:
             setattr(instance, field.attname, getattr(current, field.attname))
         instance._state.fields_cache.clear()
         instance.__dict__.pop("_prefetched_objects_cache", None)
-        return current
 
     def delete_checked(
         self,
@@ -429,8 +439,8 @@ class ModelWorkflow:
         send ``scrud_post_delete`` (``pk`` the one it had), in one transaction
         on the model's write database, whose workflow actions run once it
         commits. The row is first read again on that database with
-        ``select_for_update()`` (its stored values set on `instance`), held
-        until the delete commits, as a resource delete locks it;
+        ``select_for_update()`` (its stored values then set on `instance`),
+        held until the delete commits, as a resource delete locks it;
         ``scoped_rbac.access.ObjectNotFound`` (404) when another request
         deleted it meanwhile, and nothing is sent. A delete runs no workflow
         check (follow-up ``delete-no-workflow-check``), as a resource's does
@@ -451,13 +461,15 @@ class ModelWorkflow:
         """`delete_checked`, with `check_stored` (`delete`'s object check)
         run on the row as read again and locked (`_lock_current`'s fresh
         instance, not `instance`), in the delete's transaction, before it
-        is deleted."""
+        is deleted and before `instance` is given the stored values
+        (`_take_stored`)."""
         db = router.db_for_write(self.model, instance=instance)
         pk = instance.pk
         with acting_as(request_actor(request)), transaction.atomic(using=db):
             current = self._lock_current(instance, db)
             if check_stored is not None:
                 check_stored(current)
+            self._take_stored(instance, current)
             (instance.delete if delete is None else delete)()
             scrud_post_delete.send(
                 sender=self.model,
@@ -519,9 +531,11 @@ class ModelWorkflow:
         reads the same stored row (`save_checked`): `state_of` and
         `contexts_for` see its stored fields and relations only, never an
         annotation or attribute of `instance`. `instance` contributes
-        `values` and `save` only: it is given the stored column values and
-        loses its cached related objects before the save, so `values` are
-        all the write changes.
+        `values` and `save` only: once every check before the save has
+        passed, it is given the stored column values and loses its cached
+        related objects, so `values` are all the write changes. A refused
+        write (the object check's ``AccessDenied`` or ``ObjectNotFound``, or
+        the workflow check's refusal) leaves `instance` as passed.
 
         Every check reads a copy of `request` whose method is ``"POST"`` (a
         create) or ``"PUT"`` (an update), as scoped-rbac's post-save check
@@ -642,7 +656,8 @@ class ModelWorkflow:
         may have changed (a cached parent its contexts are read from, say),
         or read before another write moved the row; the lock is taken
         before it, so no write moves the row between the check and the
-        delete. No workflow check: a delete runs none, as an
+        delete. A refused delete leaves `instance` as passed; one the check
+        allows gives it the stored column values first. No workflow check: a delete runs none, as an
         own-model or resource delete does not (follow-up
         ``delete-no-workflow-check``, decided). The checks read a copy of
         `request` whose method is ``"DELETE"``; with `api_label`, the
