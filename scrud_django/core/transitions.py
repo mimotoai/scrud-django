@@ -19,6 +19,7 @@ from typing import NamedTuple
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Model
 from django.db.models.signals import post_save, pre_save
+from scoped_rbac import access
 
 from scrud_django.core.decisions import (
     WORKFLOW_ERRORS,
@@ -45,6 +46,48 @@ logger = logging.getLogger("scrud_django.workflow")
 # `transitions_between` returns (no longer a ``NamedTuple``: it neither
 # unpacks nor has ``_replace``). Kept importable for a later release.
 Transitions = WorkflowDecision
+
+
+def contexts_of(contexts_for: Callable[[Model], Sequence[str]], obj: Model) -> list:
+    """``contexts_for(obj)``, a governed model's contexts, as a list, read as
+    scoped-rbac's checks read them (``access.as_contexts``): a bare ``str``
+    is one context, never split into its characters, so the workflow check
+    picks the policies of the context the RBAC checks see. Fails closed: a
+    ``contexts_for`` giving anything but a ``str`` or an iterable of
+    ``str`` (``None``, a number, a model instance, a lazy string, an
+    iterable holding another value), which no check could read as the
+    contexts meant, is a ``TypeError`` naming the model. A ``contexts_for``
+    gives no contexts as ``[]``. A ``str`` is told by its type, as
+    scoped-rbac's ``context_name`` tells it (a subclass is one; an object
+    passing as one, a ``SimpleLazyObject``, is not). An item ``None`` is
+    let through: scoped-rbac's default ``object_contexts`` gives
+    ``[obj.rbac_context]``, ``[None]`` for a nullable column without a
+    value, which its checks read as naming no context (only a grant in
+    every context reaches it) and the workflow check as the settings
+    default's context ``None``."""
+    given = contexts_for(obj)
+    # None stays None; a value that is not iterable (a number, an object)
+    # or is lazy comes back as itself, one context, which is no str.
+    contexts = access.as_contexts(given)
+    if contexts is None:
+        bad = type(None)
+    else:
+        bad = next(
+            (
+                type(c)
+                for c in contexts
+                if c is not None and not issubclass(type(c), str)
+            ),
+            None,
+        )
+    if bad is not None:
+        held = "" if bad is type(given) else f" holding {bad.__name__}"
+        raise TypeError(
+            f"contexts_for of {type(obj)._meta.label} gave "
+            f"{type(given).__name__}{held}: it must give a str (one context) "
+            "or an iterable of str."
+        )
+    return contexts
 
 
 def transition_in(

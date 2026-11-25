@@ -50,6 +50,7 @@ from scrud_django.core.signals import (
 )
 from scrud_django.core.transitions import (
     checked_save,
+    contexts_of,
     govern,
     governing,
     log_overrides,
@@ -295,14 +296,14 @@ class ModelWorkflow:
                 for name, value in values.items():
                     setattr(applied, name, value)
                 proposed = state_of(applied)
-                contexts_after = _contexts_of(contexts_for, applied)
+                contexts_after = contexts_of(contexts_for, applied)
                 if current is None:
                     prior = None
                     contexts_before = []
                     write = Create(proposed, contexts_after=contexts_after)
                 else:
                     prior = state_of(current)
-                    contexts_before = _contexts_of(contexts_for, current)
+                    contexts_before = contexts_of(contexts_for, current)
                     write = Update(
                         prior,
                         proposed,
@@ -429,7 +430,7 @@ class ModelWorkflow:
             contexts_before=contexts_before,
             # In no context before or after: the settings default under
             # None, as the workflow check applied it.
-            contexts_after=_contexts_of(contexts_for, obj),
+            contexts_after=contexts_of(contexts_for, obj),
             stored_pk=decision.stored_pk,
             actor=decision.actor,
         )
@@ -751,16 +752,6 @@ class ModelWorkflow:
                 delete=delete,
                 check_stored=self._stored_check(checked),
             )
-
-
-def _contexts_of(contexts_for: Callable[[Model], Sequence[str]], obj: Model) -> list:
-    """``contexts_for(obj)`` as a list of contexts, read as scoped-rbac's
-    checks read them (``access.as_contexts``): a bare ``str`` is one
-    context, never split into its characters, so the workflow check picks
-    the policies of the context the RBAC checks see. A ``None`` raises
-    ``TypeError``, as ``list(None)`` did (a ``contexts_for`` gives no
-    contexts as ``[]``)."""
-    return list(access.as_contexts(contexts_for(obj)))
 
 
 def _concrete_field(model: type[Model], name: str):

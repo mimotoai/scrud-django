@@ -793,6 +793,48 @@ def test_an_update_in_a_bare_string_context_takes_that_contexts_policy(
 
 @pytest.mark.django_db
 @VERSIONED
+@pytest.mark.parametrize("given", ["number", "model instance", "non-str item", "None"])
+def test_contexts_for_giving_other_than_str_contexts_is_a_type_error(
+    served, item_received, given
+):
+    # contexts_for gives a str (one context) or an iterable of str. Anything
+    # else (a number, a model instance: read as one context that names
+    # none; an iterable holding a non-str; None) is the route's bug, not a
+    # context: a TypeError naming the model, before anything is saved or
+    # sent, never a check run in some other context.
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    from .checklists import CHECKLIST_ITEM, item_state
+    from .models import Checklist, ChecklistItem
+
+    checklist = Checklist.objects.create(title="list", rbac_context="ab")
+    returned = {
+        "number": 5,
+        "model instance": checklist,
+        "non-str item": ["ab", 5],
+        "None": None,
+    }[given]
+    workflow = ModelWorkflow(
+        iri=CHECKLIST_ITEM,
+        model=ChecklistItem,
+        state_of=item_state,
+        contexts_for=lambda item: returned,
+    )
+    _item_policy_in("ab")
+    values = {"checklist": checklist, "title": "x", "state": "published"}
+    with pytest.raises(TypeError, match="tests.ChecklistItem"):
+        workflow.write(
+            _request(_item_writer(), "post"),
+            instance=None,
+            values=values,
+            save=lambda: ChecklistItem.objects.create(**values),
+        )
+    assert not ChecklistItem.objects.exists()
+    assert item_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
 def test_a_create_where_the_user_may_create_is_allowed(
     served, item_workflow, item_received
 ):

@@ -305,6 +305,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (see the Breaking change on what `state_of` sees). The new
   `ModelWorkflow.write` and `.delete` also make the RBAC object check on
   that locked row, never on the route's instance.
+* **A governed model's `contexts_for` gives `str` contexts or fails
+  closed.** `ModelWorkflow`'s checked saves raise `TypeError`, naming the
+  model, for a `contexts_for` giving anything but a `str` (one context) or
+  an iterable of `str` (`None` items allowed, as scoped-rbac's
+  `object_contexts` gives a nullable `rbac_context`), such as `[ctx, 5]`,
+  whose non-`str` items the workflow check read as contexts no policy names.
 * **`api_route_name` and `api_reverse` find a nested API's routes.** Given
   a request an API serves under an outer namespace (`/x/v2/...` in
   `x:scrud-v2`, or an unversioned API in `a:b:inner`), they answer the name

@@ -11,10 +11,16 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django.urls import get_resolver
 from django.utils.timezone import now
+from django.utils.translation import gettext_lazy
 
 from scrud_django.checks import check_workflow_action_types
 from scrud_django.core import transitions
-from scrud_django.core.transitions import checked_save, govern, governed_type_iris
+from scrud_django.core.transitions import (
+    checked_save,
+    contexts_of,
+    govern,
+    governed_type_iris,
+)
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
@@ -248,3 +254,18 @@ def test_a_model_in_no_context_is_checked_under_the_default_policy(registry, cap
         f"Saving tests.Article pk {article.pk} of tests://Article skipped the "
         "workflow check, which it fails in context None"
     )
+
+
+def test_contexts_of_reads_contexts_as_scoped_rbac_does():
+    # A str is one context, an iterable of str its items; [None] (scoped-
+    # rbac's object_contexts of a nullable rbac_context without a value)
+    # names no context. Anything else fails closed, naming the model.
+    article = Article(title="t")
+    assert contexts_of(lambda obj: "ab", article) == ["ab"]
+    assert contexts_of(lambda obj: ("a", "b"), article) == ["a", "b"]
+    assert contexts_of(lambda obj: (c for c in "ab"), article) == ["a", "b"]
+    assert contexts_of(lambda obj: [], article) == []
+    assert contexts_of(lambda obj: [None], article) == [None]
+    for given in (None, 5, article, ["a", 5], gettext_lazy("a"), b"a", [b"a"]):
+        with pytest.raises(TypeError, match="contexts_for of tests.Article gave"):
+            contexts_of(lambda obj, given=given: given, article)
