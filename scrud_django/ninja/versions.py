@@ -11,7 +11,7 @@ import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from types import MappingProxyType
 
 import ninja
@@ -434,10 +434,14 @@ def note_built(api: ScrudNinjaAPI) -> None:
 class ServedSet:
     """What a version serves, which fixes its declaration for the process
     (`declare_served`): its types' IRIs by slug (`types`: the built-in and
-    UI types' included) and its own-model routers' prefixes (`routers`)."""
+    UI types' included), its own-model routers' prefixes (`routers`), its
+    `ApiVersion` (`api_version`: its namespace and deprecation) and its
+    OpenAPI ``info.version`` (`openapi_version`)."""
 
     types: Mapping[str, str]
     routers: frozenset[str]
+    api_version: ApiVersion | None = None
+    openapi_version: object = None
 
     def __post_init__(self):
         object.__setattr__(self, "types", MappingProxyType(dict(self.types)))
@@ -463,18 +467,19 @@ def building_version(label: str) -> Iterator[None]:
         yield
 
 
-def check_served(label: str, served: ServedSet) -> None:
-    """``ImproperlyConfigured`` when the version `label` was declared
-    before in this process (`declare_served`) with another served set,
-    naming what is added and removed: every API built for a label routes
-    the same version, whose registrations (its types' hooks among them)
-    each of them reads, so building it with fewer types or routers would
-    leave another URLconf's routes of the others served without them.
-    Nothing is changed."""
+def check_served(label: str, served: ServedSet) -> ServedSet | None:
+    """The served set the version `label` was declared with before in this
+    process (`declare_served`), else ``None``; ``ImproperlyConfigured``
+    when it differs from `served`, naming what is added and removed, or
+    the fields of the version that differ: every API built for a label
+    routes the same version, whose registrations (its types' hooks among
+    them) and deprecation each of them reads, so building it with fewer
+    types or routers would leave another URLconf's routes of the others
+    served without them. Nothing is changed."""
     with _built_lock:
         earlier = _served.get(label)
     if earlier is None or earlier == served:
-        return
+        return earlier
 
     def pairs(types):
         return {f"{slug!r} ({iri})" for slug, iri in types.items()}
@@ -490,9 +495,21 @@ def check_served(label: str, served: ServedSet) -> None:
         )
         if found
     ]
+    old_version, new_version = earlier.api_version, served.api_version
+    changes.extend(
+        f"{field.name}: {getattr(old_version, field.name)!r} -> "
+        f"{getattr(new_version, field.name)!r}"
+        for field in fields(ApiVersion)
+        if getattr(old_version, field.name) != getattr(new_version, field.name)
+    )
+    if earlier.openapi_version != served.openapi_version:
+        changes.append(
+            f"version (OpenAPI info.version): {earlier.openapi_version!r} -> "
+            f"{served.openapi_version!r}"
+        )
     raise ImproperlyConfigured(
-        f"The API version {label!r} is declared again with other types or "
-        f"routers than it was declared with in this process ("
+        f"The API version {label!r} is declared again otherwise than it was "
+        f"declared in this process ("
         f"{'; '.join(changes)}). A label's declaration is fixed for the "
         "process: every API built for it serves the same version, whose "
         "registrations they all read. Declare it alike wherever it is "
@@ -502,7 +519,9 @@ def check_served(label: str, served: ServedSet) -> None:
 
 def declare_served(label: str, served: ServedSet) -> None:
     """Record `served` as what the version `label` serves, unless it was
-    declared before (`check_served` refused another served set)."""
+    declared before (`check_served` refused another served set): once its
+    build succeeded (``api()``), so that a failed build declares
+    nothing."""
     with _built_lock:
         _served.setdefault(label, served)
 

@@ -1142,3 +1142,133 @@ def test_one_build_of_a_label_at_a_time():
         lock.release()
     finally:
         _reset_version(label)
+
+
+def _one_context(post):
+    return [post.rbac_context]
+
+
+def _no_context(post):
+    return []
+
+
+def _governing_posts(contexts_for):
+    """A router factory governing ``Post`` for its version with
+    `contexts_for`."""
+
+    def factory(ctx):
+        import ninja
+
+        from scrud_django.ninja import workflow_check
+
+        from .versioned import post_state
+
+        workflow_check(
+            POST,
+            model=Post,
+            state_of=post_state,
+            contexts_for=contexts_for,
+            label=ctx.label,
+        )
+        return ninja.Router()
+
+    return factory
+
+
+@pytest.mark.django_db
+def test_a_label_declared_again_cannot_change_its_governance(monkeypatch, governed):
+    label = "gov-twice"
+    try:
+        scrud_django.ninja.api(
+            label=label,
+            routers={"posts/": _governing_posts(_one_context)},
+            ui_types=False,
+        )
+        assert transitions._GOVERNED[Post].contexts_for is _one_context
+        # Declared alike: governed alike.
+        scrud_django.ninja.api(
+            label=label,
+            routers={"posts/": _governing_posts(_one_context)},
+            ui_types=False,
+        )
+        assert transitions._GOVERNED[Post].contexts_for is _one_context
+        # The same served set, but its factory governs posts with other
+        # contexts: the first URLconf's writes would be checked in them.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                routers={"posts/": _governing_posts(_no_context)},
+                ui_types=False,
+            )
+        message = str(raised.value)
+        assert f"{label!r}" in message and "tests.Post" in message, message
+        assert transitions._GOVERNED[Post].contexts_for is _one_context
+        assert transitions._SERVED_BY[Post][label].contexts_for is _one_context
+        assert list(transitions._SERVED_BY[Post]) == [label]
+        # So is govern() called directly for the label.
+        with pytest.raises(ImproperlyConfigured):
+            transitions.govern(
+                Post,
+                POST,
+                state_of=_other_state,
+                contexts_for=_one_context,
+                label=label,
+            )
+        assert transitions._GOVERNED[Post].contexts_for is _one_context
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_label_declared_again_cannot_change_its_version():
+    import datetime
+
+    label = "version-twice"
+    try:
+        scrud_django.ninja.api(label=label, types=[], ui_types=False)
+        first = versions()[label]
+        deprecated = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+        for change, field in (
+            ({"deprecated": deprecated}, "deprecated"),
+            ({"urls_namespace": "elsewhere"}, "urls_namespace"),
+            ({"version": "2.0"}, "version"),
+        ):
+            with pytest.raises(ImproperlyConfigured) as raised:
+                scrud_django.ninja.api(label=label, types=[], ui_types=False, **change)
+            message = str(raised.value)
+            assert f"{label!r}" in message and field in message, (field, message)
+            # Refused before anything is registered: the version as it was.
+            assert versions()[label] is first
+        # Declared alike: the same version.
+        scrud_django.ninja.api(label=label, types=[], ui_types=False)
+        assert versions()[label] == first
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_failed_build_declares_nothing(monkeypatch):
+    for name in ("_VERSIONED_OPTIONS", "_VERSIONED_SLUG_IRIS", "_VERSIONED_IRI_SLUGS"):
+        monkeypatch.setattr(types, name, dict(getattr(types, name)))
+    label = "fails-once"
+
+    def boom(ctx):
+        raise RuntimeError("boom")
+
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            scrud_django.ninja.api(
+                label=label,
+                types=[folders_spec],
+                routers={"boom/": boom},
+                ui_types=False,
+            )
+        assert label not in versions()
+        assert (label, FOLDER) not in types._VERSIONED_OPTIONS
+        # Corrected, and declared otherwise: built.
+        scrud_django.ninja.api(label=label, types=[tags_spec], ui_types=False)
+        assert type_options(TAG, label=label) is tags_spec.options
+        assert (label, FOLDER) not in types._VERSIONED_OPTIONS
+        assert versions()[label].label == label
+    finally:
+        _reset_version(label)

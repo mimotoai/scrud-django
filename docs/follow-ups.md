@@ -1820,6 +1820,25 @@ reports nothing today, and should report `E014`; and the same with
 `tests.version_unrouted_urls` reloaded (`importlib.reload`) before the
 check: `unrouted` is reported before the reload and not after.
 
+<a id="versioned-redeclared-documents"></a>
+## versioned-redeclared-documents: a version declared again alike replaces its documents in place
+
+A label's declaration is fixed for the process (its served set, its
+`ApiVersion`, its governance and its types' hooks are compared, and a
+different one is `ImproperlyConfigured`), but the documents its own-model
+router factories register (`ApiContext.register_documents`,
+`core.documents.register_documents`) are not compared: a second URLconf
+declaring the same label alike, whose factory under the same prefix
+registers another schema or context callable for the same IRI, replaces
+the first build's in place, and the first URLconf's `type-documents/`
+routes and `Link`s then serve the second's documents. Fix: refuse, in
+`register_documents`, a version registering a type's documents again with
+other ones (compared as the hooks are, by value), or compare them in the
+served set. Test: build `api(label="docs-twice", routers={"posts/": f})`
+twice, the second factory registering another `schema` mapping for the
+same IRI; today `documents_for("docs-twice", iri).schema` is the second's,
+and the second build should be `ImproperlyConfigured`, the first's kept.
+
 <a id="versioned-e015-own-model-iris"></a>
 ## versioned-e015-own-model-iris: E015 cannot see the IRIs own-model routers serve
 

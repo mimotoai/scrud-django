@@ -121,9 +121,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   another served set (its types' IRIs by slug, its routers' prefixes) is
   `ImproperlyConfigured` before anything is registered, and built again
   alike (a second URLconf routing it) it is registered again in place,
-  nothing of it forgotten meanwhile; a version re-registering a type with
-  other hooks is `ImproperlyConfigured`. A version cannot take the
-  unversioned API's namespace, `scrud`.
+  nothing of it forgotten meanwhile; building it again with another
+  version (namespace, deprecation, OpenAPI `version`), or re-registering
+  a type with other hooks or a governed model with another state, is
+  `ImproperlyConfigured`, and a label's first build that fails declares
+  nothing. A version cannot take the unversioned API's namespace,
+  `scrud`.
 * **Version-local documents.** A version serves the JSON Schema and JSON-LD
   context of its computed and own-model types as its own code generates
   them, at `type-documents/<slug>/json-schema/` and

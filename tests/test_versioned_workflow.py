@@ -14,11 +14,13 @@ import sys
 
 import pytest
 from django.core import checks
+from django.core.exceptions import ImproperlyConfigured
 
 from scrud_django.checks import check_governed_versions
 from scrud_django.core import transitions
 from scrud_django.core.transitions import govern
 from scrud_django.ninja import workflow_check
+from scrud_django.ninja.api import _reset_version
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 
 from .fixtures import assign_role
@@ -267,17 +269,32 @@ def test_versions_agreeing_on_the_state_are_no_conflict(isolated):
     assert list(transitions._CONFLICTS[Post]) == ["agree-c", "agree-d"]
     (error,) = check_governed_versions(None)
     assert "'agree-a', 'agree-c' and 'agree-d'" in error.msg, error.msg
-    # A different contexts_for is a conflict too.
+    # A different contexts_for is a conflict too (another version's).
     workflow_check(
         POST,
         model=Post,
         state_of=post_state,
         contexts_for=lambda post: [post.rbac_context],
-        label="agree-b",
+        label="agree-e",
     )
-    assert list(transitions._CONFLICTS[Post]) == ["agree-b", "agree-c", "agree-d"]
-    # A version rebuilt with the first's state no longer conflicts.
-    for label in ("agree-b", "agree-c", "agree-d"):
+    assert list(transitions._CONFLICTS[Post]) == ["agree-c", "agree-d", "agree-e"]
+    # A version registering again with another state is refused: its
+    # declaration is fixed for the process, its conflict kept.
+    with pytest.raises(ImproperlyConfigured, match="'agree-c'"):
+        workflow_check(POST, model=Post, state_of=post_state, label="agree-c")
+    with pytest.raises(ImproperlyConfigured, match="'agree-b'"):
+        workflow_check(
+            POST,
+            model=Post,
+            state_of=post_state,
+            contexts_for=lambda post: [post.rbac_context],
+            label="agree-b",
+        )
+    assert list(transitions._CONFLICTS[Post]) == ["agree-c", "agree-d", "agree-e"]
+    # Reset (a test's) and declared afresh with the first's state, the
+    # versions no longer conflict.
+    for label in ("agree-c", "agree-d", "agree-e"):
+        _reset_version(label)
         workflow_check(POST, model=Post, state_of=post_state, label=label)
     assert Post not in transitions._CONFLICTS
     assert not check_governed_versions(None)

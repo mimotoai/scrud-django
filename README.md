@@ -716,12 +716,15 @@ urlpatterns = [
   label's declaration is fixed for the process: declaring it again alike
   (the same types under the same slugs, the same router prefixes and the
   same namespace: a URLconf imported twice, or a second URLconf routing
-  the same version) registers it again in place; with another served set
-  or another namespace it is `ImproperlyConfigured`. Without `label`,
-  `api()` is unversioned, in the namespace `scrud`: it takes `types` and
-  `routers` as below, but none of the versioning keywords (`based_on`,
-  `add`, `add_routers`, `replace`, `remove`, `deprecated`, `sunset`,
-  `deprecation_link`, `sunset_link`: a `TypeError`).
+  the same version) registers it again in place; with another served set,
+  another namespace, deprecation or OpenAPI `version`, or other hooks or
+  workflow state for a type or model it serves, it is
+  `ImproperlyConfigured`. A first build that fails declares nothing.
+  Without `label`, `api()` is unversioned, in the namespace `scrud`: it
+  takes `types` and `routers` as below, but none of the versioning
+  keywords (`based_on`, `add`, `add_routers`, `replace`, `remove`,
+  `deprecated`, `sunset`, `deprecation_link`, `sunset_link`: a
+  `TypeError`).
 * `types` are the version's `TypeSpec`s (stored and computed types), as for
   an unversioned API; every version also serves the built-in types, the
   service catalog, scoped-rbac's role routes and, with `ui_types`, the UI's

@@ -306,7 +306,8 @@ def govern(
       first's changes nothing; any other is recorded as a conflict
       (`_CONFLICTS`, ``scrud_django.E017``) and does not replace it. A
       version registering again (its URLconf imported twice) replaces its
-      own registration, and its conflict is decided again."""
+      own registration with the same state only (``ImproperlyConfigured``
+      otherwise, nothing recorded), and its conflict is decided again."""
     if source is None:
         source = state_of
     entry = Governed(iri, state_of, contexts_for, source)
@@ -333,8 +334,22 @@ def govern(
 
 def _register_version(model, entry, label):
     """`govern`'s versioned registration of `entry` for `label`, under
-    `_VERSIONED_LOCK`."""
+    `_VERSIONED_LOCK`: ``ImproperlyConfigured``, and nothing recorded, when
+    the version `label` registered the model before with another state
+    (`Governed.same_state`), as every route of the version, whichever
+    URLconf built it, checks its writes with the governing one."""
     served = _SERVED_BY.get(model)
+    earlier = None if served is None or label is None else served.get(label)
+    if earlier is not None and not earlier.same_state(entry):
+        raise ImproperlyConfigured(
+            f"The API version {label!r} governs {model._meta.label} again "
+            "with another state (state_of or schema_out, or contexts_for) "
+            "than it registered before: the writes of every route of the "
+            "version, whichever URLconf built it, would be checked with it. "
+            "A label's declaration is fixed for the process: register the "
+            "same state (the same callables, defined once), or give the "
+            "other declaration a label of its own."
+        )
     if served is None:
         # Governed unversioned so far: that registration is the first.
         governed = _GOVERNED.get(model)

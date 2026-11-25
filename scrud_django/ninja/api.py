@@ -326,7 +326,10 @@ def api(
     served set (its types' IRIs by slug, the built-in and UI types'
     included, and its routers' prefixes) is ``ImproperlyConfigured``,
     naming what is added and removed, before anything is registered
-    (`scrud_django.ninja.versions.check_served`); built again alike (its
+    (`scrud_django.ninja.versions.check_served`), as is building it again
+    with another version (namespace, deprecation, links, OpenAPI
+    ``version``); a label's first build that fails declares nothing and
+    leaves nothing of it registered; built again alike (its
     URLconf imported again, or a second URLconf building it), it is
     registered again in place, and nothing of it is forgotten at any
     moment. One build of a label runs at a time
@@ -424,25 +427,40 @@ def api(
     served = ServedSet(
         types={spec.slug: spec.resource_type_uri for spec in specs},
         routers=declaration.routers,
+        api_version=api_version,
+        openapi_version=ninja_kwargs["version"],
     )
     # One build of a label at a time, whole.
     with building_version(label):
         # A label's declaration is fixed for the process: one served
-        # otherwise is refused before anything is registered. Declared
-        # alike (its URLconf imported again, or the label built by a
-        # second URLconf), it is registered again in place: nothing of it
+        # otherwise (or with another version: namespace, deprecation,
+        # OpenAPI version) is refused before anything is registered.
+        # Declared alike (its URLconf imported again, or the label built by
+        # a second URLconf), it is registered again in place: nothing of it
         # is forgotten, at any moment.
-        check_served(label, served)
+        declared = check_served(label, served)
+        earlier_version = core_versions.versions().get(label)
         register_version(api_version)
+        try:
+            built = _build(
+                label=label,
+                api_version=api_version,
+                urls_namespace=urls_namespace,
+                declaration=declaration,
+                specs=specs,
+                ninja_kwargs=ninja_kwargs,
+            )
+        except BaseException:
+            if declared is None:
+                # The label's first build failed: it declares nothing, and
+                # leaves nothing of it behind (no URLconf routes it).
+                _reset_version(label)
+                if earlier_version is not None:
+                    register_version(earlier_version)
+            raise
+        # Recorded once built: a failed build pins no declaration.
         declare_served(label, served)
-        return _build(
-            label=label,
-            api_version=api_version,
-            urls_namespace=urls_namespace,
-            declaration=declaration,
-            specs=specs,
-            ninja_kwargs=ninja_kwargs,
-        )
+        return built
 
 
 def _build(
