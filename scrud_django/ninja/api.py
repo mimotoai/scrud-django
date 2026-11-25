@@ -232,7 +232,6 @@ def api(
     urls_namespace: str | None = None,
     ui_types: bool = True,
     version: str | None = None,
-    openapi_version: str | None = None,
     routers: Mapping[str, RouterFactory | ninja.Router] | None = None,
     based_on: ScrudNinjaAPI | None = None,
     add: Sequence[TypeSpec] = (),
@@ -313,8 +312,7 @@ def api(
     for a label registered under another namespace, the same namespace
     replacing it, as a URLconf imported twice does), in the namespace
     ``scrud-<version>`` unless `urls_namespace` names one, with its OpenAPI
-    ``info.version`` the label (unless `openapi_version`), deprecated when
-    `deprecated` (with
+    ``info.version`` the label, deprecated when `deprecated` (with
     `sunset`, `deprecation_link`, `sunset_link`: ``TypeError`` without a
     version), and every one of its routes answering serving its label
     (`serve_version`). A version serves the schema and JSON-LD context
@@ -331,13 +329,7 @@ def api(
     `add_routers` applied, keyed by slug or prefix (``ImproperlyConfigured``
     to remove or replace a key the base lacks, or to add one it has); each
     is built afresh for this version. The API is a `ScrudNinjaAPI`, whose
-    ``scrud_declaration`` a later version is based on.
-
-    `openapi_version` is the OpenAPI document's ``info.version``
-    (``NinjaAPI(version=...)``): by default a version's label, and ninja's
-    own default for an unversioned API. `version` is never passed on to
-    ``NinjaAPI``: in 0.18 ``api(version=...)`` set ``info.version``, and now
-    builds an API version."""
+    ``scrud_declaration`` a later version is based on."""
     if "auth" in ninja_kwargs:
         raise TypeError(
             "scrud_django.ninja.api() takes no auth: scrud resolves the user of "
@@ -381,9 +373,6 @@ def api(
             deprecation_link=deprecation_link,
             sunset_link=sunset_link,
         )
-    if openapi_version is not None:
-        ninja_kwargs["version"] = openapi_version
-    elif version is not None:
         ninja_kwargs["version"] = version
     # No interactive docs or OpenAPI document unless asked for (the DRF
     # routes serve none); a GET and its HEAD share an operation id, so a

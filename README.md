@@ -74,8 +74,7 @@ urlpatterns = [
 ```
 
 * The factory is `scrud_django.ninja.api(*, types=(), urls_namespace=None,
-  ui_types=True, openapi_version=None, **ninja_kwargs)`, in the URL
-  namespace `scrud` unless
+  ui_types=True, **ninja_kwargs)`, in the URL namespace `scrud` unless
   `urls_namespace` names one (its versioning keywords are under
   [Versioned APIs](#versioned-apis)). `types` are `TypeSpec`s, from
   `registration.json_resource_type_spec(...)` and
@@ -102,11 +101,7 @@ urlpatterns = [
   `operationId` of its own (`<slug>_list`, `<slug>_retrieve`, ...), so ninja
   logs no duplicate warning; one serving GET and HEAD is listed under both
   methods with that one id (see `ninja-openapi-head-operation-id` in the
-  [follow-ups](docs/follow-ups.md)). `openapi_version` is the document's
-  `info.version` (`NinjaAPI(version=...)`): ninja's default unless passed,
-  and a version's label for an API version. Do not pass `version=` for
-  that: `api(version=...)` builds an API version (0.18 passed it on to
-  `NinjaAPI`).
+  [follow-ups](docs/follow-ups.md)).
 * Do not pass `auth=`: `api()` raises `TypeError`. scrud resolves the user of
   every request itself, so an anonymous request gets the anonymous user's
   grants and a hidden item is a 404.
@@ -950,8 +945,7 @@ Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/h
 
 Each version has its own `docs_url` and `openapi_url` (none unless passed,
 as for an unversioned API), served under its mount and outer namespaces;
-its document's `info.version` is the label unless `openapi_version` names
-another. Operation ids are unique within
+its document's `info.version` is the label. Operation ids are unique within
 a version's document and may repeat across versions.
 
 ### The UI and versions

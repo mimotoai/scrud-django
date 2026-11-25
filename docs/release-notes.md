@@ -13,15 +13,6 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Breaking changes
 
-* **`api(version=...)` builds an API version; `openapi_version=` sets
-  OpenAPI's `info.version`.** In 0.18, `scrud_django.ninja.api()` passed
-  `version` on to `NinjaAPI` as the OpenAPI document's `info.version`. Now
-  `version` is the API version's label: `api(version="1.0.0", ...)` builds a
-  versioned API in the namespace `scrud-1.0.0`, which takes router
-  factories only and keeps registries of its own. An app that passed
-  `version=` to set OpenAPI's version must rename it to `openapi_version=`.
-  A version's `info.version` defaults to its label; an unversioned API's to
-  ninja's default.
 * **`ModelWorkflow.save_checked` raises `CheckedBodyMismatch` where it
   logged a warning.** When an own model's checked save wrote something other
   than it checked (a field of `values` holds another value in the saved
@@ -63,8 +54,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `based_on` (an earlier API's declaration carried forward) with `add`,
   `add_routers`, `replace` and `remove`, and `deprecated`, `sunset`
   (timezone-aware `datetime`s; a `date` is `ImproperlyConfigured`),
-  `deprecation_link` and `sunset_link`, and, versioned or not,
-  `openapi_version` (OpenAPI's `info.version`). A stored type is served under a
+  `deprecation_link` and `sunset_link`. A stored type is served under a
   slug of its own in a version with `TypeSpec.with_slug(slug)`. Links,
   HTTP Schema Resources and the service catalog stay in the version that
   serves the request, under any prefix and outer namespace. See the
@@ -84,8 +74,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `Deprecation` (RFC 9745), `Sunset` (RFC 8594) and `Link` relations
   `deprecation` and `sunset` (appended to the relations a response already
   links), and its OpenAPI document marks every operation `deprecated`. Its
-  OpenAPI `info.version` is the label unless `api(openapi_version=...)`
-  names another.
+  OpenAPI `info.version` is the label.
 * **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
   through and links into. Unset, the UI binds to the one scrud API the
   URLconf routes. See `docs/ui.md`, "Enabling the app".
