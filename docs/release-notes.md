@@ -196,8 +196,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `rbac_context` differently in the schemas they generate for it (an
   own-model router's input schema, else its schema, and a computed
   type's schema); a schema it cannot read (a callable that raises, a
-  class, a broken local `$ref`, a malformed shape) is an `E018` naming
-  the type and the version, never a crash of `manage.py check`.
+  class, a local `$ref` pointing at nothing, a malformed shape) is an
+  `E018` naming the type and the version, never a crash of `manage.py
+  check`; a `$ref` into a list (`#/allOf/0`, `#/prefixItems/1`) is
+  followed.
   `E019`: a routed version whose types' routes do not reverse within its
   namespace as scrud reverses its links (a prefix that captures a path
   parameter, say). `E015` reports, in practice, what involves an

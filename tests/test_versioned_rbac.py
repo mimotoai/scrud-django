@@ -319,3 +319,59 @@ def test_a_broken_ref_has_a_hint_of_its_own(served):  # noqa: F811
     with _v2_registers(input_schema=broken):
         (error,) = check_rbac_context_versions(None)
     assert "$ref" in error.hint and "database" not in error.hint, error.hint
+
+
+#: An item of a list the pointer indexes, holding no rbac_context.
+LISTED = {"type": "object", "properties": {"note": {"type": "string"}}}
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "ref, root",
+    [
+        ("#/allOf/0", {"allOf": [LISTED]}),
+        ("#/prefixItems/0", {"prefixItems": [LISTED]}),
+        ("#/$defs/Meta/anyOf/1", {"$defs": {"Meta": {"anyOf": [True, LISTED]}}}),
+    ],
+    ids=["allOf", "prefixItems", "nested"],
+)
+def test_a_ref_into_a_list_is_followed(served, ref, root):  # noqa: F811
+    schema = {**_plain({"type": "string"}), **root}
+    schema["properties"]["meta"] = {"$ref": ref}
+    with _v2_registers(input_schema=schema):
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_rbac_context_behind_a_ref_into_a_list_is_found(served):  # noqa: F811
+    # v2's rbac_context is only behind the $ref into the list: read there,
+    # at meta.rbac_context, not where v1 has it.
+    moved = {
+        "type": "object",
+        "properties": {"meta": {"$ref": "#/allOf/1"}},
+        "allOf": [True, {"properties": {"rbac_context": {"type": "string"}}}],
+    }
+    with _v2_registers(input_schema=moved):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "meta.rbac_context (string)" in error.msg, error.msg
+    assert "resolves to nothing" not in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "ref", ["#/allOf/1", "#/allOf/-1", "#/allOf/01", "#/allOf/x", "#/allOf/-"]
+)
+def test_a_ref_past_or_beside_a_lists_items_is_reported(served, ref):  # noqa: F811
+    broken = {
+        "type": "object",
+        "properties": {"rbac_context": {"type": "string"}, "meta": {"$ref": ref}},
+        "allOf": [LISTED],
+    }
+    with _v2_registers(input_schema=broken):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert repr(ref) in error.msg and "resolves to nothing" in error.msg, error.msg

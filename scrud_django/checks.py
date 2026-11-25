@@ -1,5 +1,7 @@
 """Django system checks for scrud-django (registered in ``ScrudConfig.ready``)."""
 
+import re
+
 from django.core import checks
 
 from scrud_django.conf import DefaultWorkflowPolicies
@@ -985,6 +987,36 @@ class _UnreadableSchema(Exception):
             self.hint = hint
 
 
+#: A JSON Pointer token indexing a list (RFC 6901: no leading zero).
+_INDEX = re.compile(r"0|[1-9][0-9]*")
+
+
+def _pointed(root, ref):
+    """What the local ``$ref`` `ref` (``#/...``, a JSON Pointer) points at in
+    `root`: a part indexes an object by key and a list by position (a
+    keyword's subschemas: ``#/allOf/0``, ``#/prefixItems/1``). Raises
+    `_UnreadableSchema` when it points at nothing."""
+    target = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and part in target:
+            target = target[part]
+        elif (
+            isinstance(target, list)
+            and _INDEX.fullmatch(part)
+            and int(part) < len(target)
+        ):
+            target = target[int(part)]
+        else:
+            raise _UnreadableSchema(
+                f"its $ref {ref!r} resolves to nothing",
+                hint=(
+                    "Fix the $ref so it points at a definition in the same document."
+                ),
+            )
+    return target
+
+
 def _subschemas(sub, root, seen):
     """`sub` and what it names by a local ``$ref`` or wraps in ``allOf``,
     ``anyOf`` or ``oneOf``, as ``(schema, refs followed)``. A subschema
@@ -996,18 +1028,7 @@ def _subschemas(sub, root, seen):
         return
     ref = sub.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
-        target = root
-        for part in ref[2:].split("/"):
-            part = part.replace("~1", "/").replace("~0", "~")
-            if not isinstance(target, dict) or part not in target:
-                raise _UnreadableSchema(
-                    f"its $ref {ref!r} resolves to nothing",
-                    hint=(
-                        "Fix the $ref so it points at a definition in the "
-                        "same document."
-                    ),
-                )
-            target = target[part]
+        target = _pointed(root, ref)
         yield from _subschemas(target, root, (*seen, ref))
     for keyword in ("allOf", "anyOf", "oneOf"):
         for wrapped in _listed(sub.get(keyword)):
