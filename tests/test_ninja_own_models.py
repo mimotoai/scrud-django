@@ -3,6 +3,7 @@ served by a hand-written ninja router (`tests.own_models`) gets scrud's
 workflow check, its signals and its workflow actions, as a resource does."""
 
 import logging
+import pickle
 
 import pytest
 from django.db import connections
@@ -746,6 +747,27 @@ def test_a_save_writing_other_than_the_checked_values_is_refused(
     assert calls == []
     # The request's workflow mark is consumed all the same.
     assert not _workflow_authorized(request, type_iri=ARTICLE, stored_pk=article.pk)
+
+
+def test_a_checked_body_mismatchs_args_and_repr_carry_no_diagnosis():
+    # BaseException records the positional argument whatever __init__ does,
+    # so a route logging or answering repr(e) or e.args would reveal the
+    # diagnosis: they carry the generic detail, as str(e) does. Pickled (a
+    # task queue, a multiprocessing pool), it keeps its diagnosis apart
+    # (the test pickles its own error: nothing untrusted is loaded).
+    diagnosis = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    error = CheckedBodyMismatch(diagnosis, checked={"state": "a"}, saved={"state": "b"})
+    assert error.args == (CheckedBodyMismatch.default_detail,)
+    for shown in (repr(error), str(error), str(error.args)):
+        for internal in ("tests.Article", "tests://Article", "pk 7", "state"):
+            assert internal not in shown, (internal, shown)
+    copy = pickle.loads(pickle.dumps(error))
+    assert type(copy) is CheckedBodyMismatch
+    assert copy.diagnosis == diagnosis
+    assert (copy.checked, copy.saved) == ({"state": "a"}, {"state": "b"})
+    assert copy.args == (CheckedBodyMismatch.default_detail,)
+    assert str(copy) == copy.detail == CheckedBodyMismatch.default_detail
+    assert copy.detail.code == "checked_body_mismatch"
 
 
 def test_an_own_model_route_answers_a_mismatched_save_without_its_internals(

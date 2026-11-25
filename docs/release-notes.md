@@ -241,8 +241,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 ### Changed
 
 * **`CheckedBodyMismatch` keeps its diagnosis apart.** Its `detail`, its
-  `str()` and DRF's view of it (`as_drf`, DRF's own exception handler)
-  are its generic `default_detail`, which scrud's error handlers answer as
+  `str()`, its `args` (so its `repr()`) and DRF's view of it (`as_drf`,
+  DRF's own exception handler) are its generic `default_detail`, which scrud's error handlers answer as
   the problem's `detail` on either front end and in the UI's notices. The
   diagnosis, naming the model, the primary key, the type IRI and the
   differing fields, is on `CheckedBodyMismatch.diagnosis` (the

@@ -1085,7 +1085,9 @@ class CheckedBodyMismatch(ScrudException):
     ERROR on ``scrud_django.errors``, whether a handler answers the error
     or it escapes as a 500. Its ``detail``, ``str()`` of it and DRF's view
     of it (``as_drf``, DRF's own exception handler) are the generic
-    `default_detail`, so a route answering ``str(e)`` reveals nothing, and
+    `default_detail`, and its ``args`` hold only that (so ``repr()`` shows
+    no more), so a route answering ``str(e)`` or logging ``repr(e)``
+    reveals nothing, and
     `response_data`, which scrud's error handlers answer with (ninja's,
     DRF's ``scrud_exception_handler`` and the UI's notices), answers it as
     the problem's ``detail``."""
@@ -1097,6 +1099,10 @@ class CheckedBodyMismatch(ScrudException):
 
     def __init__(self, diagnosis=None, *, checked=None, saved=None):
         super().__init__()
+        # BaseException.__new__ recorded the diagnosis in ``args``, which
+        # ``repr()`` shows: keep it to the generic detail. (Pickling rebuilds
+        # the error from ``args`` and restores `diagnosis` from its dict.)
+        self.args = (self.default_detail,)
         self.diagnosis = self.default_detail if diagnosis is None else str(diagnosis)
         self.checked = checked
         self.saved = saved
