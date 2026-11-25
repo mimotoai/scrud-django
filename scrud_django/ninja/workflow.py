@@ -271,16 +271,16 @@ class ModelWorkflow:
         transaction, before the workflow check. `instance` is given the
         stored values only once both checks have passed (`_take_stored`).
         `check_stored` with no `instance` (a create) is a ``TypeError``."""
-        if check_stored is not None and instance is None:
-            raise TypeError(
-                f"save_checked of {self.model._meta.label}: check_stored is "
-                "given for a create (instance None), which has no stored row "
-                "to check; pass it for an update only."
-            )
         model = self.model
-        state_of, contexts_for = self._governing()
-        db = router.db_for_write(model, instance=instance)
         try:
+            if check_stored is not None and instance is None:
+                raise TypeError(
+                    f"save_checked of {self.model._meta.label}: check_stored is "
+                    "given for a create (instance None), which has no stored "
+                    "row to check; pass it for an update only."
+                )
+            state_of, contexts_for = self._governing()
+            db = router.db_for_write(model, instance=instance)
             # The request's user acts for the save and for what the
             # receivers of scrud_post_save save.
             with acting_as(request_actor(request)), transaction.atomic(using=db):

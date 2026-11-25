@@ -1020,3 +1020,59 @@ def test_a_refusals_hiding_is_decided_on_the_stored_row(
     assert isinstance(error, HiddenWorkflowTransitionError) is not reads_b
     assert list(_row(post)) == before
     assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_check_stored_refused_on_a_create_still_clears_the_workflow_mark(served):
+    # save_checked removes the request's workflow mark however it ends,
+    # including the TypeError of a check_stored given for a create.
+    from scrud_django.core.authz import (
+        _WORKFLOW_AUTHORIZED,
+        _mark_workflow_authorized,
+    )
+
+    request = _request(user_with(), "post")
+    _mark_workflow_authorized(request, type_iri=POST, stored_pk=None)
+    assert hasattr(request, _WORKFLOW_AUTHORIZED)
+    with pytest.raises(TypeError, match="check_stored"):
+        _v0_workflow().save_checked(
+            request,
+            instance=None,
+            values={},
+            save=lambda: None,
+            check_stored=lambda current: None,
+        )
+    assert not hasattr(request, _WORKFLOW_AUTHORIZED)
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_create_whose_contexts_are_empty_is_refused(served, item_received):
+    # contexts_for giving [] puts the item in no context: scoped-rbac's
+    # may_act_on(..., []) denies it for anyone but a superuser, so the
+    # create is refused, nothing is stored and nothing is sent.
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    from .checklists import CHECKLIST_ITEM, item_state
+    from .models import Checklist, ChecklistItem
+
+    workflow = ModelWorkflow(
+        iri=CHECKLIST_ITEM,
+        model=ChecklistItem,
+        state_of=item_state,
+        contexts_for=lambda item: [],
+    )
+    create = {"http.GET": [CHECKLIST_ITEM], "http.POST": [CHECKLIST_ITEM]}
+    user = user_with((create, ""), (create, "a"))
+    checklist = Checklist.objects.create(title="list", rbac_context="a")
+    values = {"checklist": checklist, "title": "x"}
+    with pytest.raises(access.AccessDenied):
+        workflow.write(
+            _request(user, "post"),
+            instance=None,
+            values=values,
+            save=lambda: ChecklistItem.objects.create(**values),
+        )
+    assert not ChecklistItem.objects.exists()
+    assert item_received == []
