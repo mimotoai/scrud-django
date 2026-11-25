@@ -9,6 +9,7 @@ from safetydance import test_context  # noqa: F401
 from safetydance_django.test import *  # noqa: F403, F401
 
 from scrud_django.ui.studio.apps import CHECK_ID_UI_MISSING, check_ui_installed
+from scrud_django.ui.studio.views import registered_types
 
 from .fixtures import *  # noqa
 from .steps import *  # noqa: F403, F401
@@ -42,6 +43,9 @@ def test_types_lists_every_registered_type_and_searches(login_no_roles):
     found = slugs(html())
     assert "todo-lists" in found and "ui-components" in found
     assert found == sorted(found)
+    # Bound to no version, every registered type with a slug, routed or
+    # not (tests.test_versioned_ui: a version's browser lists its own).
+    assert found == [t["slug"] for t in registered_types()]
 
     When.http.get(reverse("scrud-studio:types"), {"q": "TODO-L"})
     Then.http.status_code_is(200)

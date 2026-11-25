@@ -1335,9 +1335,9 @@ What a user can see or do comes from their grants, whatever the studio shows:
 
 - The **type browser** (`/studio/`) lists every registered type with a slug.
   Reading a type's items is checked where they are read. Bound to an API
-  version (`SCRUD_UI["API_VERSION"]`), a type's studio pages are those of
-  the version's types only, as the UI's pages are: a type only another API
-  serves answers 404.
+  version (`SCRUD_UI["API_VERSION"]`), the browser lists, and the studio
+  has pages for, the version's types only, as the UI's pages are: a type
+  only another API serves is not listed, and its pages answer 404.
 - The **branch picker** lists the branches the user may select: `GET` on the
   branch and on its working ancestors, an intact chain and its pinned
   snapshots. `main` and published branches are listed too, read-only: the
@@ -1822,7 +1822,7 @@ user may select (else 404, the same for every cause; the push preview instead
 needs `GET` on each of its two branches, [below](#what-a-push-will-change)),
 and an item or conflict on a row the item's own read check allows. The type
 catalog checks nothing: it lists every registered type, as the type browser
-does, and reading a type's items is checked where they are read. Packaged
+does outside a version binding, and reading a type's items is checked where they are read. Packaged
 [layer](#packaged-ui-layers) items are public. The bootstrap studio's strip and picker read the same functions
 (`scrud_django.ui.studio.page`), so they agree on the items, changes and
 branches, but not on conflicts: the strip lists every conflict a pull recorded

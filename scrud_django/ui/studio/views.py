@@ -131,9 +131,14 @@ def registered_types(q: str = "") -> list[dict]:
 @studio_view("GET")
 def types(request):
     """The type browser, filtered by ``?q=``. An htmx request (``HX-Request``)
-    gets the list alone."""
+    gets the list alone. Bound to an API version, it lists the types the
+    UI serves in it only (`answers.serves`), those that have a page
+    (`_served_type`); otherwise every registered type with a slug."""
     q = request.GET.get("q", "")
-    context = {"types": registered_types(q), "q": q}
+    listed = registered_types(q)
+    if ui_version() is not None:
+        listed = [t for t in listed if answers.serves(t["slug"])]
+    context = {"types": listed, "q": q}
     template = "scrud_studio/types.html"
     if request.headers.get("HX-Request"):
         template = "scrud_studio/_type_list.html"
@@ -147,8 +152,8 @@ def _served_type(slug):
     ``Http404`` of an unknown slug: the studio reads through the version
     alone, as the UI's pages do, never a type only another API serves.
     Otherwise (one unversioned API, or several), any registered type, as
-    the type browser lists them: a type no API routes can be designed for
-    too."""
+    the type browser (`types`) lists them: a type no API routes can be
+    designed for too."""
     if ui_version() is not None:
         return answers._served_type(slug, None)
     return get_resource_type_for(slug)

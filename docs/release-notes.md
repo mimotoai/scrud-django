@@ -307,7 +307,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   that locked row, never on the route's instance.
 * **The studio bound to an API version serves that version's types only.**
   Its type pages for a type only another API serves (an unversioned one
-  beside the version) answered 200; they answer 404, as the UI's pages do.
+  beside the version) answered 200; they answer 404, as the UI's pages do,
+  and its type browser no longer lists such a type.
 * **A governed model's `contexts_for` gives `str` contexts or fails
   closed.** `ModelWorkflow`'s checked saves, and the object checks of its
   `write` and `delete`, raise `TypeError`, naming the model, for a

@@ -183,15 +183,20 @@ def _failed(found) -> Answer:
     )
 
 
-def _served_type(slug, using):
-    """The type `slug` (read on `using`), unless the UI does not serve it:
-    the API does not route it, or the UI refuses it for the authorization of
-    its routes' views (`scrud_django.ui.pages.refusal`), which the core
-    would not ask. Refused, it is the very ``Http404`` an unknown slug
-    raises (`get_resource_type_for`), so its answer is the same."""
+def serves(slug) -> bool:
+    """Whether the UI serves the type `slug`: the API routes it, and the UI
+    does not refuse it for the authorization of its routes' views
+    (`scrud_django.ui.pages.refusal`), which the core would not ask."""
     from scrud_django.ui import pages
 
-    if not pages.routed(slug) or pages.refusal(slug) is not None:
+    return pages.routed(slug) and pages.refusal(slug) is None
+
+
+def _served_type(slug, using):
+    """The type `slug` (read on `using`), unless the UI does not serve it
+    (`serves`). Refused, it is the very ``Http404`` an unknown slug raises
+    (`get_resource_type_for`), so its answer is the same."""
+    if not serves(slug):
         raise Http404(f"No {ResourceType._meta.object_name} matches the given query.")
     return get_resource_type_for(slug, using=using)
 

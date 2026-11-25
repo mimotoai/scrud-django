@@ -387,6 +387,18 @@ def test_a_bound_studio_serves_only_its_versions_types(client, beside_served):
         path = page.format(slug="folders")
         assert client.get(path).status_code == 200, path
     assert client.get("/partner-profiles/").status_code == 404
+    # Its type browser lists the version's types alone, a page each (the
+    # htmx list too).
+    for headers in ({}, {"HTTP_HX_REQUEST": "true"}):
+        response = client.get("/studio/", **headers)
+        assert response.status_code == 200
+        listed = {t["slug"] for t in response.context["types"]}
+        assert "folders" in listed, listed
+        assert "partner-profiles" not in listed, listed
+        assert "/studio/types/partner-profiles/" not in response.content.decode()
+        for slug in listed:
+            path = f"/studio/types/{slug}/"
+            assert client.get(path).status_code == 200, path
 
 
 @pytest.mark.django_db
