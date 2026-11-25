@@ -338,6 +338,38 @@ def test_a_stored_type_whose_spec_drifts_between_versions_is_an_error():
     assert "scrud_django.E016" in {message.id for message in ran}, ran
 
 
+def test_a_type_served_stored_by_one_version_and_computed_by_another_is_a_conflict():
+    from tests.version_kind_change_urls import computed_folders
+
+    (problem,) = representation_conflicts(
+        {"a": [folders_spec], "b": [computed_folders]}
+    )
+    assert FOLDER in problem, problem
+    assert "stored type by the API version 'a'" in problem, problem
+    assert "computed type by 'b'" in problem, problem
+    # Either order, and whichever versions serve it alike beside them.
+    (problem,) = representation_conflicts(
+        {"a": [computed_folders], "b": [computed_folders], "c": [folders_spec]}
+    )
+    assert "computed type by the API version 'a'" in problem, problem
+    assert "stored type by 'c'" in problem, problem
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.version_kind_change_urls")
+def test_a_stored_type_replaced_by_a_computed_type_is_an_error():
+    errors = check_stored_type_versions(None)
+    assert [e.id for e in errors] == ["scrud_django.E016"], errors
+    (error,) = errors
+    assert error.is_serious(), error
+    assert FOLDER in error.msg, error.msg
+    assert "'kind-stored'" in error.msg and "'kind-computed'" in error.msg
+    assert "ResourceType row" in error.msg, error.msg
+    assert "IRI of its own" in error.hint, error.hint
+    ran = checks.run_checks(tags=[checks.Tags.urls])
+    assert "scrud_django.E016" in {message.id for message in ran}, ran
+
+
 def test_with_slug_copies_the_spec_under_another_slug():
     renamed = todo_lists_spec.with_slug("todo-items")
     assert renamed.slug == "todo-items"

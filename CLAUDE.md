@@ -138,7 +138,8 @@ state whatever the version (`core.transitions.govern`, `governing`).
 Unversioned `api()` keeps its registries and fallback order unchanged. The
 `checks.py` checks `E014` (a version routed under several namespaces, or
 declared and not routed), `E015` (a slug or IRI served twice in a version),
-`E016` (a stored type's specs differing across versions), `E017` (a
+`E016` (a stored type's specs differing across versions, or its IRI
+served as a computed type by another), `E017` (a
 governed model's state differing across versions), `E018` (`rbac_context`
 placed differently in versions' input schemas) and `E019` (a version's
 type routes that do not reverse in its namespace) cover versions, all

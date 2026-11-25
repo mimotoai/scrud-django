@@ -1047,7 +1047,8 @@ def check_stored_type_versions(app_configs, **kwargs):
     `scrud_django.ninja.versions.representation_conflicts`): a stored
     type's representation is its stored document, one row whichever version
     writes it, so a version may serve it under a slug of its own, include
-    it or omit it, nothing else. Registered with Django's ``urls`` tag."""
+    it or omit it, nothing else; nor may another version serve its IRI as a
+    computed type. Registered with Django's ``urls`` tag."""
     from django.urls import get_resolver
 
     from scrud_django.ninja.versions import built_versions, representation_conflicts
@@ -1067,8 +1068,8 @@ def check_stored_type_versions(app_configs, **kwargs):
             hint=(
                 "Serve one spec of a stored type in every version "
                 "(spec.with_slug(...) serves it under another slug), or give "
-                "the new representation a type IRI of its own, or a computed "
-                "type or own-model router."
+                "the new representation (a changed spec, a computed type or "
+                "an own-model router) a type IRI of its own."
             ),
             id="scrud_django.E016",
         )

@@ -347,6 +347,10 @@ def slug_conflicts(
     return problems
 
 
+#: How `representation_conflicts` names a spec's kind.
+_KIND_NAMES = {"json": "stored", "computed": "computed"}
+
+
 def representation_conflicts(served: Mapping[str, Iterable[TypeSpec]]) -> list[str]:
     """The stored types several API versions serve with different specs:
     `served` maps each version's label to the specs it serves (in order).
@@ -356,11 +360,27 @@ def representation_conflicts(served: Mapping[str, Iterable[TypeSpec]]) -> list[s
     (`scrud_django.registration.representation_differences`). One sentence
     for each version whose spec differs from the first version's serving
     the type, in order; a computed type's representation is each
-    version's own."""
+    version's own. A type IRI served as a stored type by one version and
+    as a computed type by another is one sentence too, for each version
+    whose kind differs from the first version's: every version's
+    registration writes its documents into the one ``ResourceType`` row of
+    the IRI, so the stored type's writes would be checked against the
+    computed type's schema."""
+    first_kind: dict[str, tuple[str, str]] = {}
     first: dict[str, tuple[str, TypeSpec]] = {}
     problems = []
     for label, specs in served.items():
         for spec in specs:
+            iri = spec.resource_type_uri
+            kind_label, kind = first_kind.setdefault(iri, (label, spec.kind))
+            if kind != spec.kind and kind_label != label:
+                problems.append(
+                    f"the type {iri} is served as a {_KIND_NAMES[kind]} type by "
+                    f"the API version {kind_label!r} and as a "
+                    f"{_KIND_NAMES[spec.kind]} type by {label!r}, and every "
+                    "version's registration writes its documents into the one "
+                    "ResourceType row of the IRI"
+                )
             if spec.kind != "json":
                 continue
             earlier = first.setdefault(spec.resource_type_uri, (label, spec))

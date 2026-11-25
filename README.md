@@ -776,7 +776,8 @@ serve wrongly (each an Error, with Django's `urls` tag):
 * `scrud_django.E015`: within a version, a slug served twice (two types, a
   type and a router's prefix, or either and a route of scrud's own), or a type
   IRI served under two slugs;
-* `scrud_django.E016`: a stored type served by versions with different specs;
+* `scrud_django.E016`: a stored type served by versions with different specs,
+  or its IRI served as a computed type by another version;
 * `scrud_django.E017`: an own model governed by versions with different
   states (below);
 * `scrud_django.E018`: an own-model type whose versions place `rbac_context`
@@ -820,7 +821,8 @@ writes to governed models go through the workflow (see
 * **A stored type has one representation.** Its row stores one schema and
   one JSON-LD context, so every version that serves it uses the same spec:
   a version may include it, omit it, or serve it under a slug of its own
-  (`spec.with_slug("todo-items")`), nothing else (`scrud_django.E016`). Its
+  (`spec.with_slug("todo-items")`), nothing else (`scrud_django.E016`, which
+  also refuses a computed type under its IRI in another version). Its
   `ResourceType` row keeps the slug of the first version that registered
   it; routing never reads that column. Its content and ETag are the same in
   every version.

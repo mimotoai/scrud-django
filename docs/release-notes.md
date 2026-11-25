@@ -106,7 +106,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `scrud_django_ui.E003`.** `E014`: a version routed under several
   namespaces, or declared by the URLconf and not routed. `E015`: within a
   version, a slug served twice or a type IRI under two slugs. `E016`: a
-  stored type served by versions with different specs. `E017`: an own
+  stored type served by versions with different specs, or as a computed
+  type by another version under its IRI. `E017`: an own
   model governed by versions with different states (`state_of`,
   `schema_out` or `contexts_for`). `E018`: an own-model type whose
   versions place `rbac_context` differently in their input schemas.
