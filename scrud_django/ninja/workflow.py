@@ -392,11 +392,15 @@ class ModelWorkflow:
         ``scoped-rbac-create-recheck-skips-contexts-for``."""
         if access.has_contexts(obj):
             return
-        # Passed as contexts_for returns them, as scoped-rbac's own recheck
-        # passes them: a bare str is one context (access.as_contexts), never
-        # split into its characters.
+        # Read as the workflow check reads them (contexts_of): a bare str is
+        # one context, never split into its characters; a non-str one is a
+        # TypeError.
         access.recheck_saved(
-            request, self._permission(request), obj, contexts_for(obj), None
+            request,
+            self._permission(request),
+            obj,
+            contexts_of(contexts_for, obj),
+            None,
         )
 
     def _check_saved_body(
@@ -686,17 +690,19 @@ class ModelWorkflow:
         read again and locked, in the write's transaction:
         ``access.ObjectNotFound`` for a row in a reserved context, else
         ``access.check_object_access`` in its contexts (the governing
-        ``contexts_for``), inside `covering`."""
+        ``contexts_for``, read through ``core.transitions.contexts_of``: one
+        that is no ``str`` is a ``TypeError``), inside `covering`."""
         permission = self._permission(request)
 
         def check(stored: Model) -> None:
             if access.stored_in_reserved_context(stored):
                 raise access.ObjectNotFound()
             _, contexts_for = self._governing()
+            # Read as the workflow check reads them (contexts_of): a
+            # non-str context is a TypeError, never a check without it.
+            contexts = contexts_of(contexts_for, stored)
             with self.covering(request, item=True):
-                access.check_object_access(
-                    request, permission, stored, contexts_for(stored)
-                )
+                access.check_object_access(request, permission, stored, contexts)
 
         return check
 

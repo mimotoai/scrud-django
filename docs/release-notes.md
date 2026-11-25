@@ -309,11 +309,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   Its type pages for a type only another API serves (an unversioned one
   beside the version) answered 200; they answer 404, as the UI's pages do.
 * **A governed model's `contexts_for` gives `str` contexts or fails
-  closed.** `ModelWorkflow`'s checked saves raise `TypeError`, naming the
-  model, for a `contexts_for` giving anything but a `str` (one context) or
-  an iterable of `str` (`None` items allowed, as scoped-rbac's
-  `object_contexts` gives a nullable `rbac_context`), such as `[ctx, 5]`,
-  whose non-`str` items the workflow check read as contexts no policy names.
+  closed.** `ModelWorkflow`'s checked saves, and the object checks of its
+  `write` and `delete`, raise `TypeError`, naming the model, for a
+  `contexts_for` giving anything but a `str` (one context) or an iterable
+  of `str` (`None` items allowed, as scoped-rbac's `object_contexts` gives
+  a nullable `rbac_context`), such as `[ctx, 5]`, whose non-`str` items the
+  workflow check read as contexts no policy names.
 * **A save of a governed model that skipped the workflow check reads its
   contexts as the check does.** A `contexts_for` giving a bare `str` is
   logged in that one context, not one per character; one giving no `str`

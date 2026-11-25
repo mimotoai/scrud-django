@@ -835,6 +835,33 @@ def test_contexts_for_giving_other_than_str_contexts_is_a_type_error(
 
 @pytest.mark.django_db
 @VERSIONED
+def test_a_delete_whose_contexts_for_gives_a_non_str_is_a_type_error(
+    served, item_received
+):
+    # The delete's object check (on the locked row) reads contexts_for as
+    # the save does (contexts_of): ["ab", 5] is a TypeError naming the
+    # model, before anything is deleted, not a check in "ab" alone that a
+    # deleter there passes.
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    from .checklists import CHECKLIST_ITEM, item_state
+    from .models import ChecklistItem
+
+    workflow = ModelWorkflow(
+        iri=CHECKLIST_ITEM,
+        model=ChecklistItem,
+        state_of=item_state,
+        contexts_for=lambda item: [item.checklist.rbac_context, 5],
+    )
+    item = _item_in("ab")
+    with pytest.raises(TypeError, match="tests.ChecklistItem gave list holding int"):
+        workflow.delete(_request(_item_user("ab"), "delete"), instance=item)
+    assert ChecklistItem.objects.filter(pk=item.pk).exists()
+    assert item_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
 def test_a_create_where_the_user_may_create_is_allowed(
     served, item_workflow, item_received
 ):
