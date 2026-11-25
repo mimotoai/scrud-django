@@ -1,6 +1,7 @@
 """Django system checks for scrud-django (registered in ``ScrudConfig.ready``)."""
 
 import re
+from urllib.parse import unquote
 
 from django.core import checks
 
@@ -926,50 +927,114 @@ def check_version_routes(app_configs, **kwargs):
     return errors
 
 
-def _property_types(schema, root=None, *, _path=(), _seen=()):
+def _property_types(schema):
     """Every property of the JSON Schema `schema` named ``rbac_context``,
     as ``{"a.b": "string"}`` (its dotted path from the body, its JSON
-    Schema type): local ``$ref``s (also under ``allOf``, ``anyOf`` and
+    Schema type, `_json_type`): local ``$ref``s (the root's own, as a
+    self-referencing model is written, and under ``allOf``, ``anyOf`` and
     ``oneOf``, as a nested model with a default, or an optional one, is
-    written) followed, each once per path."""
-    root = schema if root is None else root
+    written) followed, each once per path. A path reached more than once
+    (a union of models) has the types of all of them."""
     found = {}
-    properties = schema.get("properties") if isinstance(schema, dict) else None
-    if not isinstance(properties, dict):
-        properties = {}
-    for name, sub in properties.items():
-        path = (*_path, name)
-        if name == "rbac_context":
-            found[".".join(path)] = _json_type(sub)
+    for path, kinds in _rbac_contexts(schema, schema, (), ()):
+        if path in found:
+            kinds = None if None in (kinds, found[path]) else kinds | found[path]
+        found[path] = kinds
+    return {path: _json_type(kinds) for path, kinds in found.items()}
+
+
+def _rbac_contexts(schema, root, path, seen):
+    """``(dotted path, _json_types)`` for each ``rbac_context`` property
+    of `schema`, under the property path `path`, `seen` the local
+    ``$ref``s followed to reach it."""
+    for target, refs in _subschemas(schema, root, seen):
+        properties = target.get("properties") if isinstance(target, dict) else None
+        if not isinstance(properties, dict):
             continue
-        for target, seen in _subschemas(sub, root, _seen):
-            found.update(_property_types(target, root, _path=path, _seen=seen))
-    return found
+        for name, sub in properties.items():
+            here = (*path, name)
+            if name == "rbac_context":
+                yield ".".join(here), _json_types(sub, root, ())
+            else:
+                yield from _rbac_contexts(sub, root, here, refs)
 
 
-def _json_type(sub):
-    """The JSON Schema type of the ``rbac_context`` schema `sub`, as a
-    string comparable across spellings: a list-valued ``type`` is sorted,
-    and the ``anyOf`` of types (pydantic's nullable form) reads as the
-    list of its options, so ``["string", "null"]`` and ``anyOf:
-    [{"type": "string"}, {"type": "null"}]`` agree. A boolean schema has
-    no type."""
-    if not isinstance(sub, dict):
+def _json_type(kinds):
+    """The JSON types `kinds` (`_json_types`) of an ``rbac_context``, as a
+    string comparable across spellings: one type by its name, several as
+    their sorted list, so ``["string", "null"]`` and ``anyOf: [{"type":
+    "string"}, {"type": "null"}]`` agree; ``"[]"`` for a schema that
+    states none (``true``, ``{}``)."""
+    if kinds is None:
         return "[]"
+    if len(kinds) == 1:
+        return next(iter(kinds))
+    return str(sorted(kinds))
+
+
+#: The JSON Schema type of a JSON value (``bool`` before ``int``).
+_VALUE_TYPES = (
+    (bool, "boolean"),
+    (int, "integer"),
+    (float, "number"),
+    (str, "string"),
+    (list, "array"),
+    (dict, "object"),
+)
+
+
+def _value_type(value):
+    if value is None:
+        return "null"
+    for kind, name in _VALUE_TYPES:
+        if isinstance(value, kind):
+            return name
+    return type(value).__name__
+
+
+def _json_types(sub, root, seen):
+    """The set of JSON types the schema `sub` admits, ``None`` when it
+    states none: its ``type``; else those of its ``enum`` (or ``const``)
+    values, as an Enum without a ``type`` is written; else what its local
+    ``$ref`` (an Enum field: ``{"$ref": "#/$defs/Team"}``) and its
+    ``allOf`` subschemas all admit, and what any of its ``anyOf`` or
+    ``oneOf`` options admits (an optional one: ``anyOf: [{"$ref": ...},
+    {"type": "null"}]``). Raises `_UnreadableSchema` for a local ``$ref``
+    that resolves to nothing."""
+    if not isinstance(sub, dict):
+        return None
     kind = sub.get("type")
-    if kind is None:
-        kind = sorted(
-            str(option.get("type")) if isinstance(option, dict) else "None"
-            for option in _listed(sub.get("anyOf"))
-        )
-    elif isinstance(kind, list):
-        kind = sorted(str(option) for option in kind)
-    return kind if isinstance(kind, str) else str(kind)
+    if kind is not None:
+        listed = kind if isinstance(kind, list) else [kind]
+        return frozenset(str(option) for option in listed)
+    if isinstance(sub.get("enum"), list):
+        return frozenset(_value_type(value) for value in sub["enum"])
+    if "const" in sub:
+        return frozenset([_value_type(sub["const"])])
+    every = []
+    ref = sub.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
+        every.append(_json_types(_pointed(root, ref), root, (*seen, ref)))
+    every.extend(_json_types(part, root, seen) for part in _listed(sub.get("allOf")))
+    options = [
+        _json_types(option, root, seen)
+        for keyword in ("anyOf", "oneOf")
+        for option in _listed(sub.get(keyword))
+    ]
+    if options and None not in options:
+        every.append(frozenset().union(*options))
+    stated = [kinds for kinds in every if kinds is not None]
+    return frozenset.intersection(*stated) if stated else None
 
 
 def _listed(value):
     """`value` when it is a list (a keyword's subschemas), else nothing."""
     return value if isinstance(value, list) else ()
+
+
+class _UncalledDocument(Exception):
+    """A document callable that raised when called; its message names the
+    exception."""
 
 
 class _UnreadableSchema(Exception):
@@ -992,12 +1057,13 @@ _INDEX = re.compile(r"0|[1-9][0-9]*")
 
 
 def _pointed(root, ref):
-    """What the local ``$ref`` `ref` (``#/...``, a JSON Pointer) points at in
+    """What the local ``$ref`` `ref` (``#/...``, a JSON Pointer in a URI
+    fragment, percent-decoded first: RFC 6901 section 6) points at in
     `root`: a part indexes an object by key and a list by position (a
     keyword's subschemas: ``#/allOf/0``, ``#/prefixItems/1``). Raises
     `_UnreadableSchema` when it points at nothing."""
     target = root
-    for part in ref[2:].split("/"):
+    for part in unquote(ref[2:]).split("/"):
         part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(target, dict) and part in target:
             target = target[part]
@@ -1043,7 +1109,9 @@ def _describe_placement(found):
 
 def _placement(document):
     """The ``rbac_context`` placements of `document`; raises
-    `_UnreadableSchema` when it cannot be read as a JSON Schema."""
+    `_UncalledDocument` when it is a callable that raises,
+    `_UnreadableSchema` when what it is (or returns) cannot be read as a
+    JSON Schema."""
     from scrud_django.core import documents
 
     if isinstance(document, type):
@@ -1051,11 +1119,16 @@ def _placement(document):
             f"it is the class {document.__name__}, not a schema or a callable "
             f"returning one (pass {document.__name__}.model_json_schema)"
         )
+    if callable(document):
+        try:
+            document = document()
+        except Exception as error:
+            raise _UncalledDocument(f"{type(error).__name__}: {error}") from error
     try:
         schema = documents.resolved(document)
     except Exception as error:
         raise _UnreadableSchema(
-            f"calling or parsing it raised {type(error).__name__}: {error}"
+            f"parsing it raised {type(error).__name__}: {error}"
         ) from error
     if not isinstance(schema, dict):
         raise _UnreadableSchema(
@@ -1076,8 +1149,8 @@ def rbac_context_placements(routed, problems=None):
     (`_property_types`) of the input schema (else schema) of each of the
     versions in `routed` that registered one: ``{iri: {label: {path:
     type}}}``. A document that cannot be read is left out and appended to
-    `problems` as ``(iri, label, reason, hint)``; without `problems` it raises
-    `_UnreadableSchema`."""
+    `problems` as ``(iri, label, error)`` (an `_UncalledDocument` or an
+    `_UnreadableSchema`); without `problems` it raises that error."""
     from scrud_django.core import documents
 
     result = {}
@@ -1088,10 +1161,10 @@ def rbac_context_placements(routed, problems=None):
             if label in routed and document is not None:
                 try:
                     placed[label] = _placement(document)
-                except _UnreadableSchema as error:
+                except (_UncalledDocument, _UnreadableSchema) as error:
                     if problems is None:
                         raise
-                    problems.append((iri, label, str(error), error.hint))
+                    problems.append((iri, label, error))
         if placed:
             result[iri] = placed
     return result
@@ -1106,9 +1179,17 @@ def check_rbac_context_versions(app_configs, **kwargs):
     the body's fields, and ``rbac_context`` is the one every version names
     alike, so one grant answers alike whichever version carries a request.
     A nullable ``rbac_context`` (``str | None``, whose type is the list
-    of its options) is a different type from a plain string. The fields a
-    CEL condition reads are not checked statically. Registered with
-    Django's ``urls`` tag."""
+    of its options) is a different type from a plain string; an Enum's
+    type is its JSON type (a ``str`` Enum is a string). The fields a CEL
+    condition reads are not checked statically. Registered with Django's
+    ``urls`` tag.
+
+    The check calls document callables. One that raises (a callable
+    querying a database ``migrate`` has not created yet) is a Warning
+    (``scrud_django.W011``), not an Error, naming the type, the version
+    and the exception: that version is left out of the comparison. A
+    document that is (or a callable returns) something other than a
+    readable JSON Schema is an E018."""
     from django.urls import get_resolver
 
     from scrud_django.ninja.versions import built_versions
@@ -1123,13 +1204,31 @@ def check_rbac_context_versions(app_configs, **kwargs):
     errors = []
     problems = []
     placements = rbac_context_placements(routed, problems)
-    for iri, label, reason, hint in problems:
+    for iri, label, error in problems:
+        if isinstance(error, _UncalledDocument):
+            errors.append(
+                checks.Warning(
+                    f"Calling the input schema (or schema) callable of the "
+                    f"type {iri} in the API version {label!r} raised {error}, "
+                    "so its rbac_context placement was not compared with "
+                    "the other versions'.",
+                    hint=(
+                        "scrud_django.E018 could not compare this version. "
+                        "Make the callable answer without the database (or "
+                        "register the schema itself), or run the checks "
+                        "again once what it reads exists."
+                    ),
+                    obj=iri,
+                    id="scrud_django.W011",
+                )
+            )
+            continue
         errors.append(
             checks.Error(
                 f"The input schema (or schema) of the type {iri} in the API "
                 f"version {label!r} cannot be read, so its rbac_context "
-                f"placement cannot be checked: {reason}.",
-                hint=hint,
+                f"placement cannot be checked: {error}.",
+                hint=error.hint,
                 obj=iri,
                 id="scrud_django.E018",
             )

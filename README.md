@@ -769,9 +769,11 @@ A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
 * `ctx.register_documents(iri, *, schema=None, context=None,
   input_schema=None)`: the type's JSON Schema and JSON-LD context as this
   version generates them (each a mapping, or a callable of no arguments
-  returning one, called when served), and the JSON Schema of the body it
-  accepts (`input_schema`, never served: what `scrud_django.E018` compares,
-  falling back to `schema`). Call it from the factory: a version serves them
+  returning one, called when served, and the schemas also when the system
+  checks run: a callable that raises there, say for want of a table
+  `migrate` has not created yet, is `scrud_django.W011`), and the JSON
+  Schema of the body it accepts (`input_schema`, never served: what
+  `scrud_django.E018` compares, falling back to `schema`). Call it from the factory: a version serves them
   under the slug of the prefix the router is mounted at (below);
 * `ctx.schema_link(iri)` and `ctx.context_link(iri)`: `@scrudful`'s
   `schema_link_or_func` and `context_link_or_func` naming those documents
@@ -824,7 +826,7 @@ def posts_v2(ctx):
 ```
 
 `manage.py check` reports what one version, or the versions together, would
-serve wrongly (each an Error, with Django's `urls` tag):
+serve wrongly (each an Error but W011, with Django's `urls` tag):
 
 * `scrud_django.E010`: a version's namespace included more than once in the
   same full namespace;
@@ -844,8 +846,18 @@ serve wrongly (each an Error, with Django's `urls` tag):
 * `scrud_django.E018`: a type whose versions place `rbac_context`
   differently in the documents they generate for it (below): an own-model
   router's (`ctx.register_documents`, its `input_schema`, else its
-  `schema`) and a computed type's (its spec's schema); a schema it cannot
-  read is reported as an E018 too, naming the type and the version;
+  `schema`) and a computed type's (its spec's schema). It calls a document
+  callable to read it, follows local `$ref`s (a self-referencing model's
+  root `$ref`, percent-encoded pointers too) and reads an Enum's type as
+  its JSON type (a `str` Enum is a string, an `int` Enum an integer;
+  `rbac_context` reached by several models of a union has all their
+  types); a
+  schema it cannot read (a class, what is not a JSON Schema object, a
+  `$ref` pointing at nothing) is reported as an E018 too, naming the type
+  and the version;
+* `scrud_django.W011` (a Warning): a document callable that raised when
+  the checks called it, naming the type, the version and the exception;
+  E018 leaves that version out of its comparison;
 * `scrud_django.E019`: a version whose types' routes (`<slug>-list`,
   `<slug>-detail`) do not reverse within its namespace as scrud reverses its
   links (a prefix that captures a path parameter, say);

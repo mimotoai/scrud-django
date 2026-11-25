@@ -6,9 +6,12 @@ One grant conditioned on it answers alike through both. A version whose
 input schema moves it is ``scrud_django.E018``."""
 
 import contextlib
+import enum
 
 import pytest
 from django.core import checks
+from django.db.utils import OperationalError
+from pydantic import BaseModel, TypeAdapter
 
 from scrud_django.checks import (
     check_rbac_context_versions,
@@ -156,10 +159,10 @@ def test_a_type_that_registers_no_input_schema_falls_back_to_its_schema(served):
 
 
 @contextlib.contextmanager
-def _v2_registers(**documents_):
-    """v2 of the post registers `documents_` (its other documents kept)
-    for the block."""
-    registered = documents.documents_for("v2", POST)
+def _registers(label, **documents_):
+    """The version `label` of the post registers `documents_` (its other
+    documents kept) for the block."""
+    registered = documents.documents_for(label, POST)
     original = {
         "schema": registered.schema,
         "context": registered.context,
@@ -167,11 +170,16 @@ def _v2_registers(**documents_):
     }
     try:
         documents.register_documents(
-            "v2", POST, slug=registered.slug, **{**original, **documents_}
+            label, POST, slug=registered.slug, **{**original, **documents_}
         )
         yield
     finally:
-        documents.register_documents("v2", POST, slug=registered.slug, **original)
+        documents.register_documents(label, POST, slug=registered.slug, **original)
+
+
+def _v2_registers(**documents_):
+    """v2 of the post registers `documents_` for the block."""
+    return _registers("v2", **documents_)
 
 
 def _plain(rbac_context):
@@ -203,17 +211,41 @@ def test_a_boolean_subschema_under_a_nested_property_does_not_crash(served):  # 
 
 
 def _raises():
-    raise RuntimeError("no table yet")
+    # As a callable querying a database not migrated yet raises (migrate
+    # runs the checks first).
+    raise OperationalError("no such table: posts_schema")
 
 
 @pytest.mark.django_db
 @VERSIONED
-def test_a_raising_document_callable_is_an_error_not_an_exception(served):  # noqa: F811
+def test_a_raising_document_callable_is_a_warning_not_an_error(served):  # noqa: F811
     with _v2_registers(input_schema=_raises):
+        messages = check_rbac_context_versions(None)
+        ran = checks.run_checks(tags=[checks.Tags.urls])
+    assert [m.id for m in messages] == ["scrud_django.W011"], messages
+    (warning,) = messages
+    assert warning.level == checks.WARNING and not warning.is_serious(), warning
+    assert POST in warning.msg and "'v2'" in warning.msg, warning.msg
+    assert "OperationalError" in warning.msg, warning.msg
+    assert "no such table: posts_schema" in warning.msg, warning.msg
+    assert "E018" in warning.hint, warning.hint
+    assert warning.obj == POST, warning
+    ids = {m.id for m in ran}
+    assert "scrud_django.W011" in ids and "scrud_django.E018" not in ids, ran
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "produced, reason",
+    [(lambda: ["a"], "it is a list"), (lambda: "{", "parsing it raised")],
+    ids=["not-an-object", "not-json"],
+)
+def test_a_malformed_schema_a_callable_produced_stays_e018(served, produced, reason):  # noqa: F811
+    with _v2_registers(input_schema=produced):
         errors = check_rbac_context_versions(None)
     assert [e.id for e in errors] == ["scrud_django.E018"], errors
-    assert POST in errors[0].msg and "'v2'" in errors[0].msg, errors[0].msg
-    assert "no table yet" in errors[0].msg, errors[0].msg
+    assert reason in errors[0].msg, errors[0].msg
 
 
 @pytest.mark.django_db
@@ -290,12 +322,27 @@ def test_the_two_nullable_forms_are_not_reported(served):  # noqa: F811
         {"type": "object", "properties": {"a": {"allOf": 3, "oneOf": None}}},
         {"type": "object", "properties": {"a": {"anyOf": [1, "x", True]}}},
         {"type": "object", "properties": {"rbac_context": {"anyOf": True}}},
+        {"type": "object", "properties": {"rbac_context": True}},
     ],
 )
 def test_a_malformed_schema_never_crashes_the_check(served, malformed):  # noqa: F811
     with _v2_registers(input_schema=malformed):
         errors = check_rbac_context_versions(None)
     assert all(e.id == "scrud_django.E018" for e in errors), errors
+    # Read by the guards, not by the backstop: nothing raised.
+    for error in errors:
+        assert "raised" not in error.msg, error.msg
+        assert "cannot be read" not in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_boolean_rbac_context_is_a_type_of_its_own(served):  # noqa: F811
+    with _v2_registers(input_schema=_plain(True)):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "'v2': rbac_context ([])" in error.msg, error.msg
+    assert "raised" not in error.msg, error.msg
 
 
 @pytest.mark.django_db
@@ -375,3 +422,195 @@ def test_a_ref_past_or_beside_a_lists_items_is_reported(served, ref):  # noqa: F
         (error,) = check_rbac_context_versions(None)
     assert error.id == "scrud_django.E018", error
     assert repr(ref) in error.msg and "resolves to nothing" in error.msg, error.msg
+
+
+# Real pydantic models, as an own-model router's input schema is
+# generated: a self-referencing model is a $ref to its $defs entry, an
+# Enum field a $ref to the Enum's, an optional one (X | None) an anyOf.
+
+
+class Team(enum.StrEnum):
+    a = "team-a"
+    b = "team-b"
+
+
+class Level(enum.IntEnum):
+    one = 1
+    two = 2
+
+
+class PlainIn(BaseModel):
+    rbac_context: str
+
+
+class NodeIn(BaseModel):
+    rbac_context: str
+    children: list["NodeIn"] = []
+
+
+class MetaIn(BaseModel):
+    rbac_context: str
+
+
+class MovedNodeIn(BaseModel):
+    meta: MetaIn
+    children: list["MovedNodeIn"] = []
+
+
+class TeamIn(BaseModel):
+    rbac_context: Team
+
+
+class LevelIn(BaseModel):
+    rbac_context: Level
+
+
+class OptionalTeamIn(BaseModel):
+    rbac_context: Team | None = None
+
+
+class OptionalStrIn(BaseModel):
+    rbac_context: str | None = None
+
+
+@contextlib.contextmanager
+def _input_schemas(v1, v2):
+    """v1 and v2 of the post take the input schemas `v1` and `v2`."""
+    with _registers("v1", input_schema=v1), _registers("v2", input_schema=v2):
+        yield
+
+
+def _schema(model):
+    return model.model_json_schema()
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_recursive_model_beside_a_plain_one_is_not_reported(served):  # noqa: F811
+    assert "$ref" in _schema(NodeIn) and "properties" not in _schema(NodeIn)
+    with _input_schemas(_schema(PlainIn), _schema(NodeIn)):
+        placements = rbac_context_placements({"v1", "v2"})[POST]
+        assert placements == {
+            "v1": {"rbac_context": "string"},
+            "v2": {"rbac_context": "string"},
+        }, placements
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_two_recursive_models_are_compared(served):  # noqa: F811
+    with _input_schemas(_schema(NodeIn), _schema(NodeIn)):
+        placements = rbac_context_placements({"v1", "v2"})[POST]
+        assert placements["v1"] == placements["v2"] == {"rbac_context": "string"}
+        assert check_rbac_context_versions(None) == []
+    with _input_schemas(_schema(NodeIn), _schema(MovedNodeIn)):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "'v1': rbac_context (string)" in error.msg, error.msg
+    assert "'v2': meta.rbac_context (string)" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "v1, v2",
+    [(PlainIn, TeamIn), (OptionalStrIn, OptionalTeamIn)],
+    ids=["str-enum", "optional-enum"],
+)
+def test_an_enum_reads_as_its_json_type(served, v1, v2):  # noqa: F811
+    with _input_schemas(_schema(v1), _schema(v2)):
+        placements = rbac_context_placements({"v1", "v2"})[POST]
+        assert placements["v1"] == placements["v2"], placements
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_int_enum_beside_a_str_enum_is_e018(served):  # noqa: F811
+    with _input_schemas(_schema(TeamIn), _schema(LevelIn)):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "'v1': rbac_context (string)" in error.msg, error.msg
+    assert "'v2': rbac_context (integer)" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_optional_enum_beside_a_plain_enum_is_e018(served):  # noqa: F811
+    with _input_schemas(_schema(TeamIn), _schema(OptionalTeamIn)):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "'v2': rbac_context (['null', 'string'])" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "rbac_context, reported",
+    [
+        ({"enum": ["team-a", "team-b"]}, None),
+        ({"const": "team-a"}, None),
+        ({"enum": [1, 2]}, "integer"),
+        ({"enum": ["team-a", None]}, "['null', 'string']"),
+    ],
+    ids=["str-values", "str-const", "int-values", "nullable-values"],
+)
+def test_an_enum_without_a_type_reads_its_values(served, rbac_context, reported):  # noqa: F811
+    with _v2_registers(input_schema=_plain(rbac_context)):
+        errors = check_rbac_context_versions(None)
+    if reported is None:
+        assert errors == [], errors
+    else:
+        (error,) = errors
+        assert error.id == "scrud_django.E018", error
+        assert f"'v2': rbac_context ({reported})" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_percent_encoded_ref_resolves(served):  # noqa: F811
+    # RFC 6901 section 6: a pointer in a URI fragment is percent-encoded.
+    encoded = {
+        "$ref": "#/$defs/Post%20In",
+        "$defs": {
+            "Post In": {"properties": {"rbac_context": {"$ref": "#/$defs/T%25m"}}},
+            "T%m": {"type": "string", "enum": ["team-a"]},
+        },
+    }
+    with _v2_registers(input_schema=encoded):
+        placements = rbac_context_placements({"v1", "v2"})[POST]
+        assert placements["v2"] == {"rbac_context": "string"}, placements
+        assert check_rbac_context_versions(None) == []
+
+
+class EitherMetaIn(BaseModel):
+    meta: TeamIn | LevelIn
+
+
+class LevelMetaIn(BaseModel):
+    meta: LevelIn
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "v1, v2, path",
+    [
+        (TypeAdapter(TeamIn | LevelIn).json_schema(), _schema(LevelIn), "rbac_context"),
+        (_schema(EitherMetaIn), _schema(LevelMetaIn), "meta.rbac_context"),
+    ],
+    ids=["root", "nested"],
+)
+def test_one_path_reached_with_two_types_keeps_both(served, v1, v2, path):  # noqa: F811
+    # A union of two models (a body either can be) reaches rbac_context
+    # twice, a string and an integer: v2's integer alone is another input.
+    with _input_schemas(v1, v2):
+        placements = rbac_context_placements({"v1", "v2"})[POST]
+        assert placements == {
+            "v1": {path: "['integer', 'string']"},
+            "v2": {path: "integer"},
+        }, placements
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert f"'v1': {path} (['integer', 'string'])" in error.msg, error.msg

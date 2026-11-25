@@ -218,11 +218,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `schema_out` or `contexts_for`). `E018`: a type whose versions place
   `rbac_context` differently in the schemas they generate for it (an
   own-model router's input schema, else its schema, and a computed
-  type's schema); a schema it cannot read (a callable that raises, a
-  class, a local `$ref` pointing at nothing, a malformed shape) is an
-  `E018` naming the type and the version, never a crash of `manage.py
-  check`; a `$ref` into a list (`#/allOf/0`, `#/prefixItems/1`) is
-  followed.
+  type's schema); a schema it cannot read (a class, a local `$ref`
+  pointing at nothing, a malformed shape) is an `E018` naming the type and
+  the version, never a crash of `manage.py check`; a `$ref` into a list
+  (`#/allOf/0`, `#/prefixItems/1`), a self-referencing model's root
+  `$ref` and a percent-encoded pointer are followed, and an Enum's type is
+  its JSON type. The check calls document callables: one that raises (a
+  table `migrate` has not created yet) is the Warning
+  `scrud_django.W011`, so `migrate` still runs.
   `E019`: a routed version whose types' routes do not reverse within its
   namespace as scrud reverses its links (a prefix that captures a path
   parameter, say). `E015` reports, in practice, what involves an
