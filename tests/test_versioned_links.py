@@ -15,13 +15,15 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
+from django.conf import settings
 from django.contrib.auth.models import User
-from django.test import RequestFactory
-from django.urls import NoReverseMatch, resolve
+from django.test import RequestFactory, override_settings
+from django.urls import NoReverseMatch, resolve, set_urlconf
 from django.utils.timezone import now
 from scoped_rbac.models import Role, RoleAssignment
 
 from scrud_django.checks import check_api_namespaces, check_api_versions
+from scrud_django.core import urls as core_urls
 from scrud_django.core.urls import absolute_reverse, first_absolute_reverse
 from scrud_django.exceptions import StoredPolicyReference
 from scrud_django.registration import (
@@ -152,6 +154,54 @@ def test_item_and_list_links_stay_in_the_version(admin, served, version):
     # The stored type's schema and context, served in the version.
     for rel in ("describedby", "http://www.w3.org/ns/json-ld#context"):
         assert admin.get(links[rel]).status_code == 200, links[rel]
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+@pytest.mark.parametrize("version", sorted(BASES))
+def test_links_stay_in_the_version_under_a_per_request_urlconf(admin, served, version):
+    # ROOT_URLCONF routes no version; a middleware routes each request by
+    # tests.versioned_urls (request.urlconf). Django reverses in the
+    # request's URLconf (get_urlconf()), and so does full_namespace.
+    base, slug = BASES[version]
+    collection = f"{base}{slug}/"
+    path = collection.removeprefix("http://testserver")
+    middleware = [*settings.MIDDLEWARE, "tests.middleware.VersionedUrlconfMiddleware"]
+    with override_settings(MIDDLEWARE=middleware):
+        created = _create(admin, path, {"title": "Chores", "items": []})
+        _assert_in(collection, [created["Location"]])
+        _assert_in(base, _link_targets(created).values())
+        listed = admin.get(path)
+        assert listed.status_code == 200, listed.content
+        _assert_in(collection, [entry["href"] for entry in listed.json()["content"]])
+        # An own-model router's hrefs (ApiContext.reverse, given the
+        # request) too.
+        post = Post.objects.create(title="t", state="draft", rbac_context="a")
+        posts = admin.get(f"{base}posts/".removeprefix("http://testserver"))
+        assert posts.status_code == 200, posts.content
+        assert [entry["href"] for entry in posts.json()["content"]] == [
+            f"{base}posts/{post.pk}/"
+        ]
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+def test_full_namespace_walks_the_urlconf_in_use(served):
+    # Outside a request, ROOT_URLCONF; inside one routed by another URLconf
+    # (set_urlconf, as the handler sets request.urlconf), that one, each
+    # answer cached for its own resolver.
+    from tests.versioned_urls import V2
+
+    assert core_urls.full_namespace("inner") == "a:b:inner"
+    set_urlconf("tests.versioned_urls")
+    try:
+        assert core_urls.full_namespace("scrud-v2") == "x:scrud-v2"
+        assert core_urls.known_full_namespace("scrud-v2") == "x:scrud-v2"
+        assert V2.scrud_context.reverse("services") == "/x/v2/services/"
+    finally:
+        set_urlconf(None)
+    assert core_urls.full_namespace("inner") == "a:b:inner"
+    assert core_urls.known_full_namespace("scrud-v2") == "scrud-v2"
 
 
 @pytest.mark.django_db

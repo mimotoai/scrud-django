@@ -201,8 +201,10 @@ def _urlconf_ready() -> bool:
     from the module's namespace, as
     `scrud_django.core.urls._urlconf_importing` reads it: a URLconf that
     builds its ``urlpatterns`` in a module ``__getattr__`` is not finished
-    until it has."""
-    name = get_resolver().urlconf_name
+    until it has. The URLconf in use is the one `full_namespace` walks
+    (`scrud_django.core.urls._resolver_in_use`: a request's own
+    ``request.urlconf`` included)."""
+    name = core_urls._resolver_in_use().urlconf_name
     if not isinstance(name, str):
         return True
     module = sys.modules.get(name)

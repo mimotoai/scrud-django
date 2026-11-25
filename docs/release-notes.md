@@ -63,7 +63,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **`ApiContext`.** `scrud_django.ninja.versions.ApiContext`, the context a
   router factory is called with: `version`, `urls_namespace`,
   `full_namespace()`, `reverse(...)`, `register_documents(...)`,
-  `schema_link(iri)` and `context_link(iri)`. `ScrudNinjaAPI` describes a
+  `schema_link(iri)` and `context_link(iri)`; `full_namespace()` and
+  `reverse(...)` read the URLconf in use, as Django's `reverse` does (a
+  request's own `request.urlconf` included). `ScrudNinjaAPI` describes a
   built API (`scrud_version`, `scrud_context`, `scrud_declaration`,
   `scrud_specs`, `scrud_routers`).
 * **Version-local documents.** A version serves the JSON Schema and JSON-LD

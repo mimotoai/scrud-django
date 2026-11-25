@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from typing import Literal
 
 from django.core.exceptions import ImproperlyConfigured
-from django.urls import NoReverseMatch, URLResolver, get_resolver
+from django.urls import NoReverseMatch, URLResolver, get_resolver, get_urlconf
 from django.urls import reverse as path_reverse
 
 from scrud_django import reverse
@@ -192,15 +192,24 @@ def _urlconf_importing(resolver) -> bool:
     return module is not None and "urlpatterns" not in vars(module)
 
 
+def _resolver_in_use():
+    """The resolver of the URLconf in use, the one Django's ``reverse``
+    reads: the request's (``request.urlconf``, which the handler sets with
+    ``set_urlconf``) while one is served, else ``ROOT_URLCONF``'s."""
+    return get_resolver(get_urlconf())
+
+
 def full_namespace(short: str) -> str:
     """The full namespace (``outer:inner``) the short API namespace `short`
-    is routed in by the URLconf in use, found by walking it. Answers are
-    cached per resolver, so a swapped ``ROOT_URLCONF`` is walked afresh. A
+    is routed in by the URLconf in use (`_resolver_in_use`: a request's
+    own ``request.urlconf`` included), found by walking it. Answers are
+    cached per resolver, so a swapped ``ROOT_URLCONF`` (or a request routed
+    by another URLconf) is walked afresh. A
     call made while the URLconf is still importing answers `short` and
     caches nothing. ``ImproperlyConfigured`` when none or several routed
     namespaces end in `short`."""
     global _full_cache
-    resolver = get_resolver()
+    resolver = _resolver_in_use()
     if _urlconf_importing(resolver):
         return short
     with _full_lock:
@@ -230,7 +239,7 @@ def known_full_namespace(short: str) -> str:
     use, else `short`. It never walks the URLconf."""
     with _full_lock:
         cache = _full_cache
-    if cache is not None and cache[0] is get_resolver():
+    if cache is not None and cache[0] is _resolver_in_use():
         return cache[1].get(short, short)
     return short
 
