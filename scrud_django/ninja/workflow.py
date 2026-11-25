@@ -148,6 +148,7 @@ class ModelWorkflow:
         values: Mapping[str, Any],
         save: Callable[[], Model],
         queryset: QuerySet | None = None,
+        check_stored: Callable[[Model], None] | None = None,
     ) -> Model:
         """Write `values` (the validated body) by calling `save`, a create
         (`instance` ``None``) or an update of `instance` (the stored row, as
@@ -177,11 +178,19 @@ class ModelWorkflow:
         related object is not saved through `instance`: save the relation
         itself).
 
-        It makes no RBAC object check of the stored row: a route calling it
-        authorizes the row itself, as ``tests.own_models``' routes do with
-        ``scoped_rbac.ninja.rbac_load`` before the transaction (follow-up
-        ``own-model-load-to-lock-race``). `write` makes that check itself,
-        on the locked row. Then:
+        It makes no RBAC object check of its own: a route calling it
+        authorizes the row itself (``scoped_rbac.ninja.rbac_load``, on the
+        row as it loaded it, before the transaction). For an update, pass
+        that object check as `check_stored` (a callable taking the stored
+        row and raising, ``access.AccessDenied`` or ``ObjectNotFound``,
+        to refuse): it is run on the stored row as read again under the
+        lock, in the transaction, before the workflow check, so a write
+        that moved the row between the route's load and the lock is
+        checked where the row now is (``tests.own_models``' routes pass
+        it; follow-up ``own-model-load-to-lock-race``). A refusal there
+        leaves `instance` as passed, saves and sends nothing. It is not run
+        for a create (`instance` ``None``: no stored row). `write` makes
+        that check itself. Then:
 
         1. the workflow check (``core.workflow.workflow_check``) of a
            `Create`, or an `Update` from ``state(stored)``, of
@@ -235,7 +244,12 @@ class ModelWorkflow:
         workflow mark is removed however it ends. Returns what
         ``scoped_rbac.ninja.save_checked`` returns."""
         return self._save_checked(
-            request, instance=instance, values=values, save=save, queryset=queryset
+            request,
+            instance=instance,
+            values=values,
+            save=save,
+            queryset=queryset,
+            check_stored=check_stored,
         )
 
     def _save_checked(
@@ -248,11 +262,11 @@ class ModelWorkflow:
         queryset: QuerySet | None = None,
         check_stored: Callable[[Model], None] | None = None,
     ) -> Model:
-        """`save_checked`, with `check_stored` (`write`'s object check) run
-        on an update's row as read again and locked (`_lock_current`'s
-        fresh instance, not `instance`), in the write's transaction, before
-        the workflow check. `instance` is given the stored values only once
-        both checks have passed (`_take_stored`)."""
+        """`save_checked`: `check_stored` (the route's object check, or
+        `write`'s) is run on an update's row as read again and locked
+        (`_lock_current`'s fresh instance, not `instance`), in the write's
+        transaction, before the workflow check. `instance` is given the
+        stored values only once both checks have passed (`_take_stored`)."""
         model = self.model
         state_of, contexts_for = self._governing()
         db = router.db_for_write(model, instance=instance)
@@ -465,6 +479,7 @@ class ModelWorkflow:
         *,
         instance: Model,
         delete: Callable[[], object] | None = None,
+        check_stored: Callable[[Model], None] | None = None,
     ) -> None:
         """Delete `instance` with `delete` (default ``instance.delete``), then
         send ``scrud_post_delete`` (``pk`` the one it had), in one transaction
@@ -475,11 +490,19 @@ class ModelWorkflow:
         ``scoped_rbac.access.ObjectNotFound`` (404) when another request
         deleted it meanwhile, and nothing is sent. A delete runs no workflow
         check (follow-up ``delete-no-workflow-check``), as a resource's does
-        not. It makes no RBAC check either: a route calling it authorizes
-        the row itself (``scoped_rbac.ninja.rbac_load``, before the
-        transaction: follow-up ``own-model-load-to-lock-race``); `delete`
-        makes that check itself, on the locked row."""
-        self._delete_checked(request, instance=instance, delete=delete)
+        not. It makes no RBAC check of its own either: a route calling it
+        authorizes the row itself (``scoped_rbac.ninja.rbac_load``, on the
+        row as it loaded it, before the transaction) and passes that object
+        check as `check_stored` (a callable taking the stored row and
+        raising to refuse), run on the row as read again under the lock,
+        before the delete and before `instance` is given the stored values:
+        a write that moved the row between the route's load and the lock is
+        checked where the row now is (follow-up
+        ``own-model-load-to-lock-race``). A refusal there deletes and sends
+        nothing. `delete` makes that check itself."""
+        self._delete_checked(
+            request, instance=instance, delete=delete, check_stored=check_stored
+        )
 
     def _delete_checked(
         self,
@@ -489,11 +512,11 @@ class ModelWorkflow:
         delete: Callable[[], object] | None = None,
         check_stored: Callable[[Model], None] | None = None,
     ) -> None:
-        """`delete_checked`, with `check_stored` (`delete`'s object check)
-        run on the row as read again and locked (`_lock_current`'s fresh
-        instance, not `instance`), in the delete's transaction, before it
-        is deleted and before `instance` is given the stored values
-        (`_take_stored`)."""
+        """`delete_checked`: `check_stored` (the route's object check, or
+        `delete`'s) is run on the row as read again and locked
+        (`_lock_current`'s fresh instance, not `instance`), in the delete's
+        transaction, before it is deleted and before `instance` is given the
+        stored values (`_take_stored`)."""
         db = router.db_for_write(self.model, instance=instance)
         pk = instance.pk
         with acting_as(request_actor(request)), transaction.atomic(using=db):

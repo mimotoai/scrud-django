@@ -1909,35 +1909,6 @@ should be refused as a failed precondition, the row as the first write
 left it and no `scrud_post_save` sent; today there is no keyword, and
 the second write overwrites the first.
 
-<a id="own-model-load-to-lock-race"></a>
-## own-model-load-to-lock-race: an own-model route checks the row as loaded, not as locked
-
-`ModelWorkflow.write` and `.delete` check the stored row after
-`_lock_current` has read it again under `select_for_update`, in the
-write's transaction, on a fresh instance (not the caller's, whose cached
-parent or stray `rbac_contexts` attribute could say otherwise). The public
-`ModelWorkflow.save_checked` and `delete_checked` make no object check:
-an own-model route (`tests/own_models.py`, scoped-rbac's `crud_router`
-shape) authorizes the row with `rbac_load` before calling them, on the row
-as it loaded it, outside the transaction. A concurrent write that moves
-the row (its `rbac_context`, or the parent a custom `contexts_for` reads)
-between that load and the lock is not seen by the object check; the
-post-save check covers only the contexts after the save, so a PUT that
-writes the old context back, or a DELETE, acts on a row in a context the
-user may not write. This is the race of
-[`own-model-router-checks-before-transaction`](#own-model-router-checks-before-transaction),
-which `write` and `delete` now close for hand-written routes. Options:
-expose the hook `write` uses as a public keyword (`save_checked(...,
-check_stored=...)` and `delete_checked(..., check_stored=...)`, run on the
-locked fresh row before the workflow check or the delete), so an own-model
-route can repeat its object check under the lock; or have `save_checked`
-and `delete_checked` repeat the request method's object check themselves
-on the locked row (a behaviour change for routes whose own `before` check
-differs). Test: an own-model PUT and DELETE (`tests.own_models`) by a user
-who may write in "a" only, the row moved to "b" by another write after
-`rbac_load` and before the lock (a `before` hook that moves it); both
-should be refused and the row stay in "b".
-
 <a id="scoped-rbac-create-recheck-skips-contexts-for"></a>
 ## scoped-rbac-create-recheck-skips-contexts-for: a create's post-save check skips a model whose contexts come from a relation
 
@@ -2593,21 +2564,51 @@ model class itself, which leaves three edges:
   them. Test: inside `checked_save(Model)`, start a `threading.Thread` that
   saves an instance; its save logs a WARNING.
 
+<a id="own-model-load-to-lock-race"></a>
 <a id="own-model-router-checks-before-transaction"></a>
-## own-model-router-checks-before-transaction: the router's checks run before the write transaction
+## own-model-load-to-lock-race: an own-model route checks the row as loaded, not as locked
 
-An own-model router built from scoped-rbac's blocks runs its request and
-object checks (`rbac_load`, `item_check`, as `crud_router` does) before
-`save_checked` opens its transaction, on the row as loaded. A concurrent
-write that moves the row's `rbac_context` between the load and the lock lets
-a stale PUT that sends the old context pass the object check on the old
-context. `save_checked` locks the row and runs the workflow check on the
-stored state, but the object check is not repeated on it. The routes have no
-`entry` decorator either (see `ninja-entry-write-db`). Test: two clients;
-the first moves an article to another `rbac_context` after the second's
-load but before its PUT is saved (a `before` hook that pauses); the second,
-who may write only the old context, sends the old context: it should get
-403 and gets 200.
+(Merged with `own-model-router-checks-before-transaction`, which described
+the same race.) An own-model router built from scoped-rbac's blocks
+(`tests/own_models.py`, scoped-rbac's `crud_router` shape) authorizes the
+row with `rbac_load` (and `item_check`) before `ModelWorkflow.save_checked`
+or `delete_checked` opens its transaction, on the row as it loaded it. Those
+two made no object check of their own: `save_checked` locks the row
+(`select_for_update`) and runs the workflow check on it as stored, and
+scoped-rbac's post-save check covers the contexts after the save only. A
+concurrent write that moves the row (its `rbac_context`, or the parent a
+custom `contexts_for` reads) to a context the user may not write, between
+the route's load and the lock, was not seen by the object check: a DELETE
+deleted the row there (204), and a PUT that writes the old context back
+reached the workflow check, which answered a workflow error (400) where
+the route answers 403 (404 for a row the user may not read).
+`ModelWorkflow.write` and `.delete` already closed it for hand-written
+routes, by making the object check on the row read again under the lock.
+
+Fixed in the commit "feat(workflow): save_checked/delete_checked take
+check_stored=; own-model routes check the locked row": `save_checked` and
+`delete_checked` take a keyword-only `check_stored` (a callable taking the
+stored row, raising to refuse), run on the row as read again and locked
+(a fresh instance, not the route's), in the write's transaction, before the
+workflow check (for an update; a create has no stored row) or the delete,
+as `write` and `delete` run their own. `tests/own_models.py`, the README's
+router and the demo's (`demo/articles/api.py`) pass their update's and
+delete's `rbac_load` object check as `check_stored=` (`stored_check`: a row
+in a reserved context is missing, else `access.check_object_access` in its
+contexts, inside `covering`). Tests in `tests/test_ninja_own_models.py`:
+`test_a_put_to_a_row_moved_after_its_load_is_refused` and
+`test_a_delete_of_a_row_moved_after_its_load_is_refused` (the row moved
+to "b" after the route's load and before the transaction; refused 403, or
+404 for a user who may not read in "b", the row left in "b", nothing sent),
+and `test_check_stored_runs_on_the_locked_row_before_the_write`.
+
+What remains: `check_stored` is opt-in, so a router that calls
+`save_checked` or `delete_checked` without it still acts on a row moved
+after its load. Making the check the default (repeating the request
+method's object check on the locked row inside `save_checked` and
+`delete_checked`) would change behaviour for a route whose own `before`
+check differs, and is not done. The routes still have no `entry`
+decorator (see `ninja-entry-write-db`).
 
 <a id="context-limits-test-alone"></a>
 ## context-limits-test-alone: a test that fails when run by itself

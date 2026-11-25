@@ -21,6 +21,7 @@ from scoped_rbac.ninja import (
     resolve_user,
     validate_body,
 )
+from scoped_rbac.policy import Permission
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from scrud_django.ninja import workflow_check
@@ -71,6 +72,24 @@ before = item_check(ARTICLE, load=load)["before"]
 create_check = {"before": ARTICLE_WORKFLOW.covered(before, item=False)}
 item_hooks = {"load": load, "before": ARTICLE_WORKFLOW.covered(before, item=True)}
 listing = list_check(ARTICLE, lambda request, **path_params: rows())
+
+
+def stored_check(request):
+    """The object check ``load`` made of the row as it loaded it, for
+    ``save_checked`` and ``delete_checked`` to make again on the row as
+    they read it again and lock it (``check_stored=``): another request may
+    have moved the row since the load."""
+    permission = Permission(access.action_iri_for(request.method), ARTICLE)
+
+    def check(stored):
+        if access.stored_in_reserved_context(stored):
+            raise access.ObjectNotFound()
+        with ARTICLE_WORKFLOW.covering(request, item=True):
+            access.check_object_access(
+                request, permission, stored, access.object_contexts(stored)
+            )
+
+    return check
 
 
 def updater(obj, values):
@@ -152,6 +171,7 @@ def replace_article(request, pk: str, obj):
         values=values,
         save=updater(obj, values),
         queryset=QUERYSET,
+        check_stored=stored_check(request),
     )
 
 
@@ -160,7 +180,9 @@ def replace_article(request, pk: str, obj):
 )
 @scrudful(**item_hooks)
 def destroy_article(request, pk: str, obj):
-    ARTICLE_WORKFLOW.delete_checked(request, instance=obj)
+    ARTICLE_WORKFLOW.delete_checked(
+        request, instance=obj, check_stored=stored_check(request)
+    )
     # No content, so no Content-Type (ninja's would be application/json).
     response = HttpResponse(status=204)
     del response["Content-Type"]

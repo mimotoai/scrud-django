@@ -350,6 +350,7 @@ from scoped_rbac.ninja import (
     resolve_user,
     validate_body,
 )
+from scoped_rbac.policy import Permission
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from scrud_django.ninja import workflow_check
@@ -401,6 +402,24 @@ before = item_check(ARTICLE, load=load)["before"]
 create_check = {"before": ARTICLE_WORKFLOW.covered(before, item=False)}
 item_hooks = {"load": load, "before": ARTICLE_WORKFLOW.covered(before, item=True)}
 listing = list_check(ARTICLE, lambda request, **path_params: rows())
+
+
+def stored_check(request):
+    """The object check ``load`` made of the row as it loaded it, for
+    ``save_checked`` and ``delete_checked`` to make again on the row as
+    they read it again and lock it (``check_stored=``): another request may
+    have moved the row since the load."""
+    permission = Permission(access.action_iri_for(request.method), ARTICLE)
+
+    def check(stored):
+        if access.stored_in_reserved_context(stored):
+            raise access.ObjectNotFound()
+        with ARTICLE_WORKFLOW.covering(request, item=True):
+            access.check_object_access(
+                request, permission, stored, access.object_contexts(stored)
+            )
+
+    return check
 
 
 def updater(obj, values):
@@ -482,6 +501,7 @@ def replace_article(request, pk: str, obj):
         values=values,
         save=updater(obj, values),
         queryset=QUERYSET,
+        check_stored=stored_check(request),
     )
 
 
@@ -490,7 +510,9 @@ def replace_article(request, pk: str, obj):
 )
 @scrudful(**item_hooks)
 def destroy_article(request, pk: str, obj):
-    ARTICLE_WORKFLOW.delete_checked(request, instance=obj)
+    ARTICLE_WORKFLOW.delete_checked(
+        request, instance=obj, check_stored=stored_check(request)
+    )
     # No content, so no Content-Type (ninja's would be application/json).
     response = HttpResponse(status=204)
     del response["Content-Type"]
@@ -499,6 +521,10 @@ def destroy_article(request, pk: str, obj):
 
 * `save_checked` runs the whole write in one transaction: for an update it
   reads the stored row again, locked (`select_for_update`), runs the
+  route's object check given as `check_stored=` on that row (above,
+  `stored_check`: what `rbac_load` checked of the row as it loaded it,
+  checked again where the row is now, in case another request moved it
+  meanwhile), runs the
   workflow check against the stored and the proposed state, then copies
   the stored fields onto `instance` (dropping its cached related objects;
   a write refused before `save` leaves `instance` as you passed it, while
@@ -542,7 +568,8 @@ def destroy_article(request, pk: str, obj):
   checked and reported under the settings default, in context `None`. `save`
   must return the one instance it saved (a `TypeError` otherwise).
   `delete_checked` locks the row the same way
-  (a 404 when another request deleted it meanwhile, and no signal) and sends
+  (a 404 when another request deleted it meanwhile, and no signal), runs
+  its `check_stored=` on it, and sends
   `scrud_post_delete` on commit, with the `user`.
 * Per-transition grants (conditioned on `scrud_workflow`) work because the
   router wraps its request and object checks with `covering` and `covered`,
@@ -581,7 +608,11 @@ def destroy_article(request, pk: str, obj):
   detail-route mark (`DETAIL_MARK`, not exported), the PATCH route, and the
   schema and context links (`scoped_rbac.semantic`, which needs a type IRI
   without `/`). The router's own checks run before the write transaction, on
-  the row as loaded (follow-up `own-model-router-checks-before-transaction`).
+  the row as loaded; its update and delete make the object check again on
+  the row as locked by passing it as `check_stored=`. A router that leaves
+  `check_stored=` out acts on a row another request moved after its load,
+  to a context the user may not write (follow-up
+  `own-model-load-to-lock-race`).
 
 The demo's `articles` app (`demo/articles/`) is a working copy: a model whose
 policy has a draft and a published state.
@@ -1178,7 +1209,9 @@ def legacy_posts(workflow):
   and `delete`'s, not `save_checked`'s or `delete_checked`'s: a route that
   calls `save_checked` or `delete_checked` directly must still authorize
   the row itself (scoped-rbac's `rbac_load`, as the own-model router above
-  does; follow-up `own-model-load-to-lock-race`). The lock is taken
+  does), and passes that object check as `check_stored=` to have it made
+  again on the row as locked (follow-up `own-model-load-to-lock-race`).
+  The lock is taken
   before the check, so no write moves the row between the check and the
   save. Every check `write` and `delete` make, RBAC and workflow, reads the
   row as stored, read again under the lock, never your `instance`: an

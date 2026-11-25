@@ -28,7 +28,7 @@ from scrud_django.registration import (
 )
 
 from .factories import UserFactory
-from .fixtures import admin_login, assign_role  # noqa: F401
+from .fixtures import admin_login, assign_role, user_with  # noqa: F401
 from .models import Article
 from .workflow_actions import article_calls
 from .workflow_defaults import ARTICLE, article_state
@@ -549,6 +549,134 @@ def test_a_delete_of_a_row_deleted_meanwhile_is_missing(
         assert any("FOR UPDATE" in query["sql"] for query in queries), [
             query["sql"] for query in queries
         ]
+
+
+def moved_before_the_lock(monkeypatch, article, context):
+    """`article`'s row moved to `context` by another request's committed
+    write after the route has loaded and authorized it (``rbac_load``),
+    just before ``save_checked`` or ``delete_checked`` opens its transaction
+    and reads the row again under the lock: the interleaving two concurrent
+    requests can take, made deterministic."""
+
+    def moved_first(write):
+        def run(self, *args, **kwargs):
+            with transitions.checked_save(Article):
+                Article.objects.filter(pk=article.pk).update(rbac_context=context)
+            return write(self, *args, **kwargs)
+
+        return run
+
+    for name in ("_save_checked", "_delete_checked"):
+        monkeypatch.setattr(
+            ModelWorkflow, name, moved_first(getattr(ModelWorkflow, name))
+        )
+
+
+#: Whether the writer in "a" may also read articles in "b": a write to a row
+#: moved there is then refused with 403, else 404 (the row is hidden), as
+#: ``rbac_load`` answers for a row it loads in "b".
+READS_B = pytest.mark.parametrize(
+    "reads_b, status", [(False, 404), (True, 403)], ids=["unreadable", "readable"]
+)
+
+
+def writer_in_a(client, reads_b):
+    """`client` logged in as a non-superuser who may write articles in "a"
+    only (and, with `reads_b`, read them in "b")."""
+    grants = [(WRITER, "a"), (READER, "b")] if reads_b else [(WRITER, "a")]
+    client.force_login(user_with(*grants))
+    return client
+
+
+@READS_B
+@pytest.mark.parametrize(
+    "body",
+    [{"title": "x"}, {"title": "x", "rbac_context": "a"}],
+    ids=["title", "old-context"],
+)
+def test_a_put_to_a_row_moved_after_its_load_is_refused(
+    client, monkeypatch, reported, reads_b, status, body
+):
+    # The route's rbac_load allowed the PUT on the row in "a"; another
+    # request moved it to "b", where the writer may not write, before the
+    # lock. The route checks the row again as locked (check_stored=), so
+    # a PUT sending the old context back does not move it out of "b".
+    writer = writer_in_a(client, reads_b)
+    article = draft_in_a()
+    moved_before_the_lock(monkeypatch, article, "b")
+    response = writer.put(item(article.pk), body, content_type="application/json")
+    assert response.status_code == status, response.content
+    stored = Article.objects.get(pk=article.pk)
+    assert (stored.title, stored.rbac_context) == ("t", "b")
+    assert reported == []
+
+
+@READS_B
+def test_a_delete_of_a_row_moved_after_its_load_is_refused(
+    client, monkeypatch, reported_deletes, reads_b, status
+):
+    writer = writer_in_a(client, reads_b)
+    article = draft_in_a()
+    moved_before_the_lock(monkeypatch, article, "b")
+    response = writer.delete(item(article.pk))
+    assert response.status_code == status, response.content
+    assert Article.objects.get(pk=article.pk).rbac_context == "b"
+    assert reported_deletes == []
+
+
+def test_a_put_and_delete_of_a_row_still_where_it_was_loaded_pass(
+    client, reported, reported_deletes
+):
+    # The check of the locked row allows what rbac_load allowed when the row
+    # has not moved.
+    writer = writer_in_a(client, reads_b=False)
+    article = draft_in_a()
+    response = writer.put(
+        item(article.pk), {"title": "x"}, content_type="application/json"
+    )
+    assert response.status_code == 200, response.content
+    assert Article.objects.get(pk=article.pk).title == "x"
+    assert len(reported) == 1
+    assert writer.delete(item(article.pk)).status_code == 204
+    assert not Article.objects.filter(pk=article.pk).exists()
+    assert len(reported_deletes) == 1
+
+
+def test_check_stored_runs_on_the_locked_row_before_the_write(reported):
+    # save_checked and delete_checked run check_stored on the row as read
+    # again under the lock (a fresh instance, not the caller's), before the
+    # workflow check, the save or the delete; a refusal there leaves the
+    # row and the caller's instance as they were and sends nothing.
+    workflow = own_models().ARTICLE_WORKFLOW
+    article = draft_in_a()
+    stale = Article.objects.get(pk=article.pk)
+    Article.objects.filter(pk=article.pk).update(rbac_context="b")
+    seen = []
+
+    def refuse(stored):
+        seen.append((stored is stale, stored.pk, stored.rbac_context))
+        raise access.AccessDenied()
+
+    values = {"title": "x"}
+    with pytest.raises(access.AccessDenied):
+        workflow.save_checked(
+            put_request(assign_role(WRITER, "a")),
+            instance=stale,
+            values=values,
+            save=own_models().updater(stale, values),
+            check_stored=refuse,
+        )
+    with pytest.raises(access.AccessDenied):
+        workflow.delete_checked(
+            put_request(assign_role(WRITER, "a"), method="delete"),
+            instance=stale,
+            check_stored=refuse,
+        )
+    assert seen == [(False, article.pk, "b")] * 2
+    assert (stale.title, stale.rbac_context) == ("t", "a")
+    stored = Article.objects.get(pk=article.pk)
+    assert (stored.title, stored.rbac_context) == ("t", "b")
+    assert reported == []
 
 
 def test_a_model_in_no_context_reports_under_the_default_policy(

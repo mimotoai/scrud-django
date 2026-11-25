@@ -163,6 +163,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `model-workflow-write-if-match`). `workflow_check` takes `label`.
   `scrud_django.core.transitions.governing(model, iri, *, versioned=False)`
   gives the registration that governs a model's workflow state.
+* **`check_stored=` on `ModelWorkflow.save_checked` and `delete_checked`.**
+  An own-model route passes its object check (what `rbac_load` checked of
+  the row as it loaded it) as `check_stored=`, a callable taking the stored
+  row and raising to refuse; it is run on the row as read again and locked,
+  in the write's transaction, before an update's workflow check or the
+  delete, so a row another request moved after the route's load is checked
+  where it now is. The README's own-model router passes it (follow-up
+  `own-model-load-to-lock-race`).
 * **`api_label`.** `WorkflowDecision.api_label`, and the keyword argument
   `api_label` of `scrud_post_save` and `scrud_post_delete`: the label of the
   API version that carried the write (`None` for an unversioned API or
