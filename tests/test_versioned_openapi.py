@@ -3,6 +3,8 @@ document (``info.version`` is the version label, its paths are its own
 resources) and a docs page that names its own, nested, ``openapi.json``
 (`tests.versioned_urls`: v1 at ``/v1/``, v2 at ``/x/v2/``)."""
 
+import inspect
+
 import pytest
 from django.contrib.auth.models import User
 from django.urls import clear_url_caches
@@ -65,3 +67,33 @@ def test_operation_ids_are_unique_within_a_version(admin):
         ids = _operation_ids(admin.get(f"{base}openapi.json").json())
         assert ids
         assert len(ids) == len(set(ids)), base
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.openapi_version_urls")
+def test_openapi_version_sets_info_version_apart_from_the_api_version(admin):
+    # 0.18 passed `version` on to NinjaAPI as OpenAPI's info.version; it is
+    # now the API version, and `openapi_version` sets info.version.
+    from ninja import NinjaAPI
+
+    from scrud_django.core.versions import versions
+    from tests.openapi_version_urls import LABELLED, OVERRIDDEN, UNVERSIONED
+
+    assert UNVERSIONED.urls_namespace == "scrud"
+    assert UNVERSIONED.scrud_version is None
+    assert "2.3.0" not in versions()
+    assert (LABELLED.urls_namespace, OVERRIDDEN.urls_namespace) == (
+        "scrud-oav-label",
+        "scrud-oav-override",
+    )
+    documented = {}
+    for base in ("/api/", "/plain/", "/oav-label/", "/oav-override/"):
+        response = admin.get(f"{base}openapi.json")
+        assert response.status_code == 200, base
+        documented[base] = response.json()["info"]["version"]
+    assert documented == {
+        "/api/": "2.3.0",
+        "/plain/": inspect.signature(NinjaAPI).parameters["version"].default,
+        "/oav-label/": "oav-label",
+        "/oav-override/": "4.5.6",
+    }
