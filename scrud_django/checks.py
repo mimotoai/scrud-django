@@ -932,30 +932,58 @@ def _property_types(schema, root=None, *, _path=(), _seen=()):
     written) followed, each once per path."""
     root = schema if root is None else root
     found = {}
-    for name, sub in (schema.get("properties") or {}).items():
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    for name, sub in (properties or {}).items():
         path = (*_path, name)
         if name == "rbac_context":
-            kind = sub.get("type")
-            if kind is None:
-                kind = sorted(
-                    str(option.get("type")) for option in sub.get("anyOf") or ()
-                )
-            found[".".join(path)] = kind if isinstance(kind, str) else str(kind)
+            found[".".join(path)] = _json_type(sub)
             continue
         for target, seen in _subschemas(sub, root, _seen):
             found.update(_property_types(target, root, _path=path, _seen=seen))
     return found
 
 
+def _json_type(sub):
+    """The JSON Schema type of the ``rbac_context`` schema `sub`, as a
+    string comparable across spellings: a list-valued ``type`` is sorted,
+    and the ``anyOf`` of types (pydantic's nullable form) reads as the
+    list of its options, so ``["string", "null"]`` and ``anyOf:
+    [{"type": "string"}, {"type": "null"}]`` agree. A boolean schema has
+    no type."""
+    if not isinstance(sub, dict):
+        return "[]"
+    kind = sub.get("type")
+    if kind is None:
+        kind = sorted(
+            str(option.get("type")) if isinstance(option, dict) else "None"
+            for option in sub.get("anyOf") or ()
+        )
+    elif isinstance(kind, list):
+        kind = sorted(str(option) for option in kind)
+    return kind if isinstance(kind, str) else str(kind)
+
+
+class _UnreadableSchema(Exception):
+    """A document the check cannot read; its message says why."""
+
+
 def _subschemas(sub, root, seen):
     """`sub` and what it names by a local ``$ref`` or wraps in ``allOf``,
-    ``anyOf`` or ``oneOf``, as ``(schema, refs followed)``."""
+    ``anyOf`` or ``oneOf``, as ``(schema, refs followed)``. A subschema
+    that is not an object (``true``, ``false``) names nothing. Raises
+    `_UnreadableSchema` for a local ``$ref`` that resolves to nothing: it
+    could hide an ``rbac_context``."""
     yield sub, seen
+    if not isinstance(sub, dict):
+        return
     ref = sub.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
         target = root
         for part in ref[2:].split("/"):
-            target = target.get(part, {}) if isinstance(target, dict) else {}
+            part = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or part not in target:
+                raise _UnreadableSchema(f"its $ref {ref!r} resolves to nothing")
+            target = target[part]
         yield from _subschemas(target, root, (*seen, ref))
     for keyword in ("allOf", "anyOf", "oneOf"):
         for wrapped in sub.get(keyword) or ():
@@ -968,11 +996,36 @@ def _describe_placement(found):
     )
 
 
-def rbac_context_placements(routed):
+def _placement(document):
+    """The ``rbac_context`` placements of `document`; raises
+    `_UnreadableSchema` when it cannot be read as a JSON Schema."""
+    from scrud_django.core import documents
+
+    if isinstance(document, type):
+        raise _UnreadableSchema(
+            f"it is the class {document.__name__}, not a schema or a callable "
+            f"returning one (pass {document.__name__}.model_json_schema)"
+        )
+    try:
+        schema = documents.resolved(document)
+    except Exception as error:
+        raise _UnreadableSchema(
+            f"calling or parsing it raised {type(error).__name__}: {error}"
+        ) from error
+    if not isinstance(schema, dict):
+        raise _UnreadableSchema(
+            f"it is a {type(schema).__name__}, not a JSON Schema object"
+        )
+    return _property_types(schema)
+
+
+def rbac_context_placements(routed, problems=None):
     """For each type IRI, the ``rbac_context`` placements
     (`_property_types`) of the input schema (else schema) of each of the
     versions in `routed` that registered one: ``{iri: {label: {path:
-    type}}}``."""
+    type}}}``. A document that cannot be read is left out and appended to
+    `problems` as ``(iri, label, reason)``; without `problems` it raises
+    `_UnreadableSchema`."""
     from scrud_django.core import documents
 
     result = {}
@@ -981,7 +1034,12 @@ def rbac_context_placements(routed):
         for label, registered in documents.versions_documents(iri).items():
             document = registered.input_schema or registered.schema
             if label in routed and document is not None:
-                placed[label] = _property_types(documents.resolved(document))
+                try:
+                    placed[label] = _placement(document)
+                except _UnreadableSchema as error:
+                    if problems is None:
+                        raise
+                    problems.append((iri, label, str(error)))
         if placed:
             result[iri] = placed
     return result
@@ -1011,7 +1069,23 @@ def check_rbac_context_versions(app_configs, **kwargs):
         if _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
     }
     errors = []
-    for iri, placed in rbac_context_placements(routed).items():
+    problems = []
+    placements = rbac_context_placements(routed, problems)
+    for iri, label, reason in problems:
+        errors.append(
+            checks.Error(
+                f"The input schema (or schema) of the type {iri} in the API "
+                f"version {label!r} cannot be read, so its rbac_context "
+                f"placement cannot be checked: {reason}.",
+                hint=(
+                    "Register a JSON Schema (a dict, its JSON text, or a "
+                    "callable returning one that does not need the database)."
+                ),
+                obj=iri,
+                id="scrud_django.E018",
+            )
+        )
+    for iri, placed in placements.items():
         if len({tuple(sorted(found.items())) for found in placed.values()}) < 2:
             continue
 

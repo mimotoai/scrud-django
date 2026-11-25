@@ -5,6 +5,8 @@ version's input, while the other fields differ (``title``/``headline``).
 One grant conditioned on it answers alike through both. A version whose
 input schema moves it is ``scrud_django.E018``."""
 
+import contextlib
+
 import pytest
 from django.core import checks
 
@@ -151,3 +153,128 @@ def test_a_type_that_registers_no_input_schema_falls_back_to_its_schema(served):
             context=registered.context,
             input_schema=registered.input_schema,
         )
+
+
+@contextlib.contextmanager
+def _v2_registers(**documents_):
+    """v2 of the post registers `documents_` (its other documents kept)
+    for the block."""
+    registered = documents.documents_for("v2", POST)
+    original = {
+        "schema": registered.schema,
+        "context": registered.context,
+        "input_schema": registered.input_schema,
+    }
+    try:
+        documents.register_documents(
+            "v2", POST, slug=registered.slug, **{**original, **documents_}
+        )
+        yield
+    finally:
+        documents.register_documents("v2", POST, slug=registered.slug, **original)
+
+
+def _plain(rbac_context):
+    return {
+        "type": "object",
+        "properties": {"rbac_context": rbac_context, "extra": True, "no": False},
+    }
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_boolean_subschema_does_not_crash_the_check(served):  # noqa: F811
+    with _v2_registers(input_schema=_plain({"type": "string"})):
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_boolean_subschema_under_a_nested_property_does_not_crash(served):  # noqa: F811
+    nested = {
+        "type": "object",
+        "properties": {
+            "rbac_context": {"type": "string"},
+            "meta": {"allOf": [True, {"properties": {"x": False}}]},
+        },
+    }
+    with _v2_registers(input_schema=nested):
+        assert check_rbac_context_versions(None) == []
+
+
+def _raises():
+    raise RuntimeError("no table yet")
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_raising_document_callable_is_an_error_not_an_exception(served):  # noqa: F811
+    with _v2_registers(input_schema=_raises):
+        errors = check_rbac_context_versions(None)
+    assert [e.id for e in errors] == ["scrud_django.E018"], errors
+    assert POST in errors[0].msg and "'v2'" in errors[0].msg, errors[0].msg
+    assert "no table yet" in errors[0].msg, errors[0].msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_model_class_as_input_schema_is_an_error(served):  # noqa: F811
+    from .versioned import PostInV2
+
+    with _v2_registers(input_schema=PostInV2):
+        errors = check_rbac_context_versions(None)
+    assert [e.id for e in errors] == ["scrud_django.E018"], errors
+    assert "'v2'" in errors[0].msg and "PostInV2" in errors[0].msg, errors[0].msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_unresolvable_ref_is_reported(served):  # noqa: F811
+    broken = {
+        "type": "object",
+        "properties": {"meta": {"$ref": "#/$defs/Missing"}},
+    }
+    with _v2_registers(input_schema=broken):
+        errors = check_rbac_context_versions(None)
+    assert [e.id for e in errors] == ["scrud_django.E018"], errors
+    assert "#/$defs/Missing" in errors[0].msg, errors[0].msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_only_the_type_differing_at_the_same_path_is_e018(served):  # noqa: F811
+    with _v2_registers(input_schema=_plain({"type": "integer"})):
+        errors = check_rbac_context_versions(None)
+    assert [e.id for e in errors] == ["scrud_django.E018"], errors
+    assert "rbac_context (integer)" in errors[0].msg, errors[0].msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_the_two_nullable_forms_are_not_reported(served):  # noqa: F811
+    listed = _plain({"type": ["string", "null"]})
+    reordered = _plain({"type": ["null", "string"]})
+    anyof = _plain({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    with _v2_registers(input_schema=listed):
+        v1 = documents.documents_for("v1", POST)
+        documents.register_documents(
+            "v1",
+            POST,
+            slug=v1.slug,
+            schema=v1.schema,
+            context=v1.context,
+            input_schema=anyof,
+        )
+        try:
+            assert check_rbac_context_versions(None) == []
+            with _v2_registers(input_schema=reordered):
+                assert check_rbac_context_versions(None) == []
+        finally:
+            documents.register_documents(
+                "v1",
+                POST,
+                slug=v1.slug,
+                schema=v1.schema,
+                context=v1.context,
+                input_schema=v1.input_schema,
+            )
