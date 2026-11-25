@@ -4,7 +4,8 @@ schema and context functions) and its own-model routers' (their ninja
 schemas), keyed by ``(version label, type IRI)``, served at the version's
 ``type-documents/<slug>/json-schema/`` and ``.../json-ld/`` routes, which
 their ``Link``s name. Nothing is stored: a version's documents are what its
-last build registered (`clear_documents`). A stored type's documents are
+builds registered, each build replacing in place those it registers again
+(a label's declaration is fixed for the process). A stored type's documents are
 its ``ResourceType`` row's, the same in every version, and are not here.
 No DRF here: the ninja adapter calls this."""
 
@@ -50,8 +51,9 @@ _lock = threading.Lock()
 
 
 def clear_documents(label: str) -> None:
-    """Forget the documents the version `label` registered (a version
-    being built again registers its own afresh)."""
+    """Forget the documents the version `label` registered: a test's
+    reset only (``scrud_django.ninja.api._reset_version``). A version built
+    again keeps them, registering again in place those it registers."""
     with _lock:
         for key in [key for key in _DOCUMENTS if key[0] == label]:
             del _DOCUMENTS[key]

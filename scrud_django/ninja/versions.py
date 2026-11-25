@@ -430,6 +430,92 @@ def note_built(api: ScrudNinjaAPI) -> None:
         _built[label] = api
 
 
+@dataclass(frozen=True)
+class ServedSet:
+    """What a version serves, which fixes its declaration for the process
+    (`declare_served`): its types' IRIs by slug (`types`: the built-in and
+    UI types' included) and its own-model routers' prefixes (`routers`)."""
+
+    types: Mapping[str, str]
+    routers: frozenset[str]
+
+    def __post_init__(self):
+        object.__setattr__(self, "types", MappingProxyType(dict(self.types)))
+        object.__setattr__(self, "routers", frozenset(self.routers))
+
+
+# The served set each version was first declared with, by label
+# (`declare_served`), and the lock each version's build holds
+# (`building_version`).
+_served: dict[str, ServedSet] = {}
+_build_locks: dict[str, threading.RLock] = {}
+
+
+@contextmanager
+def building_version(label: str) -> Iterator[None]:
+    """Within, the version `label` is being built: one build of a label at
+    a time, whole (its declaration checked and recorded, its registrations,
+    its routers' factories), so that two URLconfs building it concurrently
+    cannot interleave. Re-entrant: a build may build it again."""
+    with _built_lock:
+        lock = _build_locks.setdefault(label, threading.RLock())
+    with lock:
+        yield
+
+
+def check_served(label: str, served: ServedSet) -> None:
+    """``ImproperlyConfigured`` when the version `label` was declared
+    before in this process (`declare_served`) with another served set,
+    naming what is added and removed: every API built for a label routes
+    the same version, whose registrations (its types' hooks among them)
+    each of them reads, so building it with fewer types or routers would
+    leave another URLconf's routes of the others served without them.
+    Nothing is changed."""
+    with _built_lock:
+        earlier = _served.get(label)
+    if earlier is None or earlier == served:
+        return
+
+    def pairs(types):
+        return {f"{slug!r} ({iri})" for slug, iri in types.items()}
+
+    old_types, new_types = pairs(earlier.types), pairs(served.types)
+    changes = [
+        f"{what} {sorted(found)}"
+        for what, found in (
+            ("types added:", new_types - old_types),
+            ("types removed:", old_types - new_types),
+            ("routers added:", served.routers - earlier.routers),
+            ("routers removed:", earlier.routers - served.routers),
+        )
+        if found
+    ]
+    raise ImproperlyConfigured(
+        f"The API version {label!r} is declared again with other types or "
+        f"routers than it was declared with in this process ("
+        f"{'; '.join(changes)}). A label's declaration is fixed for the "
+        "process: every API built for it serves the same version, whose "
+        "registrations they all read. Declare it alike wherever it is "
+        "built, or give the other declaration a label of its own."
+    )
+
+
+def declare_served(label: str, served: ServedSet) -> None:
+    """Record `served` as what the version `label` serves, unless it was
+    declared before (`check_served` refused another served set)."""
+    with _built_lock:
+        _served.setdefault(label, served)
+
+
+def _forget_version(label: str) -> None:
+    """Forget the version `label`'s declaration and last build (a test's
+    reset, ``scrud_django.ninja.api._reset_version``)."""
+    with _built_lock:
+        _served.pop(label, None)
+        _built.pop(label, None)
+        _declared_in.pop(label, None)
+
+
 def declared_in(label: str) -> str | None:
     """The module name of the URLconf whose import built the version
     `label` last, else ``None``."""

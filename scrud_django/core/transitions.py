@@ -252,14 +252,10 @@ _SERVED_BY: dict[type[Model], dict[str | None, Governed]] = {}
 # (`state_conflicts`); none governs.
 _CONFLICTS: dict[type[Model], dict[str | None, Governed]] = {}
 
-# The registrations each API version's last build left (`version_built`):
-# label -> model class -> its `Governed` in `_SERVED_BY`.
-_BUILT_BY: dict[str, dict[type[Model], Governed]] = {}
-
 # Held over a versioned registration's read-modify-write of the
 # registries (`_register_version`, which reads `_SERVED_BY` again under it)
-# and over `version_built`'s sweep, so that URLconfs imported concurrently
-# lose none.
+# and over a test's reset (`_forget_version`), so that URLconfs imported
+# concurrently lose none.
 _VERSIONED_LOCK = threading.Lock()
 
 # The models whose saves are the toolkit's own (`checked_save`) in this
@@ -372,31 +368,17 @@ def _settle(model, served):
         _CONFLICTS.pop(model, None)
 
 
-def version_built(label: str) -> None:
-    """Note that the API version `label` was built (``api(label=...)``,
-    once its router factories have run): each registration of it its
-    previous build left (`_BUILT_BY`) and nothing registered again since
-    is forgotten (`_SERVED_BY`, `_CONFLICTS`; the governing one decided
-    again, `_settle`), as the version no longer serves its model; then
-    what it registers now is noted for its next build. A registration made
-    again since (a router factory's, or one made before the build) is
-    kept, in its place: a version built again (its URLconf imported again)
-    keeps governing what it still serves. A ``govern(label=label)`` (a
-    ``workflow_check(label=label)``) made once, outside the URLconf, is
-    forgotten by the version's next build: the documented pattern makes it
-    inside the version's router factory (``label=ctx.label``), which
-    every build calls."""
+def _forget_version(label: str) -> None:
+    """Forget each registration of the API version `label` (`_SERVED_BY`,
+    `_CONFLICTS`; the governing one decided again, `_settle`): a test's
+    reset only (``scrud_django.ninja.api._reset_version``). A version
+    built again keeps them, as its declaration is fixed for the process,
+    and each registration it makes again replaces its own in place."""
     with _VERSIONED_LOCK:
-        for model, entry in _BUILT_BY.get(label, {}).items():
-            served = _SERVED_BY.get(model)
-            if served is not None and served.get(label) is entry:
+        for model, served in list(_SERVED_BY.items()):
+            if label in served:
                 del served[label]
                 _settle(model, served)
-        _BUILT_BY[label] = {
-            model: served[label]
-            for model, served in _SERVED_BY.items()
-            if label in served
-        }
 
 
 def state_conflicts() -> list[tuple[type[Model], list[str | None]]]:

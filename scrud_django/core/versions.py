@@ -149,6 +149,11 @@ class ApiVersion:
         return headers
 
 
+#: The URL namespace of an unversioned API (``scrud_django.urls``'s); a
+#: version's is ``f"{DEFAULT_NAMESPACE}-{label}"`` unless it names one,
+#: never this one (`register_version`).
+DEFAULT_NAMESPACE = "scrud"
+
 _versions: dict[str, ApiVersion] = {}
 _versions_lock = threading.Lock()
 
@@ -158,7 +163,17 @@ def register_version(version: ApiVersion) -> None:
     namespace (a URLconf imported twice); ``ImproperlyConfigured`` when the
     label is registered for another namespace, or the namespace for another
     label (a namespace names one version: its requests are served as it,
-    and links are reversed in it)."""
+    and links are reversed in it), or when the namespace is the unversioned
+    API's (`DEFAULT_NAMESPACE`: an unversioned ``api()`` routed there would
+    be taken for the version)."""
+    if version.urls_namespace == DEFAULT_NAMESPACE:
+        raise ImproperlyConfigured(
+            f"API version {version.label!r}: the namespace "
+            f"{DEFAULT_NAMESPACE!r} is the unversioned API's (an unversioned "
+            "api() routed there would be taken for the version). Leave "
+            f"urls_namespace unset ({DEFAULT_NAMESPACE}-{version.label}) or "
+            "name another."
+        )
     with _versions_lock:
         earlier = _versions.get(version.label)
         if earlier is not None and earlier.urls_namespace != version.urls_namespace:
@@ -179,6 +194,13 @@ def register_version(version: ApiVersion) -> None:
                     "own."
                 )
         _versions[version.label] = version
+
+
+def _forget_version(label: str) -> None:
+    """Forget the version `label` (a test's reset,
+    ``scrud_django.ninja.api._reset_version``)."""
+    with _versions_lock:
+        _versions.pop(label, None)
 
 
 def versions() -> Mapping[str, ApiVersion]:

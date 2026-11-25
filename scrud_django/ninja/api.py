@@ -14,17 +14,27 @@ from scrudful.ninja import ScrudfulRouter
 from scrud_django import registration, ui
 from scrud_django import services as service_catalog
 from scrud_django.core import documents, transitions
-from scrud_django.core.types import forget_versioned_types
+from scrud_django.core import types as core_types
+from scrud_django.core import versions as core_versions
 from scrud_django.core.urls import note_api_routes
-from scrud_django.core.versions import ApiVersion, register_version
+from scrud_django.core.versions import (
+    DEFAULT_NAMESPACE,
+    ApiVersion,
+    register_version,
+)
 from scrud_django.ninja import computed, entry, errors, negotiation, routers, services
 from scrud_django.ninja import routers as router_kinds
+from scrud_django.ninja import versions as ninja_versions
 from scrud_django.ninja.versions import (
     ApiContext,
     RouterFactory,
     ScrudNinjaAPI,
+    ServedSet,
     VersionDeclaration,
     building_router,
+    building_version,
+    check_served,
+    declare_served,
     note_built,
     serve_version,
 )
@@ -115,10 +125,6 @@ def ui_specs() -> list[TypeSpec]:
 
 # `router_kinds` is the `routers` module under a name that api()'s
 # ``routers`` parameter does not shadow.
-
-#: The URL namespace of an unversioned API; a version's is
-#: ``f"{DEFAULT_NAMESPACE}-{label}"``.
-DEFAULT_NAMESPACE = "scrud"
 
 
 def _declaration(
@@ -313,14 +319,25 @@ def api(
     identified by that label: registered (`register_version`;
     ``ImproperlyConfigured``
     for a label registered under another namespace, the same namespace
-    replacing it, as a URLconf imported twice does), in the namespace
-    ``scrud-<label>`` unless `urls_namespace` names one, with its OpenAPI
-    ``info.version`` the label unless ``version`` (ninja's keyword, passed
-    on to ``NinjaAPI`` as for an unversioned API) names another, deprecated
-    when `deprecated` (with `sunset`, `deprecation_link`, `sunset_link`:
-    ``TypeError`` without a `label`), and every one of its routes answering serving its label
-    (`serve_version`). A version serves the schema and JSON-LD context
-    documents generated from its own code, which their Links name: its
+    replacing it, as a URLconf imported twice does, and for the
+    unversioned API's namespace, ``scrud``), in the namespace
+    ``scrud-<label>`` unless `urls_namespace` names one. A label's
+    declaration is fixed for the process: building it again with another
+    served set (its types' IRIs by slug, the built-in and UI types'
+    included, and its routers' prefixes) is ``ImproperlyConfigured``,
+    naming what is added and removed, before anything is registered
+    (`scrud_django.ninja.versions.check_served`); built again alike (its
+    URLconf imported again, or a second URLconf building it), it is
+    registered again in place, and nothing of it is forgotten at any
+    moment. One build of a label runs at a time
+    (`scrud_django.ninja.versions.building_version`). Its OpenAPI
+    ``info.version`` is the label unless ``version`` (ninja's keyword, passed
+    on to ``NinjaAPI`` as for an unversioned API) names another; it is
+    deprecated when `deprecated` (with `sunset`, `deprecation_link`,
+    `sunset_link`: ``TypeError`` without a `label`), and every one of its
+    routes answers serving its label (`serve_version`). A version serves
+    the schema and JSON-LD context documents generated from its own code,
+    which their Links name: its
     computed types' (their spec's ``schema_func`` and ``context_func``) and
     those its own-model router factories register
     (``ApiContext.register_documents``), at ``type-documents/<slug>/``
@@ -395,12 +412,44 @@ def api(
     ]
     # Before any side effect: nothing is registered, nor any API built.
     _check_specs(specs)
-    if api_version is not None:
+    if api_version is None:
+        return _build(
+            label=None,
+            api_version=None,
+            urls_namespace=urls_namespace,
+            declaration=declaration,
+            specs=specs,
+            ninja_kwargs=ninja_kwargs,
+        )
+    served = ServedSet(
+        types={spec.slug: spec.resource_type_uri for spec in specs},
+        routers=declaration.routers,
+    )
+    # One build of a label at a time, whole.
+    with building_version(label):
+        # A label's declaration is fixed for the process: one served
+        # otherwise is refused before anything is registered. Declared
+        # alike (its URLconf imported again, or the label built by a
+        # second URLconf), it is registered again in place: nothing of it
+        # is forgotten, at any moment.
+        check_served(label, served)
         register_version(api_version)
-        # A version built again (its URLconf imported again) registers its
-        # documents and its catalog afresh.
-        documents.clear_documents(label)
-        service_catalog.forget_version(label)
+        declare_served(label, served)
+        return _build(
+            label=label,
+            api_version=api_version,
+            urls_namespace=urls_namespace,
+            declaration=declaration,
+            specs=specs,
+            ninja_kwargs=ninja_kwargs,
+        )
+
+
+def _build(
+    *, label, api_version, urls_namespace, declaration, specs, ninja_kwargs
+) -> ScrudNinjaAPI:
+    """`api`'s API, once its specs are checked (and a version's
+    declaration): its types registered, its routers built and mounted."""
     scrud_api = ScrudNinjaAPI(
         urls_namespace=urls_namespace, default_router=ScrudfulRouter(), **ninja_kwargs
     )
@@ -427,11 +476,6 @@ def api(
     # catalog entries); an unversioned API's as before (`label` None).
     for spec in specs:
         spec.register(label=label)
-    if label is not None:
-        # Built again, a version forgets the types it no longer serves; the
-        # others it registered again, in place (never left without their
-        # hooks meanwhile).
-        forget_versioned_types(label, keep=[spec.resource_type_uri for spec in specs])
     # Each router is built afresh for each API, a version's for it: ninja
     # 1.7.3 binds a router to each API it is mounted on (cloning its
     # operations), but a router's link closures are its API's (`ctx`), so
@@ -502,10 +546,6 @@ def api(
         scrud_api.add_router(prefix, router)
         mounted.setdefault(prefix, router)
     scrud_api.scrud_routers = MappingProxyType(mounted)
-    if label is not None:
-        # Built again, a version forgets the models its factories no longer
-        # govern for it.
-        transitions.version_built(label)
     scrud_routes = frozenset(
         [
             *type_routes,
@@ -546,3 +586,21 @@ def api(
     if api_version is not None:
         note_built(scrud_api)
     return scrud_api
+
+
+def _reset_version(label: str) -> None:
+    """Forget everything of the API version `label` in this process: its
+    registration and declaration (`register_version`,
+    `scrud_django.ninja.versions.declare_served`), its types' options and
+    slugs, its catalog entries, its documents and its governed-model
+    registrations, so that it may be declared afresh, with another served
+    set. For tests only (a test that declares one label differently from
+    another): a served label is never forgotten, as the routes of every
+    URLconf building it read its registrations."""
+    with building_version(label):
+        core_versions._forget_version(label)
+        ninja_versions._forget_version(label)
+        core_types._forget_version(label)
+        documents.clear_documents(label)
+        service_catalog.forget_version(label)
+        transitions._forget_version(label)

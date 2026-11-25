@@ -9,13 +9,17 @@ untouched. A stored type served by several versions with different specs
 is ``scrud_django.E016``; served by a version and an unversioned API with
 different hooks, it is ``ImproperlyConfigured``. Inside a version, a
 lookup reads that version's registrations, then the unversioned ones,
-never another version's; building a version again forgets what it no
-longer serves."""
+never another version's, and never answers with no hooks. A label's
+declaration is fixed for the process: declared again otherwise (a second
+URLconf, `tests.version_declared_urls`), it is refused; declared again
+alike, nothing of it is forgotten; a test redeclares one only after its
+reset (`scrud_django.ninja.api._reset_version`)."""
 
 import dataclasses
 import functools
 import importlib
 import logging
+import sys
 
 import pytest
 from django.contrib.auth.models import User
@@ -23,11 +27,12 @@ from django.core import checks
 from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError, connections
 from django.http import Http404
+from django.test import override_settings
 
 import scrud_django.ninja
 from scrud_django import registration, services
 from scrud_django.checks import check_stored_type_versions
-from scrud_django.core import transitions, types
+from scrud_django.core import documents, transitions, types
 from scrud_django.core.computed import computed_answer
 from scrud_django.core.types import (
     TypeOptions,
@@ -39,10 +44,18 @@ from scrud_django.core.types import (
     type_options,
     type_options_for_slug,
 )
-from scrud_django.core.versions import serving_as
+from scrud_django.core.versions import (
+    ApiVersion,
+    register_version,
+    serving_as,
+    version_for_namespace,
+    versions,
+)
 from scrud_django.models import ResourceType
+from scrud_django.ninja.api import _reset_version
 from scrud_django.ninja.versions import representation_conflicts
 
+from .fixtures import user_with
 from .models import Post
 from .resource_types import TODO_LIST_TYPE_URI
 from .versioned import (
@@ -193,8 +206,10 @@ def test_options_slugs_and_route_names_answer_per_version(monkeypatch):
     assert type_options(iri, label="r2") is second
     assert type_options_for_slug("things", label="r1") is first
     assert type_options_for_slug("items", label="r2") is second
-    # A version without the IRI or the slug: never another version's.
-    assert type_options(iri, label="r3") == TypeOptions()
+    # A version without the IRI or the slug: never another version's, and
+    # never no hooks for the IRI (a LookupError; its routing 404s first).
+    with pytest.raises(LookupError):
+        type_options(iri, label="r3")
     assert type_options_for_slug("items", label="r1") == TypeOptions()
     # Outside any version, a stored type's by its IRI (its versions agree,
     # E016); a slug is never read in a version, where it may name another
@@ -493,7 +508,7 @@ def test_a_version_cannot_drop_an_unversioned_registrations_hooks(monkeypatch):
 
 @pytest.mark.django_db
 @pytest.mark.urls("tests.version_removed_computed_urls")
-def test_a_version_never_answers_from_another_versions_registry(admin, caplog):
+def test_a_version_never_answers_from_another_versions_registry(admin):
     from tests.version_removed_computed_urls import REMOVED_1
 
     for spec in REMOVED_1.scrud_declaration.types:
@@ -509,25 +524,24 @@ def test_a_version_never_answers_from_another_versions_registry(admin, caplog):
     ):
         assert admin.get(path).status_code == 404, path
     row = ResourceType.objects.get(type_uri=WORD_COUNT)
-    with caplog.at_level(logging.WARNING, logger="scrud_django.core.types"):
-        with serving_as("removed-2"):
-            assert type_options(WORD_COUNT) == TypeOptions()
-            assert type_options(WORD_COUNT).compute is None
-            assert type_options_for_slug("word-count") == TypeOptions()
-            with pytest.raises(LookupError):
-                slug_for(WORD_COUNT)
-            with pytest.raises(LookupError):
-                served_slug(row)
-            with pytest.raises(LookupError):
-                route_name(row, "detail")
-            with pytest.raises(LookupError):
-                computed_answer(None, row, "one-two")
-            with pytest.raises(Http404):
-                registration.get_resource_type_for("word-count")
-    warned = [r for r in caplog.records if r.name == "scrud_django.core.types"]
-    assert warned, caplog.records
-    assert all(WORD_COUNT in r.getMessage() for r in warned), warned
-    assert all("'removed-2'" in r.getMessage() for r in warned), warned
+    with serving_as("removed-2"):
+        # Its hooks are removed-2's to answer, which has none: never
+        # removed-1's compute, never no hooks.
+        with pytest.raises(LookupError) as raised:
+            type_options(WORD_COUNT)
+        assert WORD_COUNT in str(raised.value), raised.value
+        assert "'removed-2'" in str(raised.value), raised.value
+        assert type_options_for_slug("word-count") == TypeOptions()
+        with pytest.raises(LookupError):
+            slug_for(WORD_COUNT)
+        with pytest.raises(LookupError):
+            served_slug(row)
+        with pytest.raises(LookupError):
+            route_name(row, "detail")
+        with pytest.raises(LookupError):
+            computed_answer(None, row, "one-two")
+        with pytest.raises(Http404):
+            registration.get_resource_type_for("word-count")
     # removed-1 still answers with its own.
     with serving_as("removed-1"):
         assert type_options(WORD_COUNT) is word_count_v1.options
@@ -628,7 +642,6 @@ def governed(monkeypatch):
     monkeypatch.setattr(transitions, "_GOVERNED", without_post(transitions._GOVERNED))
     monkeypatch.setattr(transitions, "_SERVED_BY", without_post(transitions._SERVED_BY))
     monkeypatch.setattr(transitions, "_CONFLICTS", {})
-    monkeypatch.setattr(transitions, "_BUILT_BY", dict(transitions._BUILT_BY))
 
 
 def _other_state(post):
@@ -636,7 +649,7 @@ def _other_state(post):
 
 
 @pytest.mark.django_db
-def test_rebuilding_a_label_forgets_what_it_no_longer_serves(monkeypatch, governed):
+def test_a_label_is_declared_once_until_reset(monkeypatch, governed):
     for name in ("_VERSIONED_OPTIONS", "_VERSIONED_SLUG_IRIS", "_VERSIONED_IRI_SLUGS"):
         monkeypatch.setattr(types, name, dict(getattr(types, name)))
     monkeypatch.setattr(
@@ -652,51 +665,83 @@ def test_rebuilding_a_label_forgets_what_it_no_longer_serves(monkeypatch, govern
         contexts_for=lambda post: [post.rbac_context],
         label="rebuilt-other",
     )
-    scrud_django.ninja.api(
-        label=label,
-        types=[folders_spec, tags_spec, word_count_v1],
-        routers={"posts/": posts_v1},
-        ui_types=False,
-    )
-    assert type_options(TAG, label=label) is tags_spec.options
-    assert slug_for(WORD_COUNT, label=label) == "word-count"
-    assert TAG in services.versioned[label]
-    assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other", label]
-    assert list(transitions._CONFLICTS[Post]) == [label]
-    # Built again (its URLconf imported again, changed): it serves folders
-    # alone.
-    scrud_django.ninja.api(label=label, types=[folders_spec], ui_types=False)
-    keys = {
-        name: [key for key in getattr(types, name) if key[0] == label]
-        for name in ("_VERSIONED_OPTIONS", "_VERSIONED_IRI_SLUGS")
-    }
-    assert keys == {
-        "_VERSIONED_OPTIONS": [(label, FOLDER)],
-        "_VERSIONED_IRI_SLUGS": [(label, FOLDER)],
-    }, keys
-    assert [key for key in types._VERSIONED_SLUG_IRIS if key[0] == label] == [
-        (label, "folders")
-    ]
-    assert TAG not in services.versioned[label]
-    assert FOLDER in services.versioned[label]
-    assert type_options_for_slug("tags", label=label) == TypeOptions()
-    with pytest.raises(LookupError):
-        slug_for(WORD_COUNT, label=label)
-    # Its registration of posts is forgotten, and with it the conflict: the
-    # other version's governs.
-    assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other"]
-    assert Post not in transitions._CONFLICTS
-    assert transitions._GOVERNED[Post].state_of is _other_state
-    # Built again as it was first: it serves them again.
-    scrud_django.ninja.api(
-        label=label,
-        types=[folders_spec, tags_spec, word_count_v1],
-        routers={"posts/": posts_v1},
-        ui_types=False,
-    )
-    assert type_options(TAG, label=label) is tags_spec.options
-    assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other", label]
-    assert list(transitions._CONFLICTS[Post]) == [label]
+
+    def build_first():
+        scrud_django.ninja.api(
+            label=label,
+            types=[folders_spec, tags_spec, word_count_v1],
+            routers={"posts/": posts_v1},
+            ui_types=False,
+        )
+
+    def serves_first():
+        assert type_options(TAG, label=label) is tags_spec.options
+        assert slug_for(WORD_COUNT, label=label) == "word-count"
+        assert TAG in services.versioned[label]
+        assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other", label]
+        assert list(transitions._CONFLICTS[Post]) == [label]
+
+    try:
+        build_first()
+        serves_first()
+        # Built again otherwise (a second URLconf serving folders alone):
+        # refused before anything is registered, naming what it drops; the
+        # first build's routes keep their types, hooks and governed models.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(label=label, types=[folders_spec], ui_types=False)
+        message = str(raised.value)
+        for removed in ("'tags'", TAG, "'word-count'", WORD_COUNT, "posts/"):
+            assert removed in message, (removed, message)
+        serves_first()
+        # Built again alike (its URLconf imported again): allowed, nothing
+        # forgotten.
+        build_first()
+        serves_first()
+        # A test's reset forgets the label: what it served, its catalog
+        # entries and its governed models (the other version's governs).
+        _reset_version(label)
+        assert label not in versions()
+        assert [
+            key
+            for name in (
+                "_VERSIONED_OPTIONS",
+                "_VERSIONED_SLUG_IRIS",
+                "_VERSIONED_IRI_SLUGS",
+            )
+            for key in getattr(types, name)
+            if key[0] == label
+        ] == []
+        assert label not in services.versioned
+        assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other"]
+        assert Post not in transitions._CONFLICTS
+        assert transitions._GOVERNED[Post].state_of is _other_state
+        # Declared afresh, it serves folders alone.
+        scrud_django.ninja.api(label=label, types=[folders_spec], ui_types=False)
+        keys = {
+            name: [key for key in getattr(types, name) if key[0] == label]
+            for name in ("_VERSIONED_OPTIONS", "_VERSIONED_IRI_SLUGS")
+        }
+        assert keys == {
+            "_VERSIONED_OPTIONS": [(label, FOLDER)],
+            "_VERSIONED_IRI_SLUGS": [(label, FOLDER)],
+        }, keys
+        assert [key for key in types._VERSIONED_SLUG_IRIS if key[0] == label] == [
+            (label, "folders")
+        ]
+        assert TAG not in services.versioned[label]
+        assert FOLDER in services.versioned[label]
+        assert type_options_for_slug("tags", label=label) == TypeOptions()
+        with pytest.raises(LookupError):
+            slug_for(WORD_COUNT, label=label)
+        with pytest.raises(LookupError):
+            type_options(TAG, label=label)
+        assert list(transitions._SERVED_BY[Post]) == ["rebuilt-other"]
+        # Reset and declared as it was first: it serves them again.
+        _reset_version(label)
+        build_first()
+        serves_first()
+    finally:
+        _reset_version(label)
 
 
 class _Guard:
@@ -871,3 +916,229 @@ def test_a_descriptor_hook_compares_its_functions_state():
     assert not types._same_hook_values(
         staticmethod(_making("admin")), classmethod(_making("admin"))
     )
+
+
+def _declared(label="declared"):
+    """`tests.version_declared_urls` loaded, its types registered in the
+    test's transaction (an earlier test may have imported it, and its rows
+    been rolled back), and its version's registrations of them."""
+    from tests import version_declared_urls
+
+    for spec in version_declared_urls.DECLARED.scrud_declaration.types:
+        spec.register(label=label)
+    return version_declared_urls
+
+
+def _guarded_writer():
+    """A user (no superuser) granted every method on the guarded type in
+    the default context: only the type's check refuses."""
+    from tests.version_declared_urls import GUARDED
+
+    grants = {m: [GUARDED] for m in ("http.POST", "http.PUT", "http.DELETE")}
+    return user_with(({**grants, "http.GET": [GUARDED, f"{GUARDED}/list"]}, ""))
+
+
+def _guarded_refused(client, base):
+    """A guarded resource is created through `base` (its check allows a
+    POST), and its PUT and DELETE are refused (403), as it stays."""
+    created = client.post(
+        f"{base}declared-guarded/", {"name": "x"}, content_type="application/json"
+    )
+    assert created.status_code == 201, created.content
+    item = created["Location"]
+    put = client.put(
+        item,
+        {"name": "y"},
+        content_type="application/json",
+        headers={"if-match": created["ETag"]},
+    )
+    assert put.status_code == 403, put.content
+    deleted = client.delete(item, headers={"if-match": created["ETag"]})
+    assert deleted.status_code == 403, deleted.content
+
+
+@pytest.mark.django_db
+def test_a_label_declared_again_differently_is_refused(client):
+    module = _declared()
+    from tests.version_declared_urls import GUARDED, guarded_spec
+
+    client.force_login(_guarded_writer())
+    with override_settings(ROOT_URLCONF="tests.version_declared_urls"):
+        _guarded_refused(client, "/declared/")
+    options = types._VERSIONED_OPTIONS.copy()
+    slugs = types._VERSIONED_SLUG_IRIS.copy()
+    catalog = dict(services.versioned["declared"])
+    # A second URLconf declares the label without the guarded type: the
+    # first still routes it, so its hooks must stay. Refused at once,
+    # before anything is registered.
+    with pytest.raises(ImproperlyConfigured) as raised:
+        importlib.import_module("tests.version_declared_smaller_urls")
+    assert "tests.version_declared_smaller_urls" not in sys.modules
+    message = str(raised.value)
+    assert "'declared'" in message, message
+    assert "declared-guarded" in message and GUARDED in message, message
+    assert types._VERSIONED_OPTIONS == options
+    assert types._VERSIONED_SLUG_IRIS == slugs
+    assert services.versioned["declared"] == catalog
+    assert type_options(GUARDED, label="declared") is guarded_spec.options
+    assert slug_for(GUARDED, label="declared") == "declared-guarded"
+    # The first URLconf's routes keep their check.
+    with override_settings(ROOT_URLCONF="tests.version_declared_urls"):
+        _guarded_refused(client, "/declared/")
+    assert module.DECLARED.scrud_version.label == "declared"
+
+
+@pytest.mark.django_db
+def test_a_label_declared_again_alike_changes_nothing(client, monkeypatch):
+    from tests.version_declared_urls import GUARDED, guarded_spec
+
+    _declared()
+    label = "declared"
+    sys.modules.pop("tests.version_declared_again_urls", None)
+    options = types._VERSIONED_OPTIONS[(label, GUARDED)]
+    slugs = {k: v for k, v in types._VERSIONED_SLUG_IRIS.items() if k[0] == label}
+    docs = documents.documents_for(label, WORD_COUNT)
+    assert docs is not None
+    catalog = dict(services.versioned[label])
+    # Nothing of the version is forgotten at any moment of the second
+    # build: each of its registrations finds the others in place.
+    seen = []
+    register = types._register_versioned
+
+    def watching(type_iri, options, *, slug, label):
+        if label == "declared":
+            seen.append(
+                (
+                    types._VERSIONED_OPTIONS.get((label, GUARDED)),
+                    documents.documents_for(label, WORD_COUNT),
+                    GUARDED in services.versioned.get(label, {}),
+                )
+            )
+        return register(type_iri, options, slug=slug, label=label)
+
+    monkeypatch.setattr(types, "_register_versioned", watching)
+    try:
+        importlib.import_module("tests.version_declared_again_urls")
+    finally:
+        sys.modules.pop("tests.version_declared_again_urls", None)
+    assert seen, "the second build registered nothing"
+    assert all(found is guarded_spec.options for found, _, _ in seen), seen
+    assert all(found is not None for _, found, _ in seen), seen
+    assert all(present for _, _, present in seen), seen
+    assert types._VERSIONED_OPTIONS[(label, GUARDED)] is options
+    assert {
+        k: v for k, v in types._VERSIONED_SLUG_IRIS.items() if k[0] == label
+    } == slugs
+    assert documents.documents_for(label, WORD_COUNT) == docs
+    assert services.versioned[label].keys() == catalog.keys()
+    # Both URLconfs serve the guarded type with its check.
+    client.force_login(_guarded_writer())
+    for urlconf, base in (
+        ("tests.version_declared_urls", "/declared/"),
+        ("tests.version_declared_again_urls", "/again/"),
+    ):
+        with override_settings(ROOT_URLCONF=urlconf):
+            _guarded_refused(client, base)
+
+
+def test_a_version_has_no_fallback_to_no_hooks(monkeypatch):
+    _empty_registries(monkeypatch)
+    iri = "tests://Unregistered"
+    # Inside a version, a type neither it nor an unversioned API registered
+    # has no hooks to answer with: a LookupError, never TypeOptions().
+    with pytest.raises(LookupError) as raised:
+        type_options(iri, label="r1")
+    assert iri in str(raised.value) and "'r1'" in str(raised.value)
+    with serving_as("r1"):
+        with pytest.raises(LookupError):
+            type_options(iri)
+    # A built-in type has none: it answers TypeOptions().
+    built_in = registration.built_in_type_specs()[0].resource_type_uri
+    assert type_options(built_in, label="r1") == TypeOptions()
+    # Outside any version, as before.
+    assert type_options(iri, label=None) == TypeOptions()
+
+
+def test_a_version_cannot_claim_the_default_namespace():
+    with pytest.raises(ImproperlyConfigured) as raised:
+        scrud_django.ninja.api(
+            types=[], ui_types=False, label="v9", urls_namespace="scrud"
+        )
+    assert "'scrud'" in str(raised.value) and "'v9'" in str(raised.value)
+    assert "v9" not in versions()
+    assert version_for_namespace("scrud") is None
+    with pytest.raises(ImproperlyConfigured):
+        register_version(ApiVersion(label="v9", urls_namespace="scrud"))
+    assert "v9" not in versions()
+
+
+def test_outside_a_version_the_unversioned_options_win(monkeypatch):
+    iri = "tests://Both"
+    # Equal hooks (the same by value), distinct options objects: the
+    # unversioned registration's answer outside any version, in either
+    # order.
+    for unversioned_first in (True, False):
+        _empty_registries(monkeypatch)
+        unversioned = TypeOptions(checks=(_denying("x"),))
+        versioned = TypeOptions(checks=(_denying("x"),))
+        assert unversioned is not versioned
+        if unversioned_first:
+            register_type_options(iri, unversioned, slug="both")
+        register_type_options(iri, versioned, slug="both", label="r1")
+        if not unversioned_first:
+            register_type_options(iri, unversioned, slug="both")
+        assert type_options(iri, label=None) is unversioned
+        assert type_options(iri, label="r1") is versioned
+
+
+def test_a_version_registering_a_type_again_keeps_its_hooks(monkeypatch):
+    _empty_registries(monkeypatch)
+    iri = "tests://Again"
+    guarded = TypeOptions(checks=(_denying("x"),))
+    register_type_options(iri, guarded, slug="again", label="r1")
+    # Again alike (a URLconf imported again): the same hooks.
+    register_type_options(
+        iri, TypeOptions(checks=(_denying("x"),)), slug="again", label="r1"
+    )
+    # With other hooks: they would apply to every route of the version
+    # already serving the type.
+    for weaker in (TypeOptions(), TypeOptions(checks=(_denying("y"),))):
+        with pytest.raises(ImproperlyConfigured) as raised:
+            register_type_options(iri, weaker, slug="again", label="r1")
+        assert iri in str(raised.value) and "'r1'" in str(raised.value)
+    assert type_options(iri, label="r1").checks[0].__closure__[0].cell_contents == "x"
+
+
+@pytest.mark.django_db
+def test_one_build_of_a_label_at_a_time():
+    import threading
+
+    import ninja
+
+    from scrud_django.ninja import versions as ninja_versions
+
+    label = "one-build"
+    held = []
+
+    def probe(ctx):
+        # Mid-build (its types registered, its routers being built): no
+        # other thread can start a build of the label.
+        lock = ninja_versions._build_locks[label]
+        thread = threading.Thread(
+            target=lambda: held.append(not lock.acquire(blocking=False))
+        )
+        thread.start()
+        thread.join()
+        return ninja.Router()
+
+    try:
+        scrud_django.ninja.api(
+            label=label, types=[], routers={"probe/": probe}, ui_types=False
+        )
+        assert held == [True]
+        # The build is over: the lock is free.
+        lock = ninja_versions._build_locks[label]
+        assert lock.acquire(blocking=False)
+        lock.release()
+    finally:
+        _reset_version(label)

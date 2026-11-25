@@ -712,14 +712,16 @@ urlpatterns = [
 * `label` names the version: it matches `^[a-z0-9][a-z0-9._-]*$`, has at
   most 64 characters and is unique in the process. The version's URL
   namespace is `scrud-<label>` (`scrud-v1`) unless `urls_namespace` names
-  one. Declaring a label again with the same
-  namespace rebuilds it (a URLconf imported twice, by `runserver`'s
-  autoreload or a test's `urls` mark); with another namespace it is
-  `ImproperlyConfigured`. Without `label`, `api()` is unversioned, in the
-  namespace `scrud`: it takes `types` and `routers` as below, but none of
-  the versioning keywords (`based_on`, `add`, `add_routers`, `replace`,
-  `remove`, `deprecated`, `sunset`, `deprecation_link`, `sunset_link`: a
-  `TypeError`).
+  one, never `scrud`, the unversioned API's (`ImproperlyConfigured`). A
+  label's declaration is fixed for the process: declaring it again alike
+  (the same types under the same slugs, the same router prefixes and the
+  same namespace: a URLconf imported twice, or a second URLconf routing
+  the same version) registers it again in place; with another served set
+  or another namespace it is `ImproperlyConfigured`. Without `label`,
+  `api()` is unversioned, in the namespace `scrud`: it takes `types` and
+  `routers` as below, but none of the versioning keywords (`based_on`,
+  `add`, `add_routers`, `replace`, `remove`, `deprecated`, `sunset`,
+  `deprecation_link`, `sunset_link`: a `TypeError`).
 * `types` are the version's `TypeSpec`s (stored and computed types), as for
   an unversioned API; every version also serves the built-in types, the
   service catalog, scoped-rbac's role routes and, with `ui_types`, the UI's
@@ -917,8 +919,9 @@ writes to governed models go through the workflow (see
   serves its type under another slug: v2's
   `collections-json-schema/todo-lists/` answers 404, as v2 serves that type
   at `todo-items`. A slug only another version serves answers 404 too.
-  Building a label again forgets what the new build no longer serves (its
-  types, catalog entries and governed models).
+  A type the version does not serve has no hooks there: its routing
+  answers 404 first, and `core.types.type_options` raises `LookupError`,
+  never answering with none.
 * **An own model has one state machine.** Each version's own-model router
   has its own schemas, but the workflow check of a write reads one canonical
   state, whichever version carried it. A model served by several versions

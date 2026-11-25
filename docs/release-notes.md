@@ -115,8 +115,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   an unversioned slug that the version uses for another type, or whose
   type it serves under another slug, is not used, and `served_slug` and
   `route_name` raise `LookupError` for a type the version does not serve.
-  Building a label again forgets what the new build no longer serves: its
-  types, catalog entries and governed models.
+  `type_options` raises `LookupError` for a type the version does not
+  serve (its routing answers 404 first), never answering with no hooks.
+  A label's declaration is fixed for the process: building it again with
+  another served set (its types' IRIs by slug, its routers' prefixes) is
+  `ImproperlyConfigured` before anything is registered, and built again
+  alike (a second URLconf routing it) it is registered again in place,
+  nothing of it forgotten meanwhile; a version re-registering a type with
+  other hooks is `ImproperlyConfigured`. A version cannot take the
+  unversioned API's namespace, `scrud`.
 * **Version-local documents.** A version serves the JSON Schema and JSON-LD
   context of its computed and own-model types as its own code generates
   them, at `type-documents/<slug>/json-schema/` and

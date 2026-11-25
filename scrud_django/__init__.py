@@ -108,8 +108,10 @@ class ScrudServices:
             self.versioned.setdefault(label, {})[type_uri] = url_func
 
     def forget_version(self, label):
-        """Forget the API version `label`'s entries (a version being built
-        again adds its own afresh); the unversioned ones are kept."""
+        """Forget the API version `label`'s entries, the unversioned ones
+        kept: a test's reset only (``scrud_django.ninja.api._reset_version``).
+        A version built again keeps them, adding again in place those it
+        adds."""
         self.versioned.pop(label, None)
 
     def catalog(self, request=None):

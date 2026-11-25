@@ -28,7 +28,7 @@ the core's checks are complete for it (``ui_authorization="core"``).
 import importlib
 import logging
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -424,9 +424,12 @@ def register_type_options(
     (`type_options`, `slug_for`), recorded apart from the unversioned ones,
     which they never touch: each version serves an IRI under one slug of its
     own, with hooks of its own (a computed type's ``compute``). Registering
-    again within the version replaces its options and its slug for the IRI
-    (a WARNING when the hooks differ, as above); a slug that registers under
-    another IRI releases its old one in that version.
+    again within the version replaces its options and its slug for the IRI,
+    with the same hooks only (`_same_hook_code`, as below;
+    ``ImproperlyConfigured`` otherwise, and nothing recorded: a label's
+    declaration is fixed for the process, and every URLconf routing the
+    version reads its hooks); a slug that registers under another IRI
+    releases its old one in that version.
 
     A stored type (options without ``compute``) registered both unversioned
     and by a version, in either order, must have the same hooks in both
@@ -511,14 +514,17 @@ def _register_versioned(type_iri, options, *, slug, label) -> None:
             )
         previous = _VERSIONED_OPTIONS.get(key)
         if previous is not None and not _same_hooks(
-            previous, options, same=_same_hook_values
+            previous, options, same=_same_hook_code
         ):
-            logger.warning(
-                "The hooks of the type %s (slug %r) in the API version %r "
-                "replace different ones registered before for it there.",
-                type_iri,
-                slug,
-                label,
+            raise ImproperlyConfigured(
+                f"The API version {label!r} registers the type {type_iri!r} "
+                f"(slug {slug!r}) again with other hooks than it registered "
+                "before: every route of the version serving the type, "
+                "whichever URLconf built it, would answer with them. A "
+                "label's declaration is fixed for the process: register the "
+                "same hooks (a hook bound to an object, the same object or "
+                "one equal to it, by an __eq__ of its own), or give the "
+                "other declaration a label of its own."
             )
         old_slug = _VERSIONED_IRI_SLUGS.get(key)
         if old_slug is not None and old_slug != slug:
@@ -565,9 +571,11 @@ def type_options(type_iri: str, *, label=SERVING) -> TypeOptions:
 
     In a version: that version's when it registered the type, else the
     unversioned ones; never another version's (a computed type it removed
-    is not computed as an earlier version computed it). A type registered
-    by neither gets `TypeOptions()` (no hooks), with a WARNING on this
-    module's logger, unless it is a built-in type, which has none.
+    is not computed as an earlier version computed it). A built-in type
+    registered by neither has none (`TypeOptions()`); any other is a
+    ``LookupError``, never answered with no hooks: the version's routing
+    finds no type it does not serve (a 404 first), so only a state that
+    cannot arise reaches it.
 
     Outside any version (``None``): the unversioned ones; else, for a
     stored type only registered by versions, the first version's (a stored
@@ -581,14 +589,13 @@ def type_options(type_iri: str, *, label=SERVING) -> TypeOptions:
             found = _OPTIONS.get(type_iri)
         if found is not None:
             return found
-        if _built_in_slug(type_iri) is None:
-            logger.warning(
-                "The API version %r has no registration of the type %s, nor "
-                "has any unversioned API: it is answered with no hooks.",
-                label,
-                type_iri,
-            )
-        return TypeOptions()
+        if _built_in_slug(type_iri) is not None:
+            return TypeOptions()
+        raise LookupError(
+            f"The API version {label!r} has no registration of the type "
+            f"{type_iri!r}, nor has any unversioned API: it has no hooks to "
+            "answer with."
+        )
     found = _OPTIONS.get(type_iri)
     if found is not None:
         return found
@@ -697,27 +704,19 @@ def served_slug(resource_type, *, label=SERVING) -> str:
         raise
 
 
-def forget_versioned_types(label: str, *, keep: Iterable[str] = ()) -> None:
-    """Forget the registrations of the API version `label` (its options and
-    slugs) of every type but those of the IRIs in `keep`: a version built
-    again (``api(label=...)``), once it registered its types again, no
-    longer serves the others."""
-    keep = frozenset(keep)
+def _forget_version(label: str) -> None:
+    """Forget every registration of the API version `label` (its options
+    and slugs): a test's reset only
+    (``scrud_django.ninja.api._reset_version``). A version built again
+    keeps them, as its declaration is fixed for the process."""
     with _OPTIONS_LOCK:
-        for key in [
-            k for k in _VERSIONED_OPTIONS if k[0] == label and k[1] not in keep
-        ]:
-            del _VERSIONED_OPTIONS[key]
-        for key in [
-            k for k in _VERSIONED_IRI_SLUGS if k[0] == label and k[1] not in keep
-        ]:
-            del _VERSIONED_IRI_SLUGS[key]
-        for key in [
-            k
-            for k, iri in _VERSIONED_SLUG_IRIS.items()
-            if k[0] == label and iri not in keep
-        ]:
-            del _VERSIONED_SLUG_IRIS[key]
+        for registry in (
+            _VERSIONED_OPTIONS,
+            _VERSIONED_IRI_SLUGS,
+            _VERSIONED_SLUG_IRIS,
+        ):
+            for key in [key for key in registry if key[0] == label]:
+                del registry[key]
 
 
 # The attribute of a route's view that `mark_route` sets.
