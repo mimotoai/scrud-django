@@ -280,14 +280,18 @@ def test_an_unchecked_save_in_a_bare_string_context_is_logged_there(registry, ca
 
 
 @pytest.mark.django_db
-def test_an_unchecked_save_whose_contexts_are_no_str_fails(registry):
+@pytest.mark.parametrize(
+    "given, said", [(5, "gave int"), (["a", 5], "gave list holding int")]
+)
+def test_an_unchecked_save_whose_contexts_are_no_str_fails(registry, given, said):
     # A contexts_for giving no str contexts fails the save that skipped the
     # workflow check (a TypeError naming the model), as one that raises
-    # does: never logged in some other context.
+    # does: never logged in some other context. ["a", 5] was logged in "a"
+    # (and 5) before.
     article = Article.objects.create(title="t", state="draft", rbac_context="a")
-    govern(Article, ARTICLE, state_of=article_state, contexts_for=lambda obj: 5)
+    govern(Article, ARTICLE, state_of=article_state, contexts_for=lambda obj: given)
     article.state = "archived"
-    with pytest.raises(TypeError, match="contexts_for of tests.Article gave int"):
+    with pytest.raises(TypeError, match=f"contexts_for of tests.Article {said}"):
         article.save()
     assert Article.objects.get(pk=article.pk).state == "draft"
 
