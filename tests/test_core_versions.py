@@ -230,6 +230,24 @@ def test_a_link_that_would_break_its_header_is_refused(name, link):
         ApiVersion("v1", "scrud-v1", **kwargs)
 
 
+@pytest.mark.parametrize("name", ["deprecation_link", "sunset_link"])
+@pytest.mark.parametrize(
+    "link", ["https://example.org/dépréciation", "https://exämple.org/d"]
+)
+def test_a_link_that_is_not_ascii_is_refused(name, link):
+    # A header value is sent as Latin-1 at best: a link is percent-encoded
+    # (its host in punycode) before it is written in one.
+    kwargs = {
+        "deprecated": datetime(2027, 1, 1, tzinfo=UTC),
+        "sunset": datetime(2027, 6, 30, tzinfo=UTC),
+        name: link,
+    }
+    with pytest.raises(ImproperlyConfigured, match=f"{name}.*percent-encode"):
+        ApiVersion("v1", "scrud-v1", **kwargs)
+    encoded = "https://example.org/d%C3%A9pr%C3%A9ciation"
+    assert getattr(ApiVersion("v1", "scrud-v1", **{**kwargs, name: encoded}), name)
+
+
 def test_two_labels_may_not_share_a_namespace(clean_registry):
     # Each namespace names one version: the second label's routes would be
     # reversed in, and its requests served as, the first's.

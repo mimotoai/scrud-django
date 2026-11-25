@@ -25,7 +25,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   handler) are its generic `default_detail`, which the client gets as the
   problem's `detail` on either front end; its `diagnosis`, which names the
   model, the primary key, the type IRI and the differing fields, is logged
-  once at ERROR on `scrud_django.errors` when scrud answers it. Before,
+  once at ERROR on `scrud_django.errors` where it is raised, whether a
+  handler answers it or it escapes as a 500. Before,
   it sent the recomputed decision (`checked` false) and logged a WARNING.
   What a checked save guarantees is that the checked values are saved,
   field by field as the field stores them, and that the transitions are the
@@ -71,7 +72,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `add_routers`, `replace` and `remove`, and `deprecated`, `sunset`
   (timezone-aware `datetime`s; a `date` is `ImproperlyConfigured`),
   `deprecation_link` and `sunset_link` (`ImproperlyConfigured` for a
-  link holding a CR, LF, `<` or `>`, an empty `urls_namespace` or one
+  link holding a CR, LF, `<`, `>` or a character that is not ASCII
+  (percent-encode it), an empty `urls_namespace` or one
   with a `:`, and a namespace another label already uses). A stored type
   is served under a
   slug of its own in a version with `TypeSpec.with_slug(slug)`. Links,

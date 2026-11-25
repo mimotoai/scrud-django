@@ -51,7 +51,8 @@ class ApiVersion:
     matches `LABEL_PATTERN` and has at most `MAX_LABEL_LENGTH`
     characters; `urls_namespace` is a short name (non-empty, no ``:``, which
     separates an outer ``include``'s namespace); a link holds no CR, LF,
-    ``<`` or ``>``. ``ImproperlyConfigured`` otherwise."""
+    ``<`` or ``>`` and is ASCII (percent-encoded). ``ImproperlyConfigured``
+    otherwise."""
 
     label: str
     urls_namespace: str
@@ -87,6 +88,12 @@ class ApiVersion:
                     f"API version {label!r}: {name} {link!r} must be a URL "
                     "without CR, LF, '<' or '>' (it is written in a Link "
                     "header)."
+                )
+            if link is not None and not link.isascii():
+                raise ImproperlyConfigured(
+                    f"API version {label!r}: {name} {link!r} must be ASCII "
+                    "(it is written in a Link header): percent-encode it "
+                    "(an IDN host in its punycode form)."
                 )
         for name in ("deprecated", "sunset"):
             value = getattr(self, name)

@@ -440,7 +440,7 @@ def test_a_v0_save_writing_other_than_checked_answers_no_internals(
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(Post, "save", rewriting)
-    with caplog.at_level(logging.ERROR, logger="tests.versioned"):
+    with caplog.at_level(logging.ERROR):
         response = writer.post(
             "/v0/posts/",
             {"title": "t", "body": "text", "state": "draft", "rbac_context": "a"},
@@ -450,9 +450,12 @@ def test_a_v0_save_writing_other_than_checked_answers_no_internals(
     assert body["message"] == CheckedBodyMismatch.default_detail, body
     for internal in ("tests.Post", POST, "body"):
         assert internal not in body["message"], body
-    (logged,) = [r for r in caplog.records if r.name == "tests.versioned"]
+    # Logged once, where it was raised (scrud_django.errors), not by the
+    # route.
+    (logged,) = [r for r in caplog.records if "tests.Post" in r.getMessage()]
+    assert logged.name == "scrud_django.errors"
     assert logged.levelno == logging.ERROR
-    assert "tests.Post" in logged.getMessage() and POST in logged.getMessage()
+    assert POST in logged.getMessage()
     assert Post.objects.count() == 0
     assert received == []
 
@@ -694,5 +697,115 @@ def test_the_legacy_event_route_answers_each_refusal_its_own_status(
         "message": CheckedBodyMismatch.default_detail,
     }
     assert "tests.Event" not in response.content.decode()
-    assert any("tests.Event" in r.getMessage() for r in caplog.records)
+    (logged,) = [r for r in caplog.records if "tests.Event" in r.getMessage()]
+    assert (logged.name, logged.levelno) == ("scrud_django.errors", logging.ERROR)
     assert Event.objects.get(pk=event.pk).title == "t"
+
+
+def _rewriting_event_save(monkeypatch):
+    """`Event.save` rewriting the title the route checked: every checked
+    update of an event is a mismatch."""
+    from .models import Event
+
+    original = Event.save
+
+    def rewriting(self, *args, **kwargs):
+        self.title = "rewritten"
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Event, "save", rewriting)
+
+
+@pytest.mark.django_db
+@EVENTS
+def test_an_uncaught_mismatch_leaves_its_diagnosis_in_the_log_once(monkeypatch, caplog):
+    # A plain NinjaAPI route that catches nothing: ninja re-raises the
+    # error (DEBUG off) and Django answers its 500, whose traceback ends in
+    # str(e), the generic detail. The diagnosis (the model, the key, the
+    # IRI, the field) is in the log all the same, once, from the raise.
+    from django.test import Client
+
+    from tests.legacy_events_urls import EVENT
+
+    from .models import Event
+
+    event = _event()
+    _rewriting_event_save(monkeypatch)
+    client = Client(raise_request_exception=False)
+    client.force_login(_event_writer())
+    # (The test settings propagate a view's exception; served, it is a 500.)
+    with (
+        override_settings(DEBUG_PROPAGATE_EXCEPTIONS=False),
+        caplog.at_level(logging.ERROR),
+    ):
+        response = client.put(
+            f"/events/{event.pk}/", {"title": "u"}, content_type="application/json"
+        )
+    assert response.status_code == 500
+    assert isinstance(response.exc_info[1], CheckedBodyMismatch)
+    assert str(response.exc_info[1]) == CheckedBodyMismatch.default_detail
+    assert "tests.Event" not in response.content.decode()
+    diagnosed = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.ERROR
+        and f"tests.Event pk {event.pk}" in r.getMessage()
+        and EVENT in r.getMessage()
+        and "differs in title" in r.getMessage()
+    ]
+    assert [r.name for r in diagnosed] == ["scrud_django.errors"]
+    # Django's own record of the 500 names the path, not the diagnosis.
+    assert any(r.name == "django.request" for r in caplog.records)
+    assert Event.objects.get(pk=event.pk).title == "t"
+
+
+@pytest.mark.django_db
+@pytest.mark.drf
+@EVENTS
+def test_a_raised_mismatch_answered_by_scruds_handlers_logs_once(monkeypatch, caplog):
+    # Raised once, answered by ninja's core answer and DRF's scrud handler,
+    # each twice: one ERROR record, from the raise; answering adds none.
+    from rest_framework.renderers import JSONRenderer
+    from rest_framework.request import ForcedAuthentication, Request
+
+    from scrud_django.core.errors import error_answer
+    from scrud_django.drf.exceptions import scrud_exception_handler
+    from tests.legacy_events_urls import EVENT_WORKFLOW
+
+    event = _event()
+    _rewriting_event_save(monkeypatch)
+    values = {"title": "u"}
+    user = _event_writer()
+
+    def save():
+        event.title = "u"
+        event.save()
+        return event
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(CheckedBodyMismatch) as raised:
+            EVENT_WORKFLOW.write(
+                _request(user, "post"),
+                instance=event,
+                values=values,
+                save=save,
+            )
+        for _ in range(2):
+            request = RequestFactory().get("/")
+            request.user = user
+            status, body, _headers = error_answer(raised.value, request)
+            assert (status, body["detail"]) == (500, CheckedBodyMismatch.default_detail)
+            drf_request = Request(
+                RequestFactory().get("/"),
+                authenticators=[ForcedAuthentication(user, None)],
+            )
+            drf_request.accepted_renderer = JSONRenderer()
+            drf_request.accepted_media_type = JSONRenderer.media_type
+            response = scrud_exception_handler(
+                raised.value, {"request": drf_request, "view": None}
+            )
+            assert response.status_code == 500
+            assert response.data["detail"] == CheckedBodyMismatch.default_detail
+    logged = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [r.name for r in logged] == ["scrud_django.errors"]
+    assert raised.value.diagnosis in logged[0].getMessage()

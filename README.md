@@ -524,8 +524,9 @@ def destroy_article(request, pk: str, obj):
   the authorized ones, it raises
   `scrud_django.exceptions.CheckedBodyMismatch` (a 500), rolls the write back
   and sends nothing. The client gets its generic message as the problem's
-  `detail`; the full message (the model, the primary key, the type IRI and
-  the fields that differ) is logged at ERROR on `scrud_django.errors`.
+  `detail`; its `diagnosis` (the model, the primary key, the type IRI and
+  the fields that differ) is logged once at ERROR on `scrud_django.errors`
+  where it is raised, answered or not.
   Values are compared as their fields store them (an aware
   datetime at another offset, or a decimal at another scale, is the same
   value), and a value the database assigns, such as a create's primary key,
@@ -982,8 +983,6 @@ The legacy routes below are the ones `tests/versioned.py` serves at `/v0/`
 (the test suite checks that the README shows them):
 
 ```python
-import logging
-
 from django.http import HttpResponse, JsonResponse
 from ninja import Router
 from scoped_rbac import access
@@ -997,8 +996,6 @@ from .versioned import PostInV1, PostOutV1
 #: The legacy body of each refusal's code (scoped-rbac's
 #: ``AccessError.code``), else 400.
 LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
-
-logger = logging.getLogger(__name__)
 
 
 def updater(obj, values):
@@ -1019,10 +1016,10 @@ def _legacy_answer(status, write):
     """The legacy API's answer to `write()`: the post it returns as
     `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
     `ModelWorkflow.write` and ``.delete`` raise as the legacy body
-    ``{"error": <code>, "message": <str>}``. A server error is logged (a
-    ``CheckedBodyMismatch``'s ``diagnosis`` names the model, the key, the
-    type IRI and the fields), and the client gets its generic
-    ``default_detail``."""
+    ``{"error": <code>, "message": <str>}``. A server error's client gets
+    its generic ``default_detail`` (a ``CheckedBodyMismatch``'s
+    ``diagnosis``, naming the model, the key, the type IRI and the fields,
+    is logged where it is raised)."""
     try:
         post = write()
     except access.AccessError as error:
@@ -1036,9 +1033,6 @@ def _legacy_answer(status, write):
         # the route's bug, whose diagnosis is for the server's log only).
         message = str(error)
         if error.status_code >= 500:
-            logger.error(
-                "A legacy write failed: %s", getattr(error, "diagnosis", message)
-            )
             message = error.default_detail
         return JsonResponse(
             {"error": error.default_code, "message": message},
@@ -1173,9 +1167,10 @@ def legacy_posts(workflow):
     the server's log, not the client, and is kept apart: its `detail`,
     `str()` of it and DRF's view of it (`as_drf`, DRF's own exception
     handler) are the generic `default_detail`. scrud's own error handlers
-    answer `default_detail` as the problem's `detail` and log the
-    diagnosis at ERROR on `scrud_django.errors`, once; the legacy routes
-    above, which answer in their own shape, log `diagnosis` and answer
+    answer `default_detail` as the problem's `detail`; the diagnosis is
+    logged once at ERROR on `scrud_django.errors` where the error is
+    raised, whether a handler answers it or it escapes as a 500;
+    the legacy routes above, which answer in their own shape, answer
     `default_detail` the same way.
 * **The label.** With `api_label` the write records that label: its
   decision, `scrud_post_save` (or `scrud_post_delete`), outbox event and the

@@ -17,7 +17,6 @@ its representation gives them (v2's ``headline`` and ``status``)."""
 
 import functools
 import hashlib
-import logging
 from datetime import UTC, datetime
 
 from django.http import HttpResponse, JsonResponse
@@ -401,8 +400,6 @@ def comments_v2(ctx):
 #: ``AccessError.code``), else 400.
 LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
 
-logger = logging.getLogger(__name__)
-
 
 def updater(obj, values):
     """The save of an update, for ``ModelWorkflow.write``'s `save`: a
@@ -422,10 +419,10 @@ def _legacy_answer(status, write):
     """The legacy API's answer to `write()`: the post it returns as
     `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
     `ModelWorkflow.write` and ``.delete`` raise as the legacy body
-    ``{"error": <code>, "message": <str>}``. A server error is logged (a
-    ``CheckedBodyMismatch``'s ``diagnosis`` names the model, the key, the
-    type IRI and the fields), and the client gets its generic
-    ``default_detail``."""
+    ``{"error": <code>, "message": <str>}``. A server error's client gets
+    its generic ``default_detail`` (a ``CheckedBodyMismatch``'s
+    ``diagnosis``, naming the model, the key, the type IRI and the fields,
+    is logged where it is raised)."""
     try:
         post = write()
     except access.AccessError as error:
@@ -439,9 +436,6 @@ def _legacy_answer(status, write):
         # the route's bug, whose diagnosis is for the server's log only).
         message = str(error)
         if error.status_code >= 500:
-            logger.error(
-                "A legacy write failed: %s", getattr(error, "diagnosis", message)
-            )
             message = error.default_detail
         return JsonResponse(
             {"error": error.default_code, "message": message},

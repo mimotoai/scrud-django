@@ -58,7 +58,7 @@ from scrud_django.core.transitions import (
 from scrud_django.core.versions import audit_as, audit_label
 from scrud_django.core.workflow import Create, Update, authorizing_write
 from scrud_django.core.workflow import workflow_check as check_write
-from scrud_django.exceptions import CheckedBodyMismatch
+from scrud_django.exceptions import CheckedBodyMismatch, errors_logger
 
 __all__ = ["ModelWorkflow", "workflow_check"]
 
@@ -381,7 +381,7 @@ class ModelWorkflow:
             if differing
             else "it takes other workflow transitions"
         )
-        raise CheckedBodyMismatch(
+        mismatch = CheckedBodyMismatch(
             f"The save of {label} pk {obj.pk} ({self.iri}) wrote other content "
             f"than the workflow check authorized: {detail}. A checked save "
             "writes exactly the checked values (no Model.save override or "
@@ -390,6 +390,10 @@ class ModelWorkflow:
             checked=decision.proposed,
             saved=saved,
         )
+        # Logged here, once: the error's detail is generic, and a route may
+        # answer it in its own shape or let it escape as a 500.
+        errors_logger.error("Refused a checked save: %s", mismatch.diagnosis)
+        raise mismatch
 
     def _lock_current(self, instance: Model, db: str) -> Model:
         """Read `instance`'s row again on `db`, locked until the transaction

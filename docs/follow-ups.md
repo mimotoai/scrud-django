@@ -2619,9 +2619,9 @@ client. For a server error it is not. `CheckedBodyMismatch` (500), whose
 message names the model's app label, the primary key, the type IRI and the
 fields that differ, is done: it is built with its generic `default_detail`
 as its `detail` (so `str()`, `as_drf` and DRF's own handler answer no
-internals), keeps the message on `diagnosis`, and its `response_data` logs
-that once at ERROR on `scrud_django.errors`, on both front ends and in the
-UI's notices
+internals), keeps the message on `diagnosis`, which is logged once at
+ERROR on `scrud_django.errors` where it is raised, and its `response_data`
+answers the generic detail on both front ends and in the UI's notices
 (`tests/test_ninja_own_models.py::test_an_own_model_route_answers_a_mismatched_save_without_its_internals`,
 `tests/test_core_errors.py::test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message`,
 `tests/test_core_errors.py::test_a_checked_body_mismatch_carries_its_diagnosis_apart`).
@@ -2632,7 +2632,7 @@ message as `detail` through scrud's error handlers (ninja's
 `errors.install`, DRF's `scrud_exception_handler`, the UI's
 `error_answer`). Fix: in `ScrudException.response_data`, for a status of
 500 or more, answer `default_detail` as `detail` and log the message at
-ERROR (as `CheckedBodyMismatch` does with its `diagnosis`). Test: a route
+ERROR (as `CheckedBodyMismatch`'s raise site logs its `diagnosis`). Test: a route
 raising `ScrudException("internal tests.Article")` answers 500 whose body's
 `detail` is `ScrudException.default_detail` and does not contain
 `tests.Article`, on ninja and DRF alike; it contains it today.
