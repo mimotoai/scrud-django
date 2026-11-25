@@ -2017,7 +2017,7 @@ answer B's row (it answers A's).
 Under a version binding the studio's type-catalog computed type
 (`ui-type-catalog/all/`) still lists every registered type, while the type
 browser and the pages show only the version's (`docs/ui.md` mentions it).
-Test: in `tests/test_ui_versioned.py`, serve a version holding one of two
+Test: in `tests/test_versioned_ui.py`, serve a version holding one of two
 registered types and GET its `ui-type-catalog/all/`; it should list that type
 only, and lists both today.
 
@@ -2028,7 +2028,7 @@ E018's path merge (`scrud_django/checks.py`) unions the types of a path
 reached more than once, including through `allOf`, where the real constraint
 is the intersection: `allOf` parts giving `rbac_context` string and integer
 read as `['integer', 'string']` although nothing satisfies both, a false
-negative (an over-approximation). Test: in `tests/test_checks.py`, a schema
+negative (an over-approximation). Test: in `tests/test_versioned_rbac.py`, a schema
 whose `allOf` parts give `rbac_context` `string` and `integer`; the check
 should treat the path as unsatisfiable, and reads it as either type today.
 
@@ -2055,7 +2055,7 @@ E017 (cross-version governance) compares `Governed.same_state` with `==`
 (`_same_registration`, `core.types._same_hook_code`): two versions whose
 factories each build an inline `contexts_for` lambda get E017. It fails
 closed, and the README asks for callables defined once. Test: in
-`tests/test_checks.py`, two versions whose factories build the same inline
+`tests/test_versioned_workflow.py`, two versions whose factories build the same inline
 lambda for one model; E017 should not be raised, and is today.
 
 <a id="version-namespace-held-by-unversioned"></a>
