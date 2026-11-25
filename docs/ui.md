@@ -1334,7 +1334,10 @@ without `CsrfViewMiddleware` (an anonymous tokenless POST gets Django's CSRF
 What a user can see or do comes from their grants, whatever the studio shows:
 
 - The **type browser** (`/studio/`) lists every registered type with a slug.
-  Reading a type's items is checked where they are read.
+  Reading a type's items is checked where they are read. Bound to an API
+  version (`SCRUD_UI["API_VERSION"]`), a type's studio pages are those of
+  the version's types only, as the UI's pages are: a type only another API
+  serves answers 404.
 - The **branch picker** lists the branches the user may select: `GET` on the
   branch and on its working ancestors, an intact chain and its pinned
   snapshots. `main` and published branches are listed too, read-only: the

@@ -305,6 +305,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (see the Breaking change on what `state_of` sees). The new
   `ModelWorkflow.write` and `.delete` also make the RBAC object check on
   that locked row, never on the route's instance.
+* **The studio bound to an API version serves that version's types only.**
+  Its type pages for a type only another API serves (an unversioned one
+  beside the version) answered 200; they answer 404, as the UI's pages do.
 * **A governed model's `contexts_for` gives `str` contexts or fails
   closed.** `ModelWorkflow`'s checked saves raise `TypeError`, naming the
   model, for a `contexts_for` giving anything but a `str` (one context) or

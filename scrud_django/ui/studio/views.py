@@ -30,7 +30,7 @@ from scrud_django.ui.branches.reads import may_read_item
 from scrud_django.ui.branches.selection import parse_value, selectable
 from scrud_django.ui.branches.store import branches
 from scrud_django.ui.cascade import request_memo
-from scrud_django.ui.conf import UNBOUND, ui_api, ui_reverse
+from scrud_django.ui.conf import UNBOUND, ui_api, ui_reverse, ui_version
 from scrud_django.ui.render import node_at
 from scrud_django.ui.studio import answers, writes
 from scrud_django.ui.studio.explain import explain as explain_node
@@ -140,7 +140,22 @@ def types(request):
     return render(request, template, context)
 
 
+def _served_type(slug):
+    """The registered type `slug` (else ``Http404``). Bound to an API
+    version (`ui_version`), only one the UI serves (`answers._served_type`:
+    the version routes it and the UI does not refuse it), else the
+    ``Http404`` of an unknown slug: the studio reads through the version
+    alone, as the UI's pages do, never a type only another API serves.
+    Otherwise (one unversioned API, or several), any registered type, as
+    the type browser lists them: a type no API routes can be designed for
+    too."""
+    if ui_version() is not None:
+        return answers._served_type(slug, None)
+    return get_resource_type_for(slug)
+
+
 def _registered_type(slug) -> dict:
+    _served_type(slug)
     found = [t for t in registered_types() if t["slug"] == slug]
     if not found:
         raise Http404(slug)
@@ -227,7 +242,7 @@ def _data_context(request, params=None) -> str:
 def sample(request, slug):
     """The sample instance of type `slug` as JSON, in the data context
     ``?context=`` (its ``rbac_context``; default ``""``; `_data_context`)."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     return answers.json_response(sample_of(resource_type, _data_context(request)))
 
 
@@ -268,7 +283,7 @@ def preview(request, slug):
     value) is refused alike: `UIBranchUnavailableError` (400). Every
     response, a refusal too, is framable by the same origin only and
     carries `PREVIEW_CSP`."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type)
     if isinstance(shown, HttpResponse):
         return shown
@@ -342,7 +357,7 @@ def live_preview(request):
     errors included, is framable by the same origin only and carries
     `live_preview_csp` with its own nonce."""
     live = parse_request(_form_field(request, "request"))
-    resource_type = get_resource_type_for(live.slug)
+    resource_type = _served_type(live.slug)
     shown = _shown(request, live.slug, resource_type, live.params())
     if isinstance(shown, HttpResponse):
         return shown
@@ -361,7 +376,7 @@ def explain(request, slug):
     from a stylesheet the user may not GET (in its contexts, as the list
     filter checks a stored one) shows its rank parts only; the default
     stylesheet's are readable."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type)
     if isinstance(shown, HttpResponse):
         return shown
@@ -508,7 +523,7 @@ def new_component_options(request, slug):
     """The options of "new component for this node"
     (`studio.new_component.options`) for the node at ``?pointer=`` (default
     ``""``) of what `preview` shows with the same parameters, as JSON."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type)
     if isinstance(shown, HttpResponse):
         return shown
@@ -541,7 +556,7 @@ def new_component(request):
         if not isinstance(value, str):
             raise RequestFieldsInvalidError({key: ["Must be a string."]})
         params[key] = value
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type, params)
     if isinstance(shown, HttpResponse):
         return shown

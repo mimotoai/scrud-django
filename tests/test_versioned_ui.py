@@ -363,6 +363,24 @@ def test_a_mistyped_ui_version_serves_no_studio(client, beside_served):
 
 
 @pytest.mark.django_db
+@BESIDE_URLS
+@override_settings(SCRUD_UI={"API_VERSION": "beside"})
+def test_a_bound_studio_serves_only_its_versions_types(client, beside_served):
+    """Bound to the version ``beside``, the studio reads through it alone,
+    as the UI's pages do: a type only the unversioned API beside it serves
+    (``partner-profiles``) has no studio page (404), and the version's own
+    (``folders``) has. A user who is no superuser."""
+    client.force_login(User.objects.create(username="author"))
+    for page in STUDIO_TYPE_PAGES:
+        path = page.format(slug="partner-profiles")
+        response = client.get(path)
+        assert response.status_code == 404, (path, response.content)
+        path = page.format(slug="folders")
+        assert client.get(path).status_code == 200, path
+    assert client.get("/partner-profiles/").status_code == 404
+
+
+@pytest.mark.django_db
 @VERSIONED
 @pytest.mark.parametrize(
     "setting", ["v2", ["v2"], ("API_VERSION", "v2"), [], "", 0, False]
