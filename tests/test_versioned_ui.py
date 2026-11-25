@@ -347,7 +347,16 @@ def test_a_mistyped_ui_version_serves_no_studio(client, beside_served):
             response = client.get(path)
             assert response.status_code == 404, (path, response.content)
     assert client.get("/studio/").status_code == 404
-    for path in ("/studio/live-preview", "/studio/new-component", "/studio/pull"):
+    response = client.get("/studio/item?kind=ui-components&name=x")
+    assert response.status_code == 404, response.content
+    for path in (
+        "/studio/live-preview",
+        "/studio/new-component",
+        "/studio/save-item",
+        "/studio/revert-item",
+        "/studio/pull",
+        "/studio/push",
+    ):
         response = client.post(path, {}, content_type="application/json")
         assert response.status_code == 404, (path, response.content)
     # Anonymous, the studio refuses as before: authentication comes first.
