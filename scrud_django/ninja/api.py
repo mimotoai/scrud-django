@@ -12,7 +12,9 @@ from scoped_rbac.ninja.api import router as scoped_rbac_router
 from scrudful.ninja import ScrudfulRouter
 
 from scrud_django import registration, ui
-from scrud_django.core import documents
+from scrud_django import services as service_catalog
+from scrud_django.core import documents, transitions
+from scrud_django.core.types import forget_versioned_types
 from scrud_django.core.urls import note_api_routes
 from scrud_django.core.versions import ApiVersion, register_version
 from scrud_django.ninja import computed, entry, errors, negotiation, routers, services
@@ -397,8 +399,9 @@ def api(
     if api_version is not None:
         register_version(api_version)
         # A version built again (its URLconf imported again) registers its
-        # documents afresh.
+        # documents and its catalog afresh.
         documents.clear_documents(version)
+        service_catalog.forget_version(version)
     scrud_api = ScrudNinjaAPI(
         urls_namespace=urls_namespace, default_router=ScrudfulRouter(), **ninja_kwargs
     )
@@ -425,6 +428,11 @@ def api(
     # catalog entries); an unversioned API's as before (`version` None).
     for spec in specs:
         spec.register(version=version)
+    if version is not None:
+        # Built again, a version forgets the types it no longer serves; the
+        # others it registered again, in place (never left without their
+        # hooks meanwhile).
+        forget_versioned_types(version, keep=[spec.resource_type_uri for spec in specs])
     # Each router is built afresh for each API, a version's for it: ninja
     # 1.7.3 binds a router to each API it is mounted on (cloning its
     # operations), but a router's link closures are its API's (`ctx`), so
@@ -495,6 +503,10 @@ def api(
         scrud_api.add_router(prefix, router)
         mounted.setdefault(prefix, router)
     scrud_api.scrud_routers = MappingProxyType(mounted)
+    if version is not None:
+        # Built again, a version forgets the models its factories no longer
+        # govern for it.
+        transitions.version_built(version)
     scrud_routes = frozenset(
         [
             *type_routes,

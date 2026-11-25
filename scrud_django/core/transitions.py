@@ -252,7 +252,11 @@ _SERVED_BY: dict[type[Model], dict[str | None, Governed]] = {}
 # (`state_conflicts`); none governs.
 _CONFLICTS: dict[type[Model], dict[str | None, Governed]] = {}
 
-# Held over a versioned registration's read-modify-write of the three
+# The registrations each API version's last build left (`version_built`):
+# label -> model class -> its `Governed` in `_SERVED_BY`.
+_BUILT_BY: dict[str, dict[type[Model], Governed]] = {}
+
+# Held over a versioned registration's read-modify-write of the
 # registries, so that URLconfs imported concurrently lose none.
 _VERSIONED_LOCK = threading.Lock()
 
@@ -338,6 +342,22 @@ def _register_version(model, entry, version):
         governed = _GOVERNED.get(model)
         served = _SERVED_BY[model] = {} if governed is None else {None: governed}
     served[version] = entry
+    _settle(model, served)
+
+
+def _settle(model, served):
+    """Decide again which of `model`'s registrations `served` (its
+    `_SERVED_BY` entry) governs it, and which conflict: the first governs.
+    With none left, `model` is no longer governed; with only an unversioned
+    one, it is governed unversioned, as before versions."""
+    if not served or list(served) == [None]:
+        _SERVED_BY.pop(model, None)
+        _CONFLICTS.pop(model, None)
+        if served:
+            _GOVERNED[model] = served[None]
+        else:
+            _GOVERNED.pop(model, None)
+        return
     first = next(iter(served.values()))
     _GOVERNED[model] = first
     conflicts = {
@@ -347,6 +367,29 @@ def _register_version(model, entry, version):
         _CONFLICTS[model] = conflicts
     else:
         _CONFLICTS.pop(model, None)
+
+
+def version_built(label: str) -> None:
+    """Note that the API version `label` was built (``api(label=...)``,
+    once its router factories have run): each registration of it its
+    previous build left (`_BUILT_BY`) and nothing registered again since
+    is forgotten (`_SERVED_BY`, `_CONFLICTS`; the governing one decided
+    again, `_settle`), as the version no longer serves its model; then
+    what it registers now is noted for its next build. A registration made
+    again since (a router factory's, or one made before the build) is
+    kept, in its place: a version built again (its URLconf imported again)
+    keeps governing what it still serves."""
+    with _VERSIONED_LOCK:
+        for model, entry in _BUILT_BY.get(label, {}).items():
+            served = _SERVED_BY.get(model)
+            if served is not None and served.get(label) is entry:
+                del served[label]
+                _settle(model, served)
+        _BUILT_BY[label] = {
+            model: served[label]
+            for model, served in _SERVED_BY.items()
+            if label in served
+        }
 
 
 def state_conflicts() -> list[tuple[type[Model], list[str | None]]]:

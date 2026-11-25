@@ -28,7 +28,7 @@ the core's checks are complete for it (``ui_authorization="core"``).
 import importlib
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -349,6 +349,21 @@ def _identical(x, y) -> bool:
     return x is y
 
 
+def _same_hook_code(old, new) -> bool:
+    """Whether two hooks are one by name, by the values they close over and
+    default to, and by their code (`_same_hook_values`, and equal code
+    objects): a URLconf imported again builds new, equal closures, while
+    two functions of one name (two lambdas) are not one hook."""
+    return _same_hook_values(old, new) and getattr(old, "__code__", None) == getattr(
+        new, "__code__", None
+    )
+
+
+def _stored(options: TypeOptions) -> bool:
+    """Whether `options` are a stored type's (no ``compute``)."""
+    return options.compute is None
+
+
 def register_type_options(
     type_iri: str, options: TypeOptions, *, slug: str, version: str | None = None
 ) -> None:
@@ -368,11 +383,37 @@ def register_type_options(
     own, with hooks of its own (a computed type's ``compute``). Registering
     again within the version replaces its options and its slug for the IRI
     (a WARNING when the hooks differ, as above); a slug that registers under
-    another IRI releases its old one in that version."""
+    another IRI releases its old one in that version.
+
+    A stored type (options without ``compute``) registered both unversioned
+    and by a version, in either order, must have the same hooks in both
+    (`_same_hook_code`: the same by name, by the values they close over and
+    default to, and by their code; ``ImproperlyConfigured`` naming both
+    otherwise, and nothing recorded): a write through one would skip the
+    other's checks, as through two slugs above. Versions are compared with
+    each other by ``scrud_django.E016``. A computed type is each version's
+    own."""
     if version is not None:
         _register_versioned(type_iri, options, slug=slug, version=version)
         return
     with _OPTIONS_LOCK:
+        if _stored(options):
+            for (label, iri), versioned in list(_VERSIONED_OPTIONS.items()):
+                if (
+                    iri == type_iri
+                    and _stored(versioned)
+                    and not _same_hooks(versioned, options, same=_same_hook_code)
+                ):
+                    raise ImproperlyConfigured(
+                        f"The slug {slug!r} registers the stored type "
+                        f"{type_iri!r} with other hooks than the API version "
+                        f"{label!r} (slug "
+                        f"{_VERSIONED_IRI_SLUGS.get((label, iri))!r}): a "
+                        "write through one would skip the other's checks. "
+                        "Register the same hooks wherever the type is "
+                        "served, or give each representation its own type "
+                        "IRI."
+                    )
         previous = _OPTIONS.get(type_iri)
         others = _IRI_SLUGS.get(type_iri, set()) - {slug}
         if previous is not None:
@@ -406,6 +447,23 @@ def register_type_options(
 def _register_versioned(type_iri, options, *, slug, version) -> None:
     key = (version, type_iri)
     with _OPTIONS_LOCK:
+        unversioned = _OPTIONS.get(type_iri)
+        if (
+            unversioned is not None
+            and _stored(options)
+            and _stored(unversioned)
+            and not _same_hooks(unversioned, options, same=_same_hook_code)
+        ):
+            raise ImproperlyConfigured(
+                f"The API version {version!r} registers the stored type "
+                f"{type_iri!r} (slug {slug!r}) with other hooks than its "
+                f"unversioned registration (slugs "
+                f"{sorted(_IRI_SLUGS.get(type_iri, ()))}): a write through "
+                "the version would skip the unversioned registration's "
+                "checks. Register the same hooks wherever the type is "
+                "served, or give the version's representation its own type "
+                "IRI."
+            )
         previous = _VERSIONED_OPTIONS.get(key)
         if previous is not None and not _same_hooks(
             previous, options, same=_same_hook_values
@@ -446,44 +504,85 @@ def _label(version) -> str | None:
     return serving_label() if version is SERVING else version
 
 
+def _built_in_slug(type_iri: str) -> str | None:
+    """The slug of the built-in type `type_iri` (an unversioned
+    registration with no hooks, served by every API), ``None`` for any
+    other."""
+    # Imported here: registration imports this module.
+    from scrud_django.registration import built_in_slug
+
+    return built_in_slug(type_iri)
+
+
 def type_options(type_iri: str, *, version=SERVING) -> TypeOptions:
     """The options registered for the type `type_iri` in `version` (a label;
-    by default the serving one, `SERVING`): that version's when it
-    registered the type; else the unversioned ones (a version that does not
-    register the type, or none); else, when only versions registered it,
-    the first version's (a stored type's are the same in every version,
-    ``scrud_django.E016``); `TypeOptions()` (no hooks) when none are."""
+    by default the serving one, `SERVING`).
+
+    In a version: that version's when it registered the type, else the
+    unversioned ones; never another version's (a computed type it removed
+    is not computed as an earlier version computed it). A type registered
+    by neither gets `TypeOptions()` (no hooks), with a WARNING on this
+    module's logger, unless it is a built-in type, which has none.
+
+    Outside any version (``None``): the unversioned ones; else, for a
+    stored type only registered by versions, the first version's (a stored
+    type's hooks are the same in every version, ``scrud_django.E016``, and
+    wherever it is served, `register_type_options`); else `TypeOptions()`.
+    A computed type's are never read outside the versions computing it."""
     label = _label(version)
     if label is not None:
         found = _VERSIONED_OPTIONS.get((label, type_iri))
+        if found is None:
+            found = _OPTIONS.get(type_iri)
         if found is not None:
             return found
+        if _built_in_slug(type_iri) is None:
+            logger.warning(
+                "The API version %r has no registration of the type %s, nor "
+                "has any unversioned API: it is answered with no hooks.",
+                label,
+                type_iri,
+            )
+        return TypeOptions()
     found = _OPTIONS.get(type_iri)
     if found is not None:
         return found
     for (_, iri), options in list(_VERSIONED_OPTIONS.items()):
-        if iri == type_iri:
+        if iri == type_iri and _stored(options):
             return options
     return TypeOptions()
+
+
+def unversioned_type_iri(slug: str, label: str | None) -> str | None:
+    """The IRI of the type an unversioned registration serves under `slug`,
+    as the API version `label` reads it (``None``: outside any version):
+    ``None`` when no unversioned registration names the slug, or when
+    `label` serves that type under another slug (the slug is not the
+    version's then). A version's own registration of `slug`
+    (`versioned_type_iri`) is read before it."""
+    type_iri = _SLUG_IRIS.get(slug)
+    if type_iri is None or label is None:
+        return type_iri
+    own = _VERSIONED_IRI_SLUGS.get((label, type_iri))
+    return type_iri if own is None or own == slug else None
 
 
 def type_options_for_slug(slug: str, *, version=SERVING) -> TypeOptions:
     """The options of the type registered under `slug` in `version` (by
     default the serving one): that version's type of the slug when it
-    registered one; else the unversioned slug's (`type_options` of its
-    IRI); else the type of the first version registering the slug;
-    `TypeOptions()` when the slug was never registered."""
+    registered one; else the unversioned slug's (unless the version serves
+    that type under another slug, `unversioned_type_iri`); never another
+    version's, which may have registered another type under the slug.
+    Outside any version, the unversioned slug's alone. `TypeOptions()`
+    when none is found."""
     label = _label(version)
     if label is not None:
         type_iri = _VERSIONED_SLUG_IRIS.get((label, slug))
         if type_iri is not None:
             return _VERSIONED_OPTIONS.get((label, type_iri), TypeOptions())
-    type_iri = _SLUG_IRIS.get(slug)
+    type_iri = unversioned_type_iri(slug, label)
     if type_iri is not None:
         return _OPTIONS.get(type_iri, TypeOptions())
-    for (first, registered), type_iri in list(_VERSIONED_SLUG_IRIS.items()):
-        if registered == slug:
-            return _VERSIONED_OPTIONS.get((first, type_iri), TypeOptions())
     return TypeOptions()
 
 
@@ -506,27 +605,29 @@ def _versioned_slug(type_iri: str, label: str | None) -> str | None:
 def slug_for(type_iri: str, *, version=SERVING) -> str:
     """The slug of the type `type_iri` in `version` (by default the serving
     one): that version's when it registered the type; else its unversioned
-    slug (of several, the first in sorted order); else the first version's
-    registering it. ``LookupError`` when no registration names it."""
-    slug = _versioned_slug(type_iri, _label(version))
+    slug (of several, the first in sorted order that the version does not
+    register another type under); never another version's. Outside any
+    version, its unversioned slug alone. ``LookupError`` when none is
+    found."""
+    label = _label(version)
+    slug = _versioned_slug(type_iri, label)
     if slug is not None:
         return slug
-    slugs = _IRI_SLUGS.get(type_iri)
-    if slugs:
-        return sorted(slugs)[0]
-    for (_, iri), slug in list(_VERSIONED_IRI_SLUGS.items()):
-        if iri == type_iri:
+    for slug in sorted(_IRI_SLUGS.get(type_iri, ())):
+        if label is None or _VERSIONED_SLUG_IRIS.get((label, slug)) is None:
             return slug
-    raise LookupError(f"The type {type_iri!r} is registered under no slug.")
+    where = (
+        "outside any API version" if label is None else f"in the API version {label!r}"
+    )
+    raise LookupError(f"The type {type_iri!r} is registered under no slug {where}.")
 
 
 def route_name(resource_type, kind: str, *, version=SERVING) -> str:
     """The name of `resource_type`'s API route of `kind` (``"list"`` or
     ``"detail"``; ``ValueError`` for another) in `version` (by default the
-    serving one): ``<slug>-<kind>``, the slug the version serves the type
-    under (`slug_for`), or, outside a version that registered the type, the
-    row's own slug (``resource_type.route_name_detail()``, as before
-    versions): the row keeps the slug it was first registered with."""
+    serving one): ``<slug>-<kind>``, with the slug the type is served under
+    there (`served_slug`, which raises ``LookupError`` for a type the
+    version does not serve)."""
     if kind not in ROUTE_KINDS:
         raise ValueError(f"route_name: the kind {kind!r} is not one of {ROUTE_KINDS}.")
     return f"{served_slug(resource_type, version=version)}-{kind}"
@@ -534,14 +635,44 @@ def route_name(resource_type, kind: str, *, version=SERVING) -> str:
 
 def served_slug(resource_type, *, version=SERVING) -> str:
     """The slug `resource_type` is served under in `version` (by default the
-    serving one): the version's (`slug_for`) when it registered the type,
-    else the row's own (``resource_type.slug``, as before versions: outside
-    a version, nothing but the slug is read of it)."""
+    serving one). In a version: its `slug_for` (the version's slug, else an
+    unversioned one), or a built-in type's own slug; ``LookupError`` when
+    the version serves the type under none (the row's slug, the first
+    registration's, may be another version's, or another type's in this
+    one). Outside any version, the row's own (``resource_type.slug``, as
+    before versions: nothing but the slug is read of it)."""
     label = _label(version)
     if label is None:
         return resource_type.slug
-    slug = _versioned_slug(resource_type.type_uri, label)
-    return resource_type.slug if slug is None else slug
+    try:
+        return slug_for(resource_type.type_uri, version=label)
+    except LookupError:
+        if _built_in_slug(resource_type.type_uri) is not None:
+            return resource_type.slug
+        raise
+
+
+def forget_versioned_types(label: str, *, keep: Iterable[str] = ()) -> None:
+    """Forget the registrations of the API version `label` (its options and
+    slugs) of every type but those of the IRIs in `keep`: a version built
+    again (``api(label=...)``), once it registered its types again, no
+    longer serves the others."""
+    keep = frozenset(keep)
+    with _OPTIONS_LOCK:
+        for key in [
+            k for k in _VERSIONED_OPTIONS if k[0] == label and k[1] not in keep
+        ]:
+            del _VERSIONED_OPTIONS[key]
+        for key in [
+            k for k in _VERSIONED_IRI_SLUGS if k[0] == label and k[1] not in keep
+        ]:
+            del _VERSIONED_IRI_SLUGS[key]
+        for key in [
+            k
+            for k, iri in _VERSIONED_SLUG_IRIS.items()
+            if k[0] == label and iri not in keep
+        ]:
+            del _VERSIONED_SLUG_IRIS[key]
 
 
 # The attribute of a route's view that `mark_route` sets.

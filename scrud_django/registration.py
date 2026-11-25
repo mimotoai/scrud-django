@@ -29,6 +29,7 @@ from scrud_django.core.types import (
     mark_route,
     note_type_slug,
     register_type_options,
+    unversioned_type_iri,
     versioned_type_iri,
 )
 from scrud_django.core.urls import note_api_routes
@@ -185,13 +186,26 @@ def get_resource_type_for(slug, using=None):
     UI's pages run as the version they bind to), a slug that version
     registered a type under is read by that type's IRI
     (`get_resource_type_for_iri`): a version may serve a stored type under
-    a slug of its own, not the row's."""
-    type_iri = versioned_type_iri(slug, serving_label())
+    a slug of its own, not the row's. Any other slug is read as above only
+    when an unversioned registration names it
+    (`scrud_django.core.types.unversioned_type_iri`: not for a type the
+    version serves under another slug), as the built-in types are named
+    (`built_in_slug`); else it is not the version's (404), whatever row
+    stores it: the slug of a row is its first registration's, which may be
+    another version's."""
+    label = serving_label()
+    type_iri = versioned_type_iri(slug, label)
     if type_iri is not None:
         found = get_resource_type_for_iri(type_iri, using)
         if found is None:
             raise Http404("No ResourceType matches the given query.")
         return found
+    if (
+        label is not None
+        and slug not in _BUILT_INS
+        and unversioned_type_iri(slug, label) is None
+    ):
+        raise Http404("No ResourceType matches the given query.")
     retry_registration(slug)
     queryset = latest_revision_first(ResourceType.objects.filter(slug=slug))
     if using is not None:
@@ -1058,6 +1072,19 @@ _BUILT_INS = MappingProxyType(
         )
     }
 )
+# The slugs of the built-in types, by IRI.
+_BUILT_IN_SLUGS = MappingProxyType(
+    {
+        built_in.arguments["resource_type_uri"]: slug
+        for slug, built_in in _BUILT_INS.items()
+    }
+)
+
+
+def built_in_slug(type_uri: str) -> str | None:
+    """The slug of the built-in type `type_uri` (`built_in_type_specs`),
+    ``None`` for any other type."""
+    return _BUILT_IN_SLUGS.get(type_uri)
 
 
 def _no_arguments() -> Mapping[str, Any]:

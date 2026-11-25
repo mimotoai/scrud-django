@@ -733,11 +733,12 @@ def _read_type(spec, using):
 
 
 def _resource_type_of_slug(slug):
-    """The resource type of the slug `slug` (a collection document's): the
-    type the serving API version serves under it, read by its IRI
-    (`get_resource_type_for_iri`), else the type stored with that slug:
-    `get_resource_type_for`, which reads a version's slug so. ``Http404``
-    when none is."""
+    """The resource type of the slug `slug` (a collection document's):
+    `get_resource_type_for`, which reads a slug the serving API version
+    registered by its type's IRI (`get_resource_type_for_iri`), and any
+    other only when an unversioned registration names it (a built-in
+    type's, say). ``Http404`` when none is: never the type another version
+    serves under the slug, or stores with it."""
     return get_resource_type_for(slug)
 
 

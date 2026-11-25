@@ -116,7 +116,8 @@ def computed_answer(
     never served."""
     if compute is None:
         # The slug the serving version serves the type under (the row's,
-        # outside a version that registered it).
+        # outside any version; `LookupError` for a type the version does
+        # not serve).
         compute = type_options_for_slug(served_slug(resource_type)).compute
         if compute is None:
             raise NotImplementedError

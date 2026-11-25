@@ -107,6 +107,11 @@ class ScrudServices:
         else:
             self.versioned.setdefault(version, {})[type_uri] = url_func
 
+    def forget_version(self, version):
+        """Forget the API version `version`'s entries (a version being built
+        again adds its own afresh); the unversioned ones are kept."""
+        self.versioned.pop(version, None)
+
     def catalog(self, request=None):
         """The catalog as served to `request`: type URI -> list URL, for each
         service whose list a route names. The catalog holds every type the
