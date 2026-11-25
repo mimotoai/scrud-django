@@ -368,8 +368,11 @@ class ModelWorkflow:
         ``scoped-rbac-create-recheck-skips-contexts-for``."""
         if access.has_contexts(obj):
             return
+        # Passed as contexts_for returns them, as scoped-rbac's own recheck
+        # passes them: a bare str is one context (access.as_contexts), never
+        # split into its characters.
         access.recheck_saved(
-            request, self._permission(request), obj, list(contexts_for(obj)), None
+            request, self._permission(request), obj, contexts_for(obj), None
         )
 
     def _check_saved_body(

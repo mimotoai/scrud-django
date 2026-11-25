@@ -623,6 +623,43 @@ def test_save_checked_authorizes_a_create_in_the_contexts_the_row_lands_in(
 
 @pytest.mark.django_db
 @VERSIONED
+def test_a_create_in_a_bare_string_context_is_checked_in_that_one_context(
+    served, item_received
+):
+    # A contexts_for returning a bare str names one context, as scoped-rbac
+    # reads it (access.as_contexts), not one per character: a user who may
+    # create items in "" and "a" may not create one landing in "ab".
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    from .checklists import CHECKLIST_ITEM, item_state
+    from .models import Checklist, ChecklistItem
+
+    # Built directly, not through workflow_check: the model stays governed
+    # by tests.checklists.ITEM_WORKFLOW, and an unversioned workflow checks
+    # with its own contexts_for.
+    workflow = ModelWorkflow(
+        iri=CHECKLIST_ITEM,
+        model=ChecklistItem,
+        state_of=item_state,
+        contexts_for=lambda item: item.checklist.rbac_context,
+    )
+    create = {"http.GET": [CHECKLIST_ITEM], "http.POST": [CHECKLIST_ITEM]}
+    user = user_with((create, ""), (create, "a"))
+    checklist = Checklist.objects.create(title="list", rbac_context="ab")
+    values = {"checklist": checklist, "title": "x"}
+    with pytest.raises(access.AccessDenied):
+        workflow.write(
+            _request(user, "post"),
+            instance=None,
+            values=values,
+            save=lambda: ChecklistItem.objects.create(**values),
+        )
+    assert not ChecklistItem.objects.exists()
+    assert item_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
 def test_a_create_where_the_user_may_create_is_allowed(
     served, item_workflow, item_received
 ):
