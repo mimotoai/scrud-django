@@ -512,8 +512,12 @@ def destroy_article(request, pk: str, obj):
   annotation or a plain attribute of `instance`. So a router must pass
   every change through `values` and `save`: a field set on the instance
   beforehand is overwritten, and an edit to a cached related object is not
-  saved through it (save the relation itself). The transaction
-  commits, and `scrud_post_save` and the `SCRUD_WORKFLOW_ACTIONS` for the IRI
+  saved through it (save the relation itself). A create is authorized
+  where the row lands: the request's method on the IRI must be allowed on
+  the saved row in one of its `contexts_for`, also for a model with no
+  `rbac_context` of its own (its contexts read from a relation), which
+  scoped-rbac's own post-save check skips (`AccessDenied`, rolled back).
+  The transaction commits, and `scrud_post_save` and the `SCRUD_WORKFLOW_ACTIONS` for the IRI
   run on commit, with `sender` the model class, `instance`, `resource_type_uri`
   the IRI, `using` the write's database, `user` and `prior_content`, and
   `decision`, `transitions`, `transition_data` and `transition_error`

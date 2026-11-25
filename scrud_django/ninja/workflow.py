@@ -196,7 +196,12 @@ class ModelWorkflow:
            the saved object is read back through), whose post-save check
            requires the request to be marked workflow-authorized for this
            write (``authorizing_write``); the save is not logged as skipping
-           the workflow check (``checked_save``);
+           the workflow check (``checked_save``). A create is checked there
+           in ``contexts_for(obj)``, where the row lands, even for an object
+           with no ``rbac_context`` or ``rbac_contexts`` of its own (its
+           contexts read from a relation), which scoped-rbac's own check
+           skips: the request's method on the IRI must be allowed on it in
+           one of them (``AccessDenied`` otherwise, rolled back);
         3. the checked values are saved, field by field as the field
            stores them, and the transitions are the authorized ones:
            ``CheckedBodyMismatch``
@@ -310,13 +315,16 @@ class ModelWorkflow:
                         contexts_for=contexts_for,
                         queryset=queryset,
                     )
-                if not isinstance(obj, model):
-                    # scoped-rbac takes a list for a create of many objects;
-                    # a workflow write is of one.
-                    raise TypeError(
-                        f"save must return one {model._meta.label}, not "
-                        f"{type(obj).__name__} (save_checked writes one object)."
-                    )
+                    if not isinstance(obj, model):
+                        # scoped-rbac takes a list for a create of many
+                        # objects; a workflow write is of one.
+                        raise TypeError(
+                            f"save must return one {model._meta.label}, not "
+                            f"{type(obj).__name__} (save_checked writes one "
+                            "object)."
+                        )
+                    if instance is None:
+                        self._recheck_created(request, obj, contexts_for)
                 self._check_saved_body(
                     obj,
                     values,
@@ -345,6 +353,24 @@ class ModelWorkflow:
                 return obj
         finally:
             _consume_workflow_mark(request)
+
+    def _recheck_created(self, request, obj: Model, contexts_for) -> None:
+        """The post-save RBAC check of a create that scoped-rbac skips:
+        ``SaveCheck.create`` rechecks only an object with an
+        ``rbac_context`` or ``rbac_contexts`` of its own
+        (``access.has_contexts``), even with `contexts_for` passed, so a
+        model whose contexts come from a relation (an item in its parent's)
+        would land in contexts the request was never authorized in. For
+        such an object, ``access.recheck_saved``: the request's method on
+        the IRI must be allowed on `obj` (as saved, read back) in one of
+        ``contexts_for(obj)`` (``AccessDenied`` otherwise, rolling the write
+        back; no contexts allow only a superuser). Follow-up
+        ``scoped-rbac-create-recheck-skips-contexts-for``."""
+        if access.has_contexts(obj):
+            return
+        access.recheck_saved(
+            request, self._permission(request), obj, list(contexts_for(obj)), None
+        )
 
     def _check_saved_body(
         self,
@@ -517,8 +543,10 @@ class ModelWorkflow:
         3. in that transaction, what `save_checked` does (it makes no
            object check of its own; a route calling it directly authorizes
            the row itself): the workflow check, the save, the post-save
-           RBAC check and the checked-body check, then ``scrud_post_save``
-           and the workflow actions on commit.
+           RBAC check (a create's POST in ``contexts_for`` of the saved row,
+           where it lands, not only in the contexts `values` names) and the
+           checked-body check, then ``scrud_post_save`` and the workflow
+           actions on commit.
 
         The RBAC checks run inside `covering`, so a grant conditioned on
         ``scrud_workflow`` allows them, the workflow check deciding. The

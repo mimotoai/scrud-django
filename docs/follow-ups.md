@@ -1938,6 +1938,35 @@ who may write in "a" only, the row moved to "b" by another write after
 `rbac_load` and before the lock (a `before` hook that moves it); both
 should be refused and the row stay in "b".
 
+<a id="scoped-rbac-create-recheck-skips-contexts-for"></a>
+## scoped-rbac-create-recheck-skips-contexts-for: a create's post-save check skips a model whose contexts come from a relation
+
+Upstream (scoped-rbac, not edited here). `access.SaveCheck.create`, which
+`scoped_rbac.ninja.save_checked` runs, rechecks a created object only when
+it has an `rbac_context` or `rbac_contexts` of its own
+(`access.has_contexts`), even when `contexts_for` is passed. So for a model
+whose contexts come from a relation (`tests.checklists.ITEM_WORKFLOW`: a
+`ChecklistItem` is in its checklist's context), a create is authorized only
+in the contexts the request names (the body's `rbac_context`, default
+`""`), never in `contexts_for(obj)`, where the row lands: a user who may
+create items in `""` creates one under a checklist in "b", where they may
+not even read it. An update is rechecked in `contexts_for(obj)` whether or
+not the object has contexts, so only creates are affected. scrud works
+around it in `ModelWorkflow._save_checked` (`_recheck_created`): for a
+created object without contexts of its own it runs
+`access.recheck_saved` in `contexts_for(obj)`, in the write's transaction,
+so `ModelWorkflow.write` and `save_checked` both refuse it
+(`AccessDenied`, rolled back). The upstream fix to propose: when
+`contexts_for` is given, `SaveCheck.create` rechecks every created object
+in it, skipping only an object without contexts and without a
+`contexts_for` (the `User` case, #15). Test (upstream): `save_checked(...,
+instance=None, contexts_for=lambda o: [o.parent.rbac_context])` by a user
+who may POST in `""` only, creating a child of a parent in "b": it should
+raise `AccessDenied` and leave no row; it returns the child today. Then
+drop `_recheck_created`
+(`tests/test_model_workflow_write.py::test_a_create_is_authorized_in_the_contexts_the_row_lands_in`
+keeps the behaviour pinned).
+
 <a id="scrud-500-detail-message"></a>
 ## scrud-500-detail-message: a 500 `ScrudException` answers its internal message as `detail`
 

@@ -549,6 +549,121 @@ def test_a_write_and_delete_of_a_relation_contexted_row_are_allowed_where_it_is(
     assert not ChecklistItem.objects.filter(pk=item.pk).exists()
 
 
+def _item_creator():
+    """A user who may read and create checklist items in the default
+    context ``""`` only (not in "b")."""
+    from .checklists import CHECKLIST_ITEM
+
+    return user_with(
+        ({"http.GET": [CHECKLIST_ITEM], "http.POST": [CHECKLIST_ITEM]}, ""),
+    )
+
+
+def _create_item_under(item_workflow, user, context):
+    """`user` creating an item, through `item_workflow`, under a new
+    checklist in `context`: the item's contexts are the checklist's, and
+    the values name no ``rbac_context`` (the request is authorized in the
+    default ``""``)."""
+    from .models import Checklist, ChecklistItem
+
+    checklist = Checklist.objects.create(title="list", rbac_context=context)
+    values = {"checklist": checklist, "title": "x"}
+    return item_workflow.write(
+        _request(user, "post"),
+        instance=None,
+        values=values,
+        save=lambda: ChecklistItem.objects.create(**values),
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_create_is_authorized_in_the_contexts_the_row_lands_in(
+    served, item_workflow, item_received
+):
+    # The user may create items in "" only; the item would land in "b",
+    # its checklist's context (contexts_for), where the user may not even
+    # read it. scoped-rbac's post-save recheck skips an object with no
+    # rbac_context or rbac_contexts of its own; the write checks it.
+    from scoped_rbac.policy import Permission
+
+    from .checklists import CHECKLIST_ITEM
+    from .models import ChecklistItem
+
+    user = _item_creator()
+    request = _request(user, "post")
+    assert not access.may_act_in(request, Permission("http.POST", CHECKLIST_ITEM), "b")
+    with pytest.raises(access.AccessDenied):
+        _create_item_under(item_workflow, user, "b")
+    assert not ChecklistItem.objects.exists()
+    assert item_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_save_checked_authorizes_a_create_in_the_contexts_the_row_lands_in(
+    served, item_workflow, item_received
+):
+    # The same create through save_checked, as an own-model route calls it
+    # after its own authorize_write: refused in the checklist's "b" too.
+    from .models import Checklist, ChecklistItem
+
+    checklist = Checklist.objects.create(title="list", rbac_context="b")
+    values = {"checklist": checklist, "title": "x"}
+    with pytest.raises(access.AccessDenied):
+        item_workflow.save_checked(
+            _request(_item_creator(), "post"),
+            instance=None,
+            values=values,
+            save=lambda: ChecklistItem.objects.create(**values),
+        )
+    assert not ChecklistItem.objects.exists()
+    assert item_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_create_where_the_user_may_create_is_allowed(
+    served, item_workflow, item_received
+):
+    # The control: the same user creating an item under a checklist in "".
+    from .models import ChecklistItem
+
+    saved = _create_item_under(item_workflow, _item_creator(), "")
+    assert ChecklistItem.objects.get(pk=saved.pk).checklist.rbac_context == ""
+    (sent,) = item_received
+    assert sent["action"] == "CREATE"
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_update_moving_a_row_by_its_relation_is_authorized_where_it_lands(
+    served, item_workflow, item_received
+):
+    # The user may update items in "a" only; the update moves the item to
+    # a checklist in "b". scoped-rbac's update recheck reads the saved row
+    # in contexts_for (an update is rechecked whether or not the object has
+    # contexts of its own): this pins that refusal.
+    from .models import Checklist, ChecklistItem
+
+    user = _item_user("a")
+    item = _item_in("a")
+    other = Checklist.objects.create(title="other", rbac_context="b")
+    obj = _loaded(item)
+    values = {"checklist": other}
+    with pytest.raises(access.AccessDenied):
+        item_workflow.write(
+            _request(user, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    stored = ChecklistItem.objects.get(pk=item.pk)
+    assert stored.checklist_id == item.checklist_id
+    assert stored.checklist.rbac_context == "a"
+    assert item_received == []
+
+
 #: A strict workflow policy of posts in "b": a draft, with no transition
 #: out of it. `tests.versioned.POST_POLICY` (the `post_policy` fixture)
 #: lets "a" publish a titled draft.

@@ -257,6 +257,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Fixed
 
+* **Security: a create through `ModelWorkflow.save_checked` (and `write`)
+  is authorized where the row lands.** For a model whose contexts come from
+  a relation (`contexts_for` reads a parent), scoped-rbac's post-save check
+  skips a created object with no `rbac_context` or `rbac_contexts` of its
+  own, so a create was authorized only in the contexts the body named. The
+  request's method is now required on the saved object in
+  `contexts_for(obj)` (`AccessDenied` otherwise, rolled back). Follow-up
+  `scoped-rbac-create-recheck-skips-contexts-for`.
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's
