@@ -680,6 +680,32 @@ def test_check_stored_runs_on_the_locked_row_before_the_write(reported):
     assert reported == []
 
 
+def test_a_create_with_a_stored_check_is_a_type_error(calls, reported):
+    # A create has no stored row to run check_stored on: a route passing
+    # its object check to a create meant it to run, so the call is refused
+    # (TypeError), never skipped, before anything is checked or saved.
+    workflow = own_models().ARTICLE_WORKFLOW
+    request = put_request(assign_role(WRITER, "a"), method="post")
+    values = {"title": "t", "state": "draft", "rbac_context": "a"}
+    ran = []
+
+    def stored_check(stored):
+        ran.append("check_stored")
+
+    def save():
+        ran.append("save")
+        return Article.objects.create(**values)
+
+    with pytest.raises(TypeError, match="check_stored"):
+        workflow.save_checked(
+            request, instance=None, values=values, save=save, check_stored=stored_check
+        )
+    assert ran == []
+    assert not Article.objects.exists()
+    assert (calls, reported) == ([], [])
+    assert not _workflow_authorized(request, type_iri=ARTICLE, stored_pk=None)
+
+
 def test_a_model_in_no_context_reports_under_the_default_policy(
     registry, calls, django_capture_on_commit_callbacks
 ):

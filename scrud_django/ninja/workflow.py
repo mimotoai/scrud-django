@@ -188,8 +188,10 @@ class ModelWorkflow:
         that moved the row between the route's load and the lock is
         checked where the row now is (``tests.own_models``' routes pass
         it; follow-up ``own-model-load-to-lock-race``). A refusal there
-        leaves `instance` as passed, saves and sends nothing. It is not run
-        for a create (`instance` ``None``: no stored row). `write` makes
+        leaves `instance` as passed, saves and sends nothing. A create
+        (`instance` ``None``) has no stored row to run it on: passing
+        `check_stored` with one is a ``TypeError``, before anything is
+        checked or saved, never a check silently skipped. `write` makes
         that check itself. Then:
 
         1. the workflow check (``core.workflow.workflow_check``) of a
@@ -266,7 +268,14 @@ class ModelWorkflow:
         `write`'s) is run on an update's row as read again and locked
         (`_lock_current`'s fresh instance, not `instance`), in the write's
         transaction, before the workflow check. `instance` is given the
-        stored values only once both checks have passed (`_take_stored`)."""
+        stored values only once both checks have passed (`_take_stored`).
+        `check_stored` with no `instance` (a create) is a ``TypeError``."""
+        if check_stored is not None and instance is None:
+            raise TypeError(
+                f"save_checked of {self.model._meta.label}: check_stored is "
+                "given for a create (instance None), which has no stored row "
+                "to check; pass it for an update only."
+            )
         model = self.model
         state_of, contexts_for = self._governing()
         db = router.db_for_write(model, instance=instance)

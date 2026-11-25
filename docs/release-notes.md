@@ -182,7 +182,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   in the write's transaction, before an update's workflow check or the
   delete, so a row another request moved after the route's load is checked
   where it now is. The README's own-model router passes it (follow-up
-  `own-model-load-to-lock-race`).
+  `own-model-load-to-lock-race`). Passed to a create (`instance` `None`,
+  no stored row), it is a `TypeError`, never skipped.
 * **`api_label`.** `WorkflowDecision.api_label`, and the keyword argument
   `api_label` of `scrud_post_save` and `scrud_post_delete`: the label of the
   API version that carried the write (`None` for an unversioned API or
