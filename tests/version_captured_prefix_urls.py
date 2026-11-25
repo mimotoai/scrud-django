@@ -11,7 +11,7 @@ import scrud_django.ninja
 from .versioned import folders_spec, word_count_v1
 
 CAPTURED = scrud_django.ninja.api(
-    version="captured", types=[folders_spec, word_count_v1], ui_types=False
+    label="captured", types=[folders_spec, word_count_v1], ui_types=False
 )
 
 urlpatterns = [

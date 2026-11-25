@@ -37,10 +37,10 @@ def posts_nested(ctx):
 
 
 RBAC_A = scrud_django.ninja.api(
-    version="rbac-a", routers={"posts/": posts_v1}, ui_types=False
+    label="rbac-a", routers={"posts/": posts_v1}, ui_types=False
 )
 RBAC_B = scrud_django.ninja.api(
-    version="rbac-b", routers={"posts/": posts_nested}, ui_types=False
+    label="rbac-b", routers={"posts/": posts_nested}, ui_types=False
 )
 
 urlpatterns = [

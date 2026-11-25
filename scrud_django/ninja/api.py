@@ -213,7 +213,7 @@ def _declaration(
         if isinstance(router, ninja.Router):
             if versioned:
                 raise TypeError(
-                    f"api(version=...) takes router factories, callable(ctx) "
+                    f"api(label=...) takes router factories, callable(ctx) "
                     f"-> Router, not the router instance at {prefix!r}: each "
                     "version builds its own routers (their links are the "
                     "version's)."
@@ -231,7 +231,7 @@ def api(
     types: Sequence[TypeSpec] = (),
     urls_namespace: str | None = None,
     ui_types: bool = True,
-    version: str | None = None,
+    label: str | None = None,
     routers: Mapping[str, RouterFactory | ninja.Router] | None = None,
     based_on: ScrudNinjaAPI | None = None,
     add: Sequence[TypeSpec] = (),
@@ -305,16 +305,18 @@ def api(
     `routers` maps a prefix (``"articles/"``) to an app's own router, mounted
     after scrud's: a `RouterFactory`, ``callable(ctx) -> Router``, called
     with the API's context (`ApiContext`), or, for an unversioned API, a
-    ``ninja.Router`` instance (``TypeError`` for one with a `version`).
+    ``ninja.Router`` instance (``TypeError`` for one with a `label`).
 
-    With a `version` (a label, ``v1``; `ApiVersion` checks it), the API is
-    that version: registered (`register_version`; ``ImproperlyConfigured``
+    With a `label` (``v1``; `ApiVersion` checks it), the API is a version,
+    identified by that label: registered (`register_version`;
+    ``ImproperlyConfigured``
     for a label registered under another namespace, the same namespace
     replacing it, as a URLconf imported twice does), in the namespace
-    ``scrud-<version>`` unless `urls_namespace` names one, with its OpenAPI
-    ``info.version`` the label, deprecated when `deprecated` (with
-    `sunset`, `deprecation_link`, `sunset_link`: ``TypeError`` without a
-    version), and every one of its routes answering serving its label
+    ``scrud-<label>`` unless `urls_namespace` names one, with its OpenAPI
+    ``info.version`` the label unless ``version`` (ninja's keyword, passed
+    on to ``NinjaAPI`` as for an unversioned API) names another, deprecated
+    when `deprecated` (with `sunset`, `deprecation_link`, `sunset_link`:
+    ``TypeError`` without a `label`), and every one of its routes answering serving its label
     (`serve_version`). A version serves the schema and JSON-LD context
     documents generated from its own code, which their Links name: its
     computed types' (their spec's ``schema_func`` and ``context_func``) and
@@ -323,7 +325,7 @@ def api(
     (`routers.type_documents_router`, `scrud_django.core.documents`); a
     stored type's are its stored row's, under the version's mount.
     `based_on` (an API this function built; ``TypeError`` without a
-    `version`) declares it as that API's declaration
+    `label`) declares it as that API's declaration
     (`VersionDeclaration`: its specs and router factories, not its built
     routers) with `remove`, then `replace`, then `add` (specs) and
     `add_routers` applied, keyed by slug or prefix (``ImproperlyConfigured``
@@ -335,6 +337,9 @@ def api(
             "scrud_django.ninja.api() takes no auth: scrud resolves the user of "
             "each request itself (scoped_rbac.ninja.resolve_user)."
         )
+    # The version's label, which scrud's per-version registries are keyed
+    # by; ``version`` itself is ninja's (OpenAPI's ``info.version``).
+    version = label
     if version is None:
         given = [
             name
@@ -348,7 +353,9 @@ def api(
             if value is not None
         ]
         if given:
-            raise TypeError(f"api({', '.join(given)}=...) needs a version.")
+            raise TypeError(
+                f"api({', '.join(given)}=...) needs a label (an API version)."
+            )
     declaration = _declaration(
         types=types,
         routers=routers,
@@ -373,7 +380,7 @@ def api(
             deprecation_link=deprecation_link,
             sunset_link=sunset_link,
         )
-        ninja_kwargs["version"] = version
+        ninja_kwargs.setdefault("version", version)
     # No interactive docs or OpenAPI document unless asked for (the DRF
     # routes serve none); a GET and its HEAD share an operation id, so a
     # document turned on is not strictly valid (follow-up

@@ -196,6 +196,8 @@ support exists anywhere.
 
 ### 1. Declaring versions
 
+(owner, 2026-11-24) the keyword is `label=`; `version` stays django-ninja's OpenAPI version.
+
 `api()` grows versioning parameters (names are the builder's; shape is the
 **(call)**):
 
@@ -203,7 +205,7 @@ support exists anywhere.
 from scrud_django import ninja as scrud_ninja
 
 v1 = scrud_ninja.api(
-    version="v1",
+    label="v1",
     types=[todo_lists_type, word_count_v1],          # stored + computed specs
     routers={"articles/": articles_router_v1,        # own-model routers
              "notes/": notes_router_v1},
@@ -211,13 +213,13 @@ v1 = scrud_ninja.api(
 )
 
 v2 = scrud_ninja.api(
-    version="v2",
+    label="v2",
     based_on=v1,                                     # carry everything forward
     replace={"articles/": articles_router_v2},       # breaking change
     add=[tags_type], add_routers={"comments/": comments_router_v2},  # new
     remove=["notes/"],
 )
-# v1 can later be marked deprecated (§6): api(version="v1", ..., deprecated=...)
+# v1 can later be marked deprecated (§6): api(label="v1", ..., deprecated=...)
 
 urlpatterns = [
     path("v0/", legacy_v0.urls),          # plain NinjaAPI, not scrud
@@ -229,8 +231,8 @@ urlpatterns = [
 ```
 
 Rules:
-- `version` is a short label, unique per process, and the default URL
-  namespace becomes `scrud-<version>` **(call)** (an explicit `urls_namespace`
+- `label` is a short label, unique per process, and the default URL
+  namespace becomes `scrud-<label>` **(call)** (an explicit `urls_namespace`
   still wins). Unversioned `api()` keeps today's behaviour exactly (namespace
   `scrud`), so existing apps are unaffected.
 - `based_on` copies the earlier version's **declarations** (specs and router
@@ -404,7 +406,8 @@ condition-read field, the same grant answering differently).
 ### 7. OpenAPI per version
 
 - Each version keeps its own `docs_url`/`openapi_url`, and its OpenAPI
-  `info.version` is the version label. The `api-root` reverse uses the full
+  `info.version` is the version label (unless ninja's own `version=` names
+  another). The `api-root` reverse uses the full
   namespace (§4), so docs work under any prefix/outer namespace.
 - Operation ids may repeat across versions (separate documents), never
   within one.

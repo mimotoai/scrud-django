@@ -280,7 +280,7 @@ def _unserved_ui_types(label):
             f"serve the UI's types {', '.join(missing)}: the UI reads its own "
             "items (components, stylesheets, branches) through that version.",
             hint=(
-                "Serve the UI's types in the version (api(version=..., "
+                "Serve the UI's types in the version (api(label=..., "
                 "ui_types=True), the default), or bind the UI to one that "
                 'does (SCRUD_UI["API_VERSION"]).'
             ),

@@ -46,9 +46,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Added
 
-* **Versioned APIs.** `scrud_django.ninja.api()` takes `version` (a label
-  matching `^[a-z0-9][a-z0-9._-]*$` of at most 64 characters, the namespace
-  `scrud-<version>` unless `urls_namespace` names one),
+* **Versioned APIs.** `scrud_django.ninja.api()` takes `label` (a version,
+  identified by its label: matching `^[a-z0-9][a-z0-9._-]*$`, of at most
+  64 characters; the namespace `scrud-<label>` unless `urls_namespace`
+  names one; `version=` stays django-ninja's OpenAPI `info.version`),
   `routers` (own-model router factories, `callable(ctx) -> Router`, by
   prefix; an unversioned API also takes `ninja.Router` instances),
   `based_on` (an earlier API's declaration carried forward) with `add`,
@@ -74,7 +75,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `Deprecation` (RFC 9745), `Sunset` (RFC 8594) and `Link` relations
   `deprecation` and `sunset` (appended to the relations a response already
   links), and its OpenAPI document marks every operation `deprecated`. Its
-  OpenAPI `info.version` is the label.
+  OpenAPI `info.version` is the label unless ninja's `version=` names
+  another.
 * **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
   through and links into. Unset, the UI binds to the one scrud API the
   URLconf routes. See `docs/ui.md`, "Enabling the app".
@@ -115,7 +117,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
-  `None`, which is `scrud` (a version's `scrud-<version>`).
+  `None`, which is `scrud` (a version's `scrud-<label>`).
 * **A workflow policy's URL in an error body goes through
   `absolute_reverse`.** `StoredPolicyReference.url` keeps DRF's `?format=`
   and versioning on the DRF routes, stays in the version that serves the

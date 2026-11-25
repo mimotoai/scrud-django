@@ -10,7 +10,7 @@ does not match: the URLconf's later patterns, or Django's 404, answer)::
     ]
 
 The API may be at any prefix, under outer namespaces too. With several
-scrud APIs (versions: ``api(version=...)``), the UI reads through the one
+scrud APIs (versions: ``api(label=...)``), the UI reads through the one
 ``SCRUD_UI["API_VERSION"]`` names (`scrud_django.ui.conf`), and its views
 run as that version.
 

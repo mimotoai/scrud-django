@@ -1199,7 +1199,7 @@ class TypeSpec:
     def with_slug(self, slug: str) -> "TypeSpec":
         """This spec served under `slug`: the same type (IRI, hooks, stored
         documents), as a version serves it under a slug of its own
-        (``api(version=..., replace={"todos": spec.with_slug("tasks")})``).
+        (``api(label=..., replace={"todos": spec.with_slug("tasks")})``).
         Its ``ResourceType`` row keeps the slug it was first registered
         with. A built-in type keeps its own slug (``ImproperlyConfigured``)."""
         return replace(self, slug=slug)
@@ -1253,7 +1253,7 @@ class TypeSpec:
         error the registration is left pending, and retried when the type
         is next read). Nothing of a front end is built here.
 
-        With a `version` (an API version's label, as ``api(version=...)``
+        With a `version` (an API version's label, as ``api(label=...)``
         registers its types), the hooks and the catalog entry are that
         version's, under this spec's slug, and nothing unversioned is
         recorded; the type's row is the type's, by IRI: a stored row keeps

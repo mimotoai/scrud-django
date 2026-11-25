@@ -5,8 +5,8 @@ from django.urls import include, path
 
 import scrud_django.ninja
 
-UNROUTED = scrud_django.ninja.api(version="unrouted", ui_types=False)
-ROUTED = scrud_django.ninja.api(version="routed", ui_types=False)
+UNROUTED = scrud_django.ninja.api(label="unrouted", ui_types=False)
+ROUTED = scrud_django.ninja.api(label="routed", ui_types=False)
 
 urlpatterns = [
     path("routed/", ROUTED.urls),

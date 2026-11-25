@@ -30,14 +30,14 @@ from .versioned import (
 
 V0 = ninja.NinjaAPI(urls_namespace="legacy")
 V1 = scrud_django.ninja.api(
-    version="v1",
+    label="v1",
     types=[todo_lists_spec, folders_spec, word_count_v1],
     routers={"posts/": posts_v1, "notes/": notes_v1},
     docs_url="/docs",
     openapi_url="/openapi.json",
 )
 V2 = scrud_django.ninja.api(
-    version="v2",
+    label="v2",
     based_on=V1,
     replace={
         "posts/": posts_v2,

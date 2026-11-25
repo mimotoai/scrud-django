@@ -1659,7 +1659,7 @@ when given.
 - Two `api()` calls in one process may register one IRI under two slugs
   (rows keep the first, routes use the second). Part C's process-wide
   registry (R7) is already planned; noted only.
-- Confirmed for API versions (`api(version=...)`, which register a type's
+- Confirmed for API versions (`api(label=...)`, which register a type's
   hooks, slug and catalog entry per version: `core.types.type_options`,
   `slug_for`, `route_name`): versioned routing no longer reads the
   `ResourceType.slug` column. A version's routes read their type by IRI
@@ -2570,7 +2570,7 @@ ninja-only API; GET an item (200), then its HSR link; assert a 200 whose
 links start with `/v1/api/`; it raises today.
 
 Fixed in the commit "feat: links and HSR documents stay in the serving
-version under any mount", for API versions (`api(version=...)`):
+version under any mount", for API versions (`api(label=...)`):
 a version's describe-mode link closures (`ninja.routers._link_namespace`)
 reverse within the version's full namespace (`ApiContext.full_namespace`,
 found from the URLconf when a link is built, outer namespaces included),

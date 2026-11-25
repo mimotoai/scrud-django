@@ -119,7 +119,8 @@ studio's computed types (`ui.types.ui_type_specs()`,
 `ui.studio.computed.studio_computed_type_specs()`) when their apps are
 installed, unless `api(ui_types=False)`.
 
-`api(version=...)` builds an API version, ninja only (README "Versioned
+`api(label=...)` builds an API version, identified by its label
+(`version=` stays django-ninja's OpenAPI `info.version`), ninja only (README "Versioned
 APIs"; spec `docs/superpowers/specs/2026-11-23-api-versioning-and-mount-design.md`):
 `scrud_django/ninja/versions.py` (`ApiContext`, the context own-model
 router factories are called with; `ScrudNinjaAPI`, what `api()` returns;
@@ -127,7 +128,7 @@ router factories are called with; `ScrudNinjaAPI`, what `api()` returns;
 label and adds its deprecation headers) and `scrud_django/core/versions.py`
 (the label registry, `ApiVersion`, and the serving label, `serving_as` /
 `serving_label`, which the core's per-version lookups read). A version's
-namespace is `scrud-<version>`, and its links are reversed within its full
+namespace is `scrud-<label>`, and its links are reversed within its full
 namespace (`core.urls.full_namespace`, `versioned_namespace`; outer
 `include`s included), never falling back into another API's routes. The
 registries that depend on a representation are kept per version

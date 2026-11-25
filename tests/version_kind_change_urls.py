@@ -32,10 +32,10 @@ computed_folders = registration.computed_resource_type_spec(
 )
 
 STORED = scrud_django.ninja.api(
-    version="kind-stored", types=[folders_spec], ui_types=False
+    label="kind-stored", types=[folders_spec], ui_types=False
 )
 COMPUTED = scrud_django.ninja.api(
-    version="kind-computed",
+    label="kind-computed",
     based_on=STORED,
     replace={"folders": computed_folders},
 )

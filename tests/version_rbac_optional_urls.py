@@ -35,10 +35,10 @@ def posts_optional(ctx):
 
 
 RBAC_A = scrud_django.ninja.api(
-    version="rbac-a", routers={"posts/": posts_v1}, ui_types=False
+    label="rbac-a", routers={"posts/": posts_v1}, ui_types=False
 )
 RBAC_D = scrud_django.ninja.api(
-    version="rbac-d", routers={"posts/": posts_optional}, ui_types=False
+    label="rbac-d", routers={"posts/": posts_optional}, ui_types=False
 )
 
 urlpatterns = [

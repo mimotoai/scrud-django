@@ -77,7 +77,7 @@ all slugs, so a type registered after the URLconf loads is served too. Its
 URLconf also includes the [studio](#studio) at `studio/` (namespace
 `scrud-studio`) when `scrud_django.ui.studio` is installed.
 
-The UI binds to one scrud API. With API versions (`api(version=...)`, see
+The UI binds to one scrud API. With API versions (`api(label=...)`, see
 the README's "Versioned APIs"), name the version it reads through:
 
 ```python

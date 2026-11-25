@@ -17,7 +17,7 @@ partner_profiles_spec = registration.json_resource_type_spec(**PARTNER_PROFILES_
 PLAIN = scrud_django.ninja.api(
     types=[partner_profiles_spec], urls_namespace="plain-beside", ui_types=False
 )
-BESIDE = scrud_django.ninja.api(version="beside", types=[folders_spec])
+BESIDE = scrud_django.ninja.api(label="beside", types=[folders_spec])
 
 urlpatterns = [
     path("plain/", PLAIN.urls),

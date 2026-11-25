@@ -701,7 +701,7 @@ def check_api_namespaces(app_configs, **kwargs):
     include only, so every scrudful route of the other API fails (a 500:
     scrudful cannot reverse its HTTP Schema Resource route) and links
     reversed in the namespace point at the first. An API version's
-    namespace (``api(version=...)``) included more than once under the
+    namespace (``api(label=...)``) included more than once under the
     same full namespace is reported here too, naming the version: its
     links are reversed within that namespace, which Django resolves to the
     first include whichever served the request. A version under several distinct full namespaces
@@ -769,7 +769,7 @@ def _routed_full_namespaces(counts, short):
 
 def check_api_versions(app_configs, **kwargs):
     """An Error (``scrud_django.E014``) for each API version
-    (``api(version=...)``, `scrud_django.core.versions.versions`) whose
+    (``api(label=...)``, `scrud_django.core.versions.versions`) whose
     namespace the project's URLconf (``ROOT_URLCONF``) routes under two or
     more namespaces (``a:scrud-v1`` and ``b:scrud-v1``: which one its links
     and documents name is undecided), and for each version the URLconf

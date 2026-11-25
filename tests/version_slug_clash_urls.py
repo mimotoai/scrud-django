@@ -21,7 +21,7 @@ def folder_names(ctx):
 
 
 CLASH = scrud_django.ninja.api(
-    version="clash",
+    label="clash",
     types=[folders_spec],
     routers={"folders/": folder_names},
     ui_types=False,

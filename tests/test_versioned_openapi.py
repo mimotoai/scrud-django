@@ -65,3 +65,33 @@ def test_operation_ids_are_unique_within_a_version(admin):
         ids = _operation_ids(admin.get(f"{base}openapi.json").json())
         assert ids
         assert len(ids) == len(set(ids)), base
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.openapi_version_urls")
+def test_ninjas_version_is_openapis_and_the_label_names_a_version(admin):
+    # As in 0.18, api(version=...) is ninja's: OpenAPI's info.version of an
+    # unversioned API in the namespace scrud. A version is named by `label`;
+    # its info.version is the label unless ninja's `version` names another.
+    from scrud_django.core.versions import versions
+    from tests.openapi_version_urls import LABELLED, OVERRIDDEN, UNVERSIONED
+
+    assert UNVERSIONED.urls_namespace == "scrud"
+    assert UNVERSIONED.scrud_version is None
+    assert UNVERSIONED.scrud_context.version is None
+    assert "1.0.0" not in versions()
+    assert (LABELLED.urls_namespace, OVERRIDDEN.urls_namespace) == (
+        "scrud-oav-label",
+        "scrud-oav-override",
+    )
+    assert OVERRIDDEN.scrud_version.label == "oav-override"
+    documented = {}
+    for base in ("/api/", "/oav-label/", "/oav-override/"):
+        response = admin.get(f"{base}openapi.json")
+        assert response.status_code == 200, base
+        documented[base] = response.json()["info"]["version"]
+    assert documented == {
+        "/api/": "1.0.0",
+        "/oav-label/": "oav-label",
+        "/oav-override/": "4.5.6",
+    }

@@ -53,10 +53,10 @@ def posts_b(ctx):
 
 
 STATE_A = scrud_django.ninja.api(
-    version="state-a", routers={"posts/": posts_a}, ui_types=False
+    label="state-a", routers={"posts/": posts_a}, ui_types=False
 )
 STATE_B = scrud_django.ninja.api(
-    version="state-b", routers={"posts/": posts_b}, ui_types=False
+    label="state-b", routers={"posts/": posts_b}, ui_types=False
 )
 
 urlpatterns = [

@@ -1,4 +1,4 @@
-"""``scrud_django.ninja.api(version=...)`` declares a version
+"""``scrud_django.ninja.api(label=...)`` declares a version
 (`tests.versioned_urls`): its own resources, carried forward from the
 version it is based on (``based_on``) with additions, replacements and
 removals, every router built afresh for it; its routes answer serving its
@@ -189,14 +189,14 @@ def test_declaring_against_a_missing_base_key_is_refused():
 
     before = dict(versions())
     with pytest.raises(ImproperlyConfigured, match="nope/"):
-        scrud_django.ninja.api(version="v3", based_on=V1, remove=["nope/"])
+        scrud_django.ninja.api(label="v3", based_on=V1, remove=["nope/"])
     with pytest.raises(ImproperlyConfigured, match="nope/"):
-        scrud_django.ninja.api(version="v3", based_on=V1, replace={"nope/": posts_v1})
+        scrud_django.ninja.api(label="v3", based_on=V1, replace={"nope/": posts_v1})
     with pytest.raises(ImproperlyConfigured, match="todo-lists"):
-        scrud_django.ninja.api(version="v3", based_on=V1, add=[todo_lists_spec])
+        scrud_django.ninja.api(label="v3", based_on=V1, add=[todo_lists_spec])
     with pytest.raises(ImproperlyConfigured, match="posts/"):
         scrud_django.ninja.api(
-            version="v3", based_on=V1, add_routers={"posts/": posts_v1}
+            label="v3", based_on=V1, add_routers={"posts/": posts_v1}
         )
     # Refused before anything was registered.
     assert dict(versions()) == before
@@ -209,19 +209,28 @@ def test_carrying_forward_needs_a_version():
     with pytest.raises(TypeError, match="version"):
         scrud_django.ninja.api(based_on=V1, ui_types=False)
     with pytest.raises(TypeError, match="based_on"):
-        scrud_django.ninja.api(version="v3", add=[todo_lists_spec], ui_types=False)
+        scrud_django.ninja.api(label="v3", add=[todo_lists_spec], ui_types=False)
     with pytest.raises(TypeError, match="version"):
         scrud_django.ninja.api(
             deprecated=timezone.now(), ui_types=False, urls_namespace="nowhere"
+        )
+    # The keyword that names a version is `label` (`version` is ninja's).
+    with pytest.raises(TypeError, match=r"api\(based_on=\.\.\.\) needs a label"):
+        scrud_django.ninja.api(based_on=V1, ui_types=False)
+    with pytest.raises(TypeError, match=r"api\(sunset_link=\.\.\.\) needs a label"):
+        scrud_django.ninja.api(
+            sunset_link="https://example.org/s",
+            ui_types=False,
+            urls_namespace="nowhere",
         )
 
 
 @pytest.mark.django_db
 def test_a_router_instance_needs_an_unversioned_api():
     with pytest.raises(TypeError, match="router factories"):
-        scrud_django.ninja.api(
-            version="v3", routers={"plain/": Router()}, ui_types=False
-        )
+        scrud_django.ninja.api(label="v3", routers={"plain/": Router()}, ui_types=False)
+    with pytest.raises(TypeError, match=r"api\(label=\.\.\.\) takes router"):
+        scrud_django.ninja.api(label="v3", routers={"plain/": Router()}, ui_types=False)
     assert "v3" not in versions()
     # Unversioned, a router instance is mounted as it is, and a factory is
     # called with the API's context.
@@ -261,7 +270,7 @@ def test_a_second_namespace_for_a_label_is_refused():
     import tests.versioned_urls  # noqa: F401 (registers v1 in scrud-v1)
 
     with pytest.raises(ImproperlyConfigured, match="v1"):
-        scrud_django.ninja.api(version="v1", urls_namespace="other", ui_types=False)
+        scrud_django.ninja.api(label="v1", urls_namespace="other", ui_types=False)
     assert versions()["v1"].urls_namespace == "scrud-v1"
 
 

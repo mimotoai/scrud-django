@@ -6,8 +6,8 @@ from django.urls import include, path
 
 import scrud_django.ninja
 
-TWICE = scrud_django.ninja.api(version="twice", ui_types=False)
-ONCE = scrud_django.ninja.api(version="once", ui_types=False)
+TWICE = scrud_django.ninja.api(label="twice", ui_types=False)
+ONCE = scrud_django.ninja.api(label="once", ui_types=False)
 twice = TWICE.urls
 
 urlpatterns = [

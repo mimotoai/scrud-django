@@ -75,8 +75,9 @@ urlpatterns = [
 
 * The factory is `scrud_django.ninja.api(*, types=(), urls_namespace=None,
   ui_types=True, **ninja_kwargs)`, in the URL namespace `scrud` unless
-  `urls_namespace` names one (its versioning keywords are under
-  [Versioned APIs](#versioned-apis)). `types` are `TypeSpec`s, from
+  `urls_namespace` names one (its versioning keywords, `label` first, are
+  under [Versioned APIs](#versioned-apis); `version=` is ninja's, the
+  OpenAPI document's `info.version`, passed on to `NinjaAPI`). `types` are `TypeSpec`s, from
   `registration.json_resource_type_spec(...)` and
   `registration.computed_resource_type_spec(...)`; it serves them and always
   the built-in types (`json-schema/`, `json-ld/`, `indexing-policies/`,
@@ -573,7 +574,8 @@ policy has a draft and a published state.
 ## Versioned APIs
 
 A production API has to change without breaking the clients it already has.
-`scrud_django.ninja.api(version=...)` builds one **version** of a scrud API,
+`scrud_django.ninja.api(label=...)` builds one **version** of a scrud API,
+identified by its label,
 and several versions are served side by side by one Django process, each a
 mounted API with its own resources, its own prefix, its own URL namespace and
 its own OpenAPI document. A later version can add resources, change an
@@ -624,14 +626,14 @@ from .versioned import (
 
 V0 = ninja.NinjaAPI(urls_namespace="legacy")
 V1 = scrud_django.ninja.api(
-    version="v1",
+    label="v1",
     types=[todo_lists_spec, folders_spec, word_count_v1],
     routers={"posts/": posts_v1, "notes/": notes_v1},
     docs_url="/docs",
     openapi_url="/openapi.json",
 )
 V2 = scrud_django.ninja.api(
-    version="v2",
+    label="v2",
     based_on=V1,
     replace={
         "posts/": posts_v2,
@@ -661,12 +663,13 @@ urlpatterns = [
 ]
 ```
 
-* `version` is a label matching `^[a-z0-9][a-z0-9._-]*$`, of at most 64
-  characters, unique in the process. The version's URL namespace is `scrud-<version>` (`scrud-v1`)
-  unless `urls_namespace` names one. Declaring a label again with the same
+* `label` names the version: it matches `^[a-z0-9][a-z0-9._-]*$`, has at
+  most 64 characters and is unique in the process. The version's URL
+  namespace is `scrud-<label>` (`scrud-v1`) unless `urls_namespace` names
+  one. Declaring a label again with the same
   namespace rebuilds it (a URLconf imported twice, by `runserver`'s
   autoreload or a test's `urls` mark); with another namespace it is
-  `ImproperlyConfigured`. Without `version`, `api()` is unversioned, in the
+  `ImproperlyConfigured`. Without `label`, `api()` is unversioned, in the
   namespace `scrud`: it takes `types` and `routers` as below, but none of
   the versioning keywords (`based_on`, `add`, `add_routers`, `replace`,
   `remove`, `deprecated`, `sunset`, `deprecation_link`, `sunset_link`: a
@@ -908,7 +911,7 @@ is involved.
 from datetime import UTC, datetime
 
 V1 = scrud_django.ninja.api(
-    version="v1",
+    label="v1",
     ...,
     deprecated=datetime(2026, 1, 1, tzinfo=UTC),
     sunset=datetime(2027, 6, 1, tzinfo=UTC),
@@ -931,8 +934,7 @@ Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/h
 * `deprecated` and `sunset` are timezone-aware datetimes (RFC 9745 has no
   "deprecated, no date"); a `date`, a naive datetime, a `sunset` without
   `deprecated`, a `sunset` before it, or a link without its date is
-  `ImproperlyConfigured`. They need a
-  `version` (`TypeError`).
+  `ImproperlyConfigured`. They need a `label` (`TypeError`).
 * Two answers do not carry the headers, as no route of the version answers
   them: Django's 404 for a path under the version's prefix that matches none
   of its routes, and an exception that escapes the view as a 500 outside
@@ -945,7 +947,9 @@ Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/h
 
 Each version has its own `docs_url` and `openapi_url` (none unless passed,
 as for an unversioned API), served under its mount and outer namespaces;
-its document's `info.version` is the label. Operation ids are unique within
+its document's `info.version` is the label unless `version=` (ninja's own
+keyword, passed on to `NinjaAPI` as for an unversioned API) names another.
+Operation ids are unique within
 a version's document and may repeat across versions.
 
 ### The UI and versions

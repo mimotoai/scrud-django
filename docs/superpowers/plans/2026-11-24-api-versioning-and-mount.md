@@ -4,7 +4,7 @@
 
 **Goal:** Serve several versions of a scrud ninja API side by side, each at a location the app chooses, with links, documents, OpenAPI, deprecation headers and the UI each bound to one version, while authorization and workflow stay one per type. A hand-written ninja API writes governed models through the same checks.
 
-**Architecture:** `api(version=...)` records an `ApiVersion` in a neutral registry (`core/versions.py`). It builds every router fresh per version from declarations: specs, plus own-model router *factories* that receive an `ApiContext`. One all-pattern wrapper per version sets the serving label (a ContextVar beside `acting_as`) and adds the deprecation headers.
+**Architecture:** `api(label=...)` records an `ApiVersion` in a neutral registry (`core/versions.py`). It builds every router fresh per version from declarations: specs, plus own-model router *factories* that receive an `ApiContext`. One all-pattern wrapper per version sets the serving label (a ContextVar beside `acting_as`) and adds the deprecation headers.
 - **Registries:** the representation-dependent ones are looked up by `(serving label, IRI/slug)`. With no label they fall back to today's unversioned dicts, which stay byte-for-byte as they are.
 - **Namespaces:** a version's full namespace (including any outer namespace) is discovered lazily from the URLconf. Within a version, `absolute_reverse` reverses only in that namespace: no bare-name or "every noted namespace" fallback.
 - **Workflow:** `govern` keeps one canonical state function per model across versions. `ModelWorkflow.write` is the documented entry point for hand-written routes.
@@ -46,7 +46,7 @@
 
 ## Review Focus
 
-- **The URLconf imported twice** (pytest `urls` marks, `runserver` autoreload) runs `api(version="v1")` again with the same namespace. It must rebuild, not raise. Only a *different* namespace for a used label raises. Task 2 tests this.
+- **The URLconf imported twice** (pytest `urls` marks, `runserver` autoreload) runs `api(label="v1")` again with the same namespace. It must rebuild, not raise. Only a *different* namespace for a used label raises. Task 2 tests this.
 - **A deprecated version's response that already carries `Link`** (schema/context, HSR `describedby`). The deprecation relations are appended, and every earlier relation survives. Task 10 tests a 200 list, a 304 and an HSR document.
 - **A version nested two levels deep** (`a:b:scrud-v2`). Serving detection, links, HSR documents and OpenAPI docs all resolve, including when the docs page is the process's first request. Tasks 1, 4 and 11 test this.
 - **A stored type served at `todos` in v1 and `todo-items` in v2.** The `ResourceType` row keeps `todos`. v2's `href`, `Location`, catalog entry and the UI bound to v2 all use `todo-items`. Task 3 tests this.
@@ -145,18 +145,19 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
 - Changes `scrud_django.ninja.api` to:
 
   ```python
-  api(*, types=(), urls_namespace=None, ui_types=True, version=None,
+  api(*, types=(), urls_namespace=None, ui_types=True, label=None,
       routers=None, based_on=None, add=(), add_routers=None, replace=None, remove=(),
       deprecated=None, sunset=None, deprecation_link=None, sunset_link=None, **ninja_kwargs)
       -> ScrudNinjaAPI
   ```
 
-  - `urls_namespace` defaults to `"scrud"` when `version is None`, else `f"scrud-{version}"`.
-  - `version` is passed to `NinjaAPI(version=...)` for OpenAPI `info.version`.
-  - `routers` maps a prefix (`"articles/"`) to a `RouterFactory`. A plain `ninja.Router` instance is accepted only when `version is None`; with a version it is a `TypeError`.
-  - `based_on` requires `version`. It copies `based_on.scrud_declaration`, then applies `remove`, then `replace`, then `add` / `add_routers`. Keys are slugs (types) or prefixes (routers).
+  - (owner, 2026-11-24: the keyword is `label=`; `version` stays django-ninja's OpenAPI version, passed through in `**ninja_kwargs`.)
+  - `urls_namespace` defaults to `"scrud"` when `label is None`, else `f"scrud-{label}"`.
+  - The label is OpenAPI `info.version` (`NinjaAPI(version=...)`) unless ninja's own `version=` is given.
+  - `routers` maps a prefix (`"articles/"`) to a `RouterFactory`. A plain `ninja.Router` instance is accepted only when `label is None`; with a label it is a `TypeError`.
+  - `based_on` requires `label`. It copies `based_on.scrud_declaration`, then applies `remove`, then `replace`, then `add` / `add_routers`. Keys are slugs (types) or prefixes (routers).
     - `remove` or `replace` of a key the base lacks raises `ImproperlyConfigured`. So does `add` of a key it has.
-  - The deprecation kwargs require `version`, and go into the `ApiVersion` (Task 1 validates them).
+  - The deprecation kwargs require `label`, and go into the `ApiVersion` (Task 1 validates them).
   - Each declared spec registers with `spec.register()` exactly as today. Task 3 switches this to `spec.register(version=version)`.
   - `ninja.versions.serve_version(api: ScrudNinjaAPI) -> None` is installed by `api()` for a versioned API. It is the all-pattern wrapper, modelled on `errors.answer_natively_when_off` (`ninja/errors.py:125-145`): it wraps every `pattern.callback` of the API in `serving_as(label)`. Install it after `services.as_drf_api_view_function` (`api.py:255`) and **before** `routers.mark_core_routes` (260), because route marks need `mark.view is view` (`core/types.py:418-448`; `tests/test_resource_view_mark.py`). Task 10 adds the headers to it.
   - `type_router`, `computed_router`, `services_router` and the role routes are built per call. The closures take `ctx: ApiContext` in place of `urls_namespace`, and keep `urls_namespace=` working for the unversioned path.
@@ -175,8 +176,8 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
   - In this task the own-model factories serve list and detail GET only, with no workflow. Task 6 adds their writes and the workflow.
   - The `V0` plain `ninja.NinjaAPI(urls_namespace="legacy")` gets its routes in Task 7.
   - In `tests/versioned_urls.py`:
-    - `V1 = api(version="v1", types=[todo_lists_spec, folders_spec, word_count_v1], routers={"posts/": posts_v1, "notes/": notes_v1}, docs_url="/docs", openapi_url="/openapi.json")`;
-    - `V2 = api(version="v2", based_on=V1, replace={"posts/": posts_v2, "word-count": word_count_v2}, add=[tags_spec], add_routers={"comments/": comments_v2}, remove=["notes/"], docs_url="/docs", openapi_url="/openapi.json")`;
+    - `V1 = api(label="v1", types=[todo_lists_spec, folders_spec, word_count_v1], routers={"posts/": posts_v1, "notes/": notes_v1}, docs_url="/docs", openapi_url="/openapi.json")`;
+    - `V2 = api(label="v2", based_on=V1, replace={"posts/": posts_v2, "word-count": word_count_v2}, add=[tags_spec], add_routers={"comments/": comments_v2}, remove=["notes/"], docs_url="/docs", openapi_url="/openapi.json")`;
     - `urlpatterns = [path("v0/", V0.urls), path("v1/", V1.urls), path("x/", include(([path("v2/", V2.urls)], "x"))), path("semantic/", include("scoped_rbac.semantic_urls")), path("", include("scrud_django.ui.urls"))]`.
 - [ ] **Step 2: Write the failing tests** (`@pytest.mark.urls("tests.versioned_urls")`):
   - `test_each_version_serves_its_own_resources`:
@@ -188,7 +189,7 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
   - `test_declaring_against_a_missing_base_key_is_refused`: `remove=["nope/"]`, `replace={"nope/": f}` and `add=[todo_lists_spec]` against V1 each raise `ImproperlyConfigured`.
   - `test_a_router_instance_needs_an_unversioned_api`: `TypeError`.
   - `test_reimporting_a_versioned_urlconf_rebuilds`: `importlib.reload(tests.versioned_urls)` raises nothing, and `versions()["v1"].urls_namespace == "scrud-v1"`.
-  - `test_a_second_namespace_for_a_label_is_refused`: `api(version="v1", urls_namespace="other")` raises `ImproperlyConfigured`.
+  - `test_a_second_namespace_for_a_label_is_refused`: `api(label="v1", urls_namespace="other")` raises `ImproperlyConfigured`.
   - The E014 and E015 tests, shaped like `tests/test_default_urls.py:142-228`, with small dedicated URLconfs.
 - [ ] **Step 3:** Run them. Expect FAIL.
 - [ ] **Step 4:** Implement. Update the comment at `ninja/api.py:192`: ninja clones a router per API, but scrud builds per version because of its link closures.
@@ -202,7 +203,7 @@ Add URL tests marked `@pytest.mark.urls("tests.nested_api_urls")`. That new URLc
 - Test: `tests/test_versioned_registries.py`
 
 **Interfaces:**
-- Consumes: `serving_label()` (Task 1); `api(version=...)` calling `spec.register(version=...)` (Task 2).
+- Consumes: `serving_label()` (Task 1); `api(label=...)` calling `spec.register(version=...)` (Task 2).
 - Produces, in `scrud_django.core.types`:
   - `register_type_options(type_iri, options, *, slug, version=None)`.
   - `type_options(type_iri, *, version=SERVING)` and `type_options_for_slug(slug, *, version=SERVING)`. The sentinel `SERVING` reads `serving_label()`.

@@ -635,7 +635,7 @@ def workflow_check(
     ``contexts_for`` to both. Call it once per model, where its router is
     built (a URLconf imported twice governs it again, alike).
 
-    A router built for an API version (``api(version=...)``'s router
+    A router built for an API version (``api(label=...)``'s router
     factories) passes ``version=ctx.version``. A model served by several
     versions is one resource with one state machine, whichever version
     carries the write: every version must register the same state, an

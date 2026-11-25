@@ -21,7 +21,7 @@ from .versioned import (
 )
 
 V1 = scrud_django.ninja.api(
-    version="old",
+    label="old",
     types=[todo_lists_spec],
     routers={"posts/": posts_v1, "notes/": notes_v1},
     docs_url="/docs",
@@ -32,7 +32,7 @@ V1 = scrud_django.ninja.api(
     sunset_link=SUNSET_LINK,
 )
 V2 = scrud_django.ninja.api(
-    version="new",
+    label="new",
     types=[todo_lists_spec],
     routers={"posts/": posts_v2},
     docs_url="/docs",

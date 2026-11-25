@@ -11,11 +11,9 @@ import scrud_django.ninja
 
 from .versioned import folders_spec
 
-DRIFT_A = scrud_django.ninja.api(
-    version="drift-a", types=[folders_spec], ui_types=False
-)
+DRIFT_A = scrud_django.ninja.api(label="drift-a", types=[folders_spec], ui_types=False)
 DRIFT_B = scrud_django.ninja.api(
-    version="drift-b",
+    label="drift-b",
     types=[
         dataclasses.replace(
             folders_spec,

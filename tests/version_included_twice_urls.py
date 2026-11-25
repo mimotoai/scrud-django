@@ -6,7 +6,7 @@ from django.urls import include, path
 
 import scrud_django.ninja
 
-DUP = scrud_django.ninja.api(version="dup", ui_types=False)
+DUP = scrud_django.ninja.api(label="dup", ui_types=False)
 dup = DUP.urls
 
 urlpatterns = [

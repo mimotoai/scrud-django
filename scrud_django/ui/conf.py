@@ -1,5 +1,5 @@
 """``SCRUD_UI``: ``API_VERSION``, the label of the API version the UI app
-binds to (``api(version=...)``): its pages, embeds, branch prefixes and the
+binds to (``api(label=...)``): its pages, embeds, branch prefixes and the
 studio read through that version and link into it alone (`ui_namespace`).
 
 Unset, the UI binds to the one scrud API the URLconf routes, so a project
