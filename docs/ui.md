@@ -94,8 +94,16 @@ check `scrud_django_ui.E003` is an error when the UI cannot bind:
 - several scrud APIs, one of them a version, and no `API_VERSION`: the UI
   binds to none, and at runtime it never picks a version by trying each, so
   a type only a version serves has no page;
-- an `API_VERSION` that names no version the URLconf routes;
+- an `API_VERSION` that names no version the URLconf routes exactly once
+  (a typo, or a version routed under several namespaces, which
+  `scrud_django.E014` reports): the UI binds to **no API**. Its pages answer
+  404 and its embeds refuse; it never reads through another API, such as an
+  unversioned one beside the version;
+- a `SCRUD_UI` that is not a mapping: the UI binds to no API either;
 - a bound version that does not serve the UI's types under their slugs.
+
+A version routed under several namespaces cannot be bound until it is routed
+once: E003 then points at E014 rather than at `API_VERSION`.
 
 An app with several unversioned APIs (and no version) keeps the lookup it
 had before versions, a type's route being the first that reverses: there is

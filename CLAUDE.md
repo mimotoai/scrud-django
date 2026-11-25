@@ -146,7 +146,9 @@ placed differently in versions' input schemas) and `E019` (a version's
 type routes that do not reverse in its namespace) cover versions, all
 with `Tags.urls`; the UI binds to one version, `SCRUD_UI["API_VERSION"]`
 (`scrud_django/ui/conf.py`), and `scrud_django_ui.E003` reports when it
-cannot. `ModelWorkflow.write` and `.delete` are the entry point of a
+cannot (a label naming no version routed once binds it to no API, never
+another; UI code finds a type's routes with `ui_route_name` / `ui_reverse`,
+not `api_route_name(namespace=ui_namespace())`). `ModelWorkflow.write` and `.delete` are the entry point of a
 hand-written route (a plain `NinjaAPI`'s) writing a governed model.
 Fixtures: `tests/versioned.py` and `tests/versioned_urls.py` (which the
 README shows, `tests/test_readme_versioned.py`); a URLconf a test imports

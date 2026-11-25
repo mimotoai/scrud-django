@@ -61,7 +61,6 @@ from scrud_django.core.types import (
     requirement_for,
     type_options_for_slug,
 )
-from scrud_django.core.urls import api_route_name
 from scrud_django.exceptions import MethodNotAllowedError, ScrudException
 from scrud_django.registration import get_resource_type_for, type_db, write_db
 from scrud_django.ui import UI_NAMESPACE
@@ -73,7 +72,7 @@ from scrud_django.ui.branches.selection import (
     check_mount_access,
     in_mount,
 )
-from scrud_django.ui.conf import ui_namespace, ui_serving
+from scrud_django.ui.conf import ui_route_name, ui_serving
 from scrud_django.ui.html import (
     CONTENT_TYPE,
     RENDER_FAILED_MESSAGE,
@@ -196,15 +195,15 @@ def route_views(slug: str) -> tuple | None:
     nothing), or for a computed type, one with a registered ``compute``, its
     detail's; ``None`` when the type has no list route (no computed detail
     route), which the API does not serve. Each route is found by its name
-    in the API the UI binds to (`scrud_django.ui.conf.ui_namespace`: within
-    a version alone), else outside any URL namespace or in a ninja
-    ``api()``'s (`scrud_django.core.urls.api_route_name`); its view's mark
-    says who built it (`refusal`)."""
+    in the API the UI binds to (`scrud_django.ui.conf.ui_route_name`:
+    within a version alone; none when it binds to no API), else outside any
+    URL namespace or in a ninja ``api()``'s
+    (`scrud_django.core.urls.api_route_name`); its view's mark says who
+    built it (`refusal`)."""
     names = ("detail",) if is_computed(slug) else ("list", "detail")
     views = []
-    namespace = ui_namespace()
     for kind in names:
-        name = api_route_name(slug, kind, namespace=namespace)
+        name = ui_route_name(slug, kind)
         if name is None:
             if kind == names[0]:
                 return None

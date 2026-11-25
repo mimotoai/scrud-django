@@ -34,10 +34,9 @@ from scrud_django.core.bodies import check_body
 from scrud_django.core.errors import error_answer
 from scrud_django.core.json import JSON, json_response
 from scrud_django.core.types import requirement_for
-from scrud_django.core.urls import api_reverse
 from scrud_django.models import ResourceType
 from scrud_django.registration import get_resource_type_for, type_db, write_db
-from scrud_django.ui.conf import ui_namespace
+from scrud_django.ui.conf import ui_reverse
 
 logger = logging.getLogger(__name__)
 
@@ -217,9 +216,9 @@ def _internal(request, slug, method, pk, body, if_match):
     only precondition."""
     try:
         if pk is None:
-            url = api_reverse(slug, "list", namespace=ui_namespace())
+            url = ui_reverse(slug, "list")
         else:
-            url = api_reverse(slug, "detail", args=[pk], namespace=ui_namespace())
+            url = ui_reverse(slug, "detail", args=[pk])
     except NoReverseMatch:
         url = request.path
     extra = {"HTTP_ACCEPT": JSON}

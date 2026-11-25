@@ -27,6 +27,7 @@ from scrud_django.ui.branches.middleware import find_mount
 from scrud_django.ui.checks import UI_API_VERSION_ID, check_ui_api_version
 from scrud_django.ui.conf import ui_namespace
 
+from .resource_types import TODO_LIST_TYPE_URI
 from .ui import UI_URLCONF
 
 VERSIONED = pytest.mark.urls("tests.versioned_urls")
@@ -259,3 +260,165 @@ def test_a_type_only_another_api_serves_is_w004():
     }
     assert "partner-profiles" in named
     assert "folders" not in named
+
+
+BESIDE_URLS = pytest.mark.urls("tests.version_beside_unversioned_urls")
+
+
+@pytest.fixture
+def beside_served(db):
+    """`tests.version_beside_unversioned_urls` loaded, and its types
+    registered: ``partner-profiles`` for the unversioned API at
+    ``/plain/``, ``folders`` and the UI's for the version ``beside``."""
+    from tests.version_beside_unversioned_urls import BESIDE, partner_profiles_spec
+
+    partner_profiles_spec.register()
+    for spec in BESIDE.scrud_specs:
+        spec.register(version="beside")
+
+
+@pytest.mark.django_db
+@BESIDE_URLS
+@override_settings(SCRUD_UI={"API_VERSION": "bseide"})
+def test_a_mistyped_ui_version_serves_no_api(admin, beside_served):
+    """``API_VERSION`` mistyped (``bseide`` for ``beside``) binds the UI to
+    no API, never to the unversioned one beside the version: its pages
+    404, writes included, its embeds refuse, it has no API base, and
+    ``scrud_django_ui.E003`` names the label."""
+    from scrud_django.ui.branches.selection import api_base
+    from scrud_django.ui.conf import ui_version
+
+    assert ui_namespace() is None
+    assert ui_version() is None
+    for path in ("/partner-profiles/", "/partner-profiles/7/", "/folders/"):
+        assert admin.get(path).status_code == 404, path
+    response = admin.post(
+        "/partner-profiles/",
+        {"name": "n"},
+        content_type="application/json",
+        HTTP_HX_REQUEST="true",
+    )
+    assert response.status_code == 404, response.content
+    assert embed._resolve("/plain/partner-profiles/7/") is None
+    assert embed._resolve("/beside/folders/7/") is None
+    for slug in ("partner-profiles", "folders"):
+        with pytest.raises(NoReverseMatch):
+            embed.api_url(slug)
+    with pytest.raises(NoReverseMatch):
+        api_base()
+    [error] = _e003()
+    assert "'bseide'" in error.msg, error.msg
+    assert "'beside'" in error.hint, error.hint
+    # Spelled right, the UI reads through the version, and still not the
+    # unversioned API beside it.
+    with override_settings(SCRUD_UI={"API_VERSION": "beside"}):
+        assert ui_namespace() == "scrud-beside"
+        assert admin.get("/folders/").status_code == 200
+        assert admin.get("/partner-profiles/").status_code == 404
+        assert _e003() == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("setting", ["v2", ["v2"], ("API_VERSION", "v2")])
+def test_a_scrud_ui_that_is_not_a_mapping_is_e003(admin, served, setting):
+    """A ``SCRUD_UI`` that is not a mapping is never ignored: it is
+    ``scrud_django_ui.E003``, and the UI binds to no API."""
+    from scrud_django.ui.conf import ui_version
+
+    with override_settings(SCRUD_UI=setting):
+        assert ui_namespace() is None
+        assert ui_version() is None
+        [error] = _e003()
+        assert "SCRUD_UI" in error.msg and "mapping" in error.msg, error.msg
+        assert '"API_VERSION"' in error.hint, error.hint
+        assert admin.get("/todo-items/").status_code == 404
+        assert admin.get("/todo-lists/").status_code == 404
+        with pytest.raises(NoReverseMatch):
+            embed.api_url("folders")
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.version_twice_ui_urls")
+def test_a_ui_version_routed_under_two_namespaces_points_at_e014(admin):
+    """A version routed under two namespaces (``scrud_django.E014``) is no
+    API the UI can bind to, named or not: `ui_version` and `ui_namespace`
+    agree (both ``None``), its pages 404, and ``scrud_django_ui.E003``
+    points at E014, not at ``API_VERSION``, which cannot help."""
+    from scrud_django.ui.conf import ui_version
+    from tests.version_twice_ui_urls import TWICE
+
+    for spec in TWICE.scrud_specs:
+        spec.register(version="ui-twice")
+    for setting in ({}, {"API_VERSION": "ui-twice"}):
+        with override_settings(SCRUD_UI=setting):
+            assert ui_version() is None, setting
+            assert ui_namespace() is None, setting
+            assert admin.get("/folders/").status_code == 404, setting
+            [error] = _e003()
+            assert "'ui-twice'" in error.msg, error.msg
+            assert "'a:scrud-ui-twice'" in error.msg, error.msg
+            assert "'b:scrud-ui-twice'" in error.msg, error.msg
+            assert "scrud_django.E014" in error.hint, error.hint
+            assert "API_VERSION" not in error.hint, error.hint
+
+
+@pytest.fixture
+def received():
+    """Every ``scrud_post_save`` sent while the test runs, as keyword
+    dicts."""
+    from scrud_django.core.signals import scrud_post_save
+
+    sent = []
+
+    def receiver(sender, **kwargs):
+        sent.append(kwargs)
+
+    scrud_post_save.connect(receiver, weak=False, dispatch_uid="test-ui-api-label")
+    yield sent
+    scrud_post_save.disconnect(dispatch_uid="test-ui-api-label")
+
+
+@pytest.mark.django_db
+@VERSIONED
+@override_settings(
+    SCRUD_UI={"API_VERSION": "v2"}, SCRUD_OUTBOX={"TYPES": [TODO_LIST_TYPE_URI]}
+)
+def test_ui_writes_carry_the_ui_version(admin, served, received):
+    """A write through the UI bound to ``v2`` (a page's, the studio's) is
+    v2's: its decision and its outbox event carry the label ``v2``, and the
+    studio's reverses (`scrud_django.ui.conf.ui_reverse`) land in v2's routes,
+    at v2's slug."""
+    from scrud_django.outbox.models import OutboxEvent
+    from scrud_django.ui.conf import ui_serving
+    from scrud_django.ui.studio import answers
+
+    body = {"title": "Chores", "items": []}
+    response = admin.post(
+        "/todo-items/", body, content_type="application/json", HTTP_HX_REQUEST="true"
+    )
+    assert response.status_code == 201, response.content
+    pk = response["Location"].rstrip("/").rpartition("/")[2]
+    (sent,) = received
+    assert sent["api_label"] == "v2"
+    assert sent["decision"].api_label == "v2"
+
+    request = RequestFactory().post("/studio/")
+    request.user = User.objects.get(username="admin")
+    internal = answers._internal(request, "todo-items", "PUT", pk, body, None)
+    assert internal.path == f"/x/v2/todo-items/{pk}/"
+    assert answers._internal(request, "todo-items", "POST", None, body, None).path == (
+        "/x/v2/todo-items/"
+    )
+    received.clear()
+    with ui_serving():
+        answer = answers.write(request, "todo-items", "POST", body=body)
+    assert answer.status == 201, answer.body
+    assert "/x/v2/todo-items/" in answer.location, answer.location
+    (sent,) = received
+    assert sent["api_label"] == "v2"
+    assert sent["decision"].api_label == "v2"
+    labels = list(
+        OutboxEvent.objects.order_by("pk").values_list("api_label", flat=True)
+    )
+    assert labels == ["v2", "v2"]

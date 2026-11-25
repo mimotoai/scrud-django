@@ -51,6 +51,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `first_absolute_reverse` log at ERROR on `scrud_django.urls` and raise
   `NoReverseMatch`, rather than trying the bare name and every other API's
   namespace.
+* **`api_route_name` and `api_reverse` find a version's routes at its full
+  namespace.** Given a request a version serves under an outer namespace
+  (`/x/v2/...`, resolved in `x:scrud-v2`), they answer
+  `x:scrud-v2:<slug>-<kind>` and its path, where they answered `None` and
+  raised `NoReverseMatch`.
 * **The UI's and `absolute_reverse`'s last-resort fallbacks never pick a
   version's namespace.** A reverse with no request, or for a request no API
   serves, tries the other noted namespaces as before, but never a
@@ -95,7 +100,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   another.
 * **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
   through and links into. Unset, the UI binds to the one scrud API the
-  URLconf routes. See `docs/ui.md`, "Enabling the app".
+  URLconf routes. An `API_VERSION` that names no version the URLconf routes
+  exactly once (a typo, or a version routed under several namespaces), or a
+  `SCRUD_UI` that is not a mapping, binds the UI to no API: its pages answer
+  404 and its embeds refuse, never reading through another API. The UI
+  looks for a type's routes with `scrud_django.ui.conf.ui_route_name` and
+  `ui_reverse`; `ui_api()` gives the binding that `ui_namespace()` and
+  `ui_version()` both read. See `docs/ui.md`, "Enabling the app".
 * **`ModelWorkflow.write` and `ModelWorkflow.delete`.** A hand-written ninja
   route (a plain `NinjaAPI`'s) writes and deletes a governed model with
   every check a scrud own-model route applies, authorized as a POST to the
@@ -129,7 +140,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   namespace as scrud reverses its links (a prefix that captures a path
   parameter, say). `scrud_django_ui.E003`: the UI cannot bind to one API
   (several, one a version, and no `API_VERSION`; an `API_VERSION` naming no
-  routed version; a bound version not serving the UI's types). `E010` also
+  version routed once; a `SCRUD_UI` that is not a mapping; a bound version
+  not serving the UI's types); for a version routed under several
+  namespaces it points at `E014`. `E010` also
   reports a version's namespace included twice in one full namespace.
 
 ### Changed

@@ -26,7 +26,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from scoped_rbac import access
 
 from scrud_django.core.authz import may_read_in_context, resource_contexts
-from scrud_django.core.urls import api_route_name, api_slugs
+from scrud_django.core.urls import api_slugs
 from scrud_django.models import Resource
 from scrud_django.ui import UI_NAMESPACE
 from scrud_django.ui.branches import MAIN, UI_BRANCH_TYPE_URI
@@ -41,7 +41,7 @@ from scrud_django.ui.branches.effective import (
 from scrud_django.ui.branches.model import Branch
 from scrud_django.ui.branches.store import BranchChainError, branches, published_root
 from scrud_django.ui.cascade import _memo
-from scrud_django.ui.conf import routed_apis, ui_namespace
+from scrud_django.ui.conf import routed_apis, ui_route_name
 from scrud_django.ui.types import UI_COMPONENT_SLUG
 
 logger = logging.getLogger(__name__)
@@ -95,12 +95,11 @@ def api_base() -> str:
     # The UI components' first: asking imports the URLconf, whose APIs note
     # their routes, so that the slugs are read once noted (on a process's
     # first call too).
-    namespace = ui_namespace()
-    name = api_route_name(UI_COMPONENT_SLUG, "list", namespace=namespace)
+    name = ui_route_name(UI_COMPONENT_SLUG, "list")
     if name is not None:
         return _list_base(name, UI_COMPONENT_SLUG)
     for slug in api_slugs():
-        name = api_route_name(slug, "list", namespace=namespace)
+        name = ui_route_name(slug, "list")
         if name is not None:
             return _list_base(name, slug)
     raise NoReverseMatch("The URLconf routes no type's list.")

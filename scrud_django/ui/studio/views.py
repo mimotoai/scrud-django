@@ -13,7 +13,6 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from scrud_django.core.bodies import request_json
 from scrud_django.core.computed import check_authenticated
 from scrud_django.core.errors import error_answer
-from scrud_django.core.urls import api_reverse
 from scrud_django.exceptions import (
     MethodNotAllowedError,
     RequestBodyMediaTypeError,
@@ -31,7 +30,7 @@ from scrud_django.ui.branches.reads import may_read_item
 from scrud_django.ui.branches.selection import parse_value, selectable
 from scrud_django.ui.branches.store import branches
 from scrud_django.ui.cascade import request_memo
-from scrud_django.ui.conf import ui_namespace
+from scrud_django.ui.conf import ui_reverse
 from scrud_django.ui.render import node_at
 from scrud_django.ui.studio import answers, writes
 from scrud_django.ui.studio.explain import explain as explain_node
@@ -440,7 +439,7 @@ def _shown(request, slug, resource_type, params=None) -> "_Shown | HttpResponse"
         return answers.as_response(read, saved_trigger=False)
     return _Shown(
         content=read.content,
-        href=api_reverse(slug, "detail", args=[instance], namespace=ui_namespace()),
+        href=ui_reverse(slug, "detail", args=[instance]),
         selection=selection,
         mode=mode,
         scope_chain=scope_chain,
