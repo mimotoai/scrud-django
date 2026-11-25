@@ -70,18 +70,13 @@ def contexts_of(contexts_for: Callable[[Model], Sequence[str]], obj: Model) -> l
     # or is lazy comes back as itself, one context, which is no str.
     contexts = access.as_contexts(given)
     if contexts is None:
-        bad = type(None)
+        found = [given]
     else:
-        bad = next(
-            (
-                type(c)
-                for c in contexts
-                if c is not None and not issubclass(type(c), str)
-            ),
-            None,
-        )
-    if bad is not None:
-        held = "" if bad is type(given) else f" holding {bad.__name__}"
+        found = [c for c in contexts if c is not None and not issubclass(type(c), str)]
+    if found:
+        # The value itself (one context, as_contexts read it) or an item.
+        bad = found[0]
+        held = "" if bad is given else f" holding {type(bad).__name__}"
         raise TypeError(
             f"contexts_for of {type(obj)._meta.label} gave "
             f"{type(given).__name__}{held}: it must give a str (one context) "

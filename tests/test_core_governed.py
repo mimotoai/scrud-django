@@ -305,3 +305,12 @@ def test_contexts_of_reads_contexts_as_scoped_rbac_does():
     for given in (None, 5, article, ["a", 5], gettext_lazy("a"), b"a", [b"a"]):
         with pytest.raises(TypeError, match="contexts_for of tests.Article gave"):
             contexts_of(lambda obj, given=given: given, article)
+    # The message names the offending item's type, even when it is the
+    # container's own.
+    for given, said in (
+        (["a", ["b"]], "gave list holding list"),
+        (["a", 5], "gave list holding int"),
+        (5, "gave int:"),
+    ):
+        with pytest.raises(TypeError, match=said):
+            contexts_of(lambda obj, given=given: given, article)
