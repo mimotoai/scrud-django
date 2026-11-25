@@ -320,6 +320,48 @@ def test_a_mistyped_ui_version_serves_no_api(admin, beside_served):
         assert _e003() == []
 
 
+#: The studio's pages of a type, by path.
+STUDIO_TYPE_PAGES = (
+    "/studio/types/{slug}/",
+    "/studio/types/{slug}/strip",
+    "/studio/types/{slug}/sample",
+    "/studio/types/{slug}/preview",
+    "/studio/types/{slug}/explain",
+    "/studio/types/{slug}/new-component/options",
+)
+
+
+@pytest.mark.django_db
+@BESIDE_URLS
+@override_settings(SCRUD_UI={"API_VERSION": "bseide"})
+def test_a_mistyped_ui_version_serves_no_studio(client, beside_served):
+    """Bound to no API (``API_VERSION`` mistyped), the studio answers 404,
+    as the UI's pages do: its type pages, for the version's types and the
+    unversioned API's alike, its type browser and its writes. It reads
+    through no API, never the unversioned one beside the version. A user
+    who is no superuser, as every user sees every type in the studio."""
+    client.force_login(User.objects.create(username="author"))
+    for slug in ("partner-profiles", "folders"):
+        for page in STUDIO_TYPE_PAGES:
+            path = page.format(slug=slug)
+            response = client.get(path)
+            assert response.status_code == 404, (path, response.content)
+    assert client.get("/studio/").status_code == 404
+    for path in ("/studio/live-preview", "/studio/new-component", "/studio/pull"):
+        response = client.post(path, {}, content_type="application/json")
+        assert response.status_code == 404, (path, response.content)
+    # Anonymous, the studio refuses as before: authentication comes first.
+    client.logout()
+    assert client.get("/studio/types/folders/").status_code == 401
+    # Spelled right, the studio serves the version's type.
+    client.force_login(User.objects.get(username="author"))
+    with override_settings(SCRUD_UI={"API_VERSION": "beside"}):
+        assert client.get("/studio/").status_code == 200
+        for page in STUDIO_TYPE_PAGES:
+            path = page.format(slug="folders")
+            assert client.get(path).status_code == 200, path
+
+
 @pytest.mark.django_db
 @VERSIONED
 @pytest.mark.parametrize(

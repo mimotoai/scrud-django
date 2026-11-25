@@ -30,7 +30,7 @@ from scrud_django.ui.branches.reads import may_read_item
 from scrud_django.ui.branches.selection import parse_value, selectable
 from scrud_django.ui.branches.store import branches
 from scrud_django.ui.cascade import request_memo
-from scrud_django.ui.conf import ui_reverse
+from scrud_django.ui.conf import UNBOUND, ui_api, ui_reverse
 from scrud_django.ui.render import node_at
 from scrud_django.ui.studio import answers, writes
 from scrud_django.ui.studio.explain import explain as explain_node
@@ -76,7 +76,9 @@ def studio_view(*methods):
     ``Http404``, ``PermissionDenied``) are answered as the API answers them
     (`_refusal`). The checks run in the order of DRF's ``initial()``:
     authentication, then the method. The CSRF check is Django's, on the
-    unsafe methods."""
+    unsafe methods. While the UI binds to no API (`UNBOUND`,
+    ``scrud_django_ui.E003``), every view then answers 404, as the UI's
+    pages do: the studio reads through no API, never another one."""
     allow = ", ".join(methods)
 
     def decorate(view):
@@ -86,6 +88,8 @@ def studio_view(*methods):
                 check_authenticated(request)
                 if request.method not in methods:
                     raise MethodNotAllowedError(request.method)
+                if ui_api() is UNBOUND:
+                    raise Http404("The UI binds to no API (scrud_django_ui.E003).")
                 response = view(request, *args, **kwargs)
             except Exception as exc:
                 response = _refusal(exc, request)

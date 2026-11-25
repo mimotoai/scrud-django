@@ -7,8 +7,8 @@ with a single API needs no setting. An ``API_VERSION`` that names no
 version the URLconf routes exactly once (a typo among them), a
 ``SCRUD_UI`` that is not a mapping, and several scrud APIs, one of them a
 version, with no ``API_VERSION``, bind it to no API (`UNBOUND`): its pages
-answer 404 and its embeds refuse, never reading through another API
-(``scrud_django_ui.E003``). Several
+and the studio answer 404 and its embeds refuse, never reading through
+another API (``scrud_django_ui.E003``). Several
 unversioned APIs keep the lookup they had before versions: a type's route
 is the first one that reverses (``API_VERSION`` names a version, so it
 cannot choose between them). The UI looks for a type's routes with

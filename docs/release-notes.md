@@ -147,9 +147,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   routed under several namespaces); a `SCRUD_UI` that is not a mapping (a
   falsy one, `[]`, `""`, `0` or `False`, included: only an unset or
   `None` `SCRUD_UI` is `{}`); and several scrud APIs, one of them a
-  version, with no `API_VERSION`. Its pages then answer 404, its embeds
-  refuse and its branch prefixes find no API base: it never reads through
-  another API than the one named. `scrud_django_ui.E003` reports each case
+  version, with no `API_VERSION`. Its pages and the studio then answer
+  404, its embeds refuse and its branch prefixes find no API base: it
+  never reads through another API than the one named. `scrud_django_ui.E003` reports each case
   (for a version routed under several namespaces, pointing at
   `scrud_django.E014`). One scrud API, or several unversioned ones only,
   need no setting and bind as before.
