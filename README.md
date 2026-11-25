@@ -1104,15 +1104,21 @@ def legacy_posts(workflow):
   POST to the list and an update as a PUT to the item, whatever the route's
   own method (the legacy update above is a POST to the item): the user
   resolved (scoped-rbac's `resolve_user`), the write authorized in the
-  contexts `values` writes (`rbac_context`), an update also on the stored row
-  in its contexts, inside `covering` (so a grant conditioned on
-  `scrud_workflow` allows it and the workflow check decides), then
-  `save_checked`: the workflow check against the governing state, your
-  `save`, scoped-rbac's post-save check, the checked-body check, then
-  `scrud_post_save` and the `SCRUD_WORKFLOW_ACTIONS` on commit, and the
-  outbox. `delete` authorizes a DELETE of the row, then `delete_checked`
-  (no workflow check: a delete runs none, as an own-model route's does not,
-  follow-up `delete-no-workflow-check`). The checks read a copy of `request`
+  contexts `values` writes (`rbac_context`), inside `covering` (so a grant
+  conditioned on `scrud_workflow` allows it and the workflow check decides),
+  then `save_checked`: for an update, the row read again and locked, and the
+  PUT checked on that stored row in its contexts, then the workflow check
+  against the governing state, your `save`, scoped-rbac's post-save check,
+  the checked-body check, then `scrud_post_save` and the
+  `SCRUD_WORKFLOW_ACTIONS` on commit, and the outbox. `delete` authorizes a
+  DELETE, then `delete_checked`, which reads the row again, locks it and
+  checks the DELETE on it before deleting it (no workflow check: a delete
+  runs none, as an own-model route's does not, follow-up
+  `delete-no-workflow-check`). The object checks read the row as stored,
+  never your `instance`: an instance the route changed first (its
+  `rbac_context`, say), or read before another write moved the row, is
+  checked where the row is, and is given the stored values before your
+  `save`, so `values` are all the write changes. The checks read a copy of `request`
   with that method; `request` itself is left as it was. So scoped-rbac's
   record of the objects `save_checked` saved lands on the copy: a
   hand-written route that also loads the row with scoped-rbac's `rbac_load`

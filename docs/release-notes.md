@@ -86,7 +86,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   route (a plain `NinjaAPI`'s) writes and deletes a governed model with
   every check a scrud own-model route applies, authorized as a POST to the
   list, a PUT to the item or a DELETE whatever the route's method, raising
-  the same errors untranslated. `workflow_check` takes `version`.
+  the same errors untranslated. An update's or delete's object check reads
+  the row as stored, read again and locked in the write's transaction, never
+  the instance the route passes, which it may have changed or read before
+  another write moved the row. `workflow_check` takes `version`.
   `scrud_django.core.transitions.governing(model, iri, *, versioned=False)`
   gives the registration that governs a model's workflow state.
 * **`api_label`.** `WorkflowDecision.api_label`, and the keyword argument

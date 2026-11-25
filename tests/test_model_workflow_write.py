@@ -1,0 +1,264 @@
+"""``ModelWorkflow.write`` and ``.delete``, the entry point of a
+hand-written route writing a governed model (`tests.versioned_urls`' ``V0``
+workflow of ``tests.Post``), authorize the row as stored, read again and
+locked in the write's transaction, never the instance the route passes: a
+route that edits the instance first, or passes a stale one, acts on a row
+only where the user may write it, as scrud's own-model routes
+(``scoped_rbac.ninja.rbac_load``) decide it."""
+
+import pytest
+from scoped_rbac import access
+
+from scrud_django.core import transitions
+from scrud_django.core.versions import serving_as
+from scrud_django.exceptions import WorkflowTransitionError
+from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
+
+from .fixtures import assign_role
+from .models import Post
+from .test_core_workflow import user_with
+from .test_versioned_v0 import (  # noqa: F401 (fixtures)
+    READ,
+    VERSIONED,
+    _request,
+    _updater,
+    _v0_workflow,
+    post_policy,
+    received,
+    served,
+)
+from .versioned import POST
+
+
+def _stored(title, context, state="draft"):
+    """A post stored in `context`, saved as the toolkit saves it."""
+    with transitions.checked_save(Post):
+        return Post.objects.create(title=title, state=state, rbac_context=context)
+
+
+def _moved(post, context):
+    """`post`'s row moved to `context` behind the caller's back (another
+    request's write), its instance left as it was."""
+    with transitions.checked_save(Post):
+        Post.objects.filter(pk=post.pk).update(rbac_context=context)
+
+
+def _row(post):
+    return Post.objects.filter(pk=post.pk).values("title", "state", "rbac_context")
+
+
+#: Whether the user may read posts in "b" too: the refusal of a write to a
+#: row there is then 403 (``AccessDenied``), else 404 (``ObjectNotFound``),
+#: as an own-model route's ``rbac_load`` answers.
+READS_B = pytest.mark.parametrize(
+    "reads_b, refused",
+    [(False, access.ObjectNotFound), (True, access.AccessDenied)],
+    ids=["unreadable", "readable"],
+)
+
+#: The values of the write: the title only (the row keeps its context), and
+#: the title with a move to "a" (where the user may write).
+VALUES = pytest.mark.parametrize(
+    "values",
+    [{"title": "edited"}, {"title": "edited", "rbac_context": "a"}],
+    ids=["title", "moving-to-a"],
+)
+
+
+def _put_in_a(reads_b):
+    """A user who may read and update posts in "a" (and, with `reads_b`,
+    read them in "b")."""
+    writes = ({**READ, "http.PUT": [POST], "http.DELETE": [POST]}, "a")
+    return user_with(writes, (READ, "b")) if reads_b else user_with(writes)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@READS_B
+@VALUES
+def test_a_route_that_moves_the_instance_before_write_is_refused(
+    served, post_policy, received, reads_b, refused, values
+):
+    workflow = _v0_workflow()
+    user = _put_in_a(reads_b)
+    stored = _stored("t", "b")
+    before = list(_row(stored))
+    # The route moves its instance to a context the user may write before
+    # the write: the row stays where it is stored, the write is refused.
+    obj = Post.objects.get(pk=stored.pk)
+    obj.rbac_context = "a"
+    with pytest.raises(refused):
+        workflow.write(
+            _request(user, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    assert list(_row(stored)) == before
+    assert before[0]["rbac_context"] == "b"
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@READS_B
+@VALUES
+def test_a_stale_instance_cannot_write_or_delete_a_moved_row(
+    served, post_policy, received, reads_b, refused, values
+):
+    workflow = _v0_workflow()
+    user = _put_in_a(reads_b)
+    # Read while the row was in "a", where the user may write it; the row
+    # then moved to "b".
+    stale = _stored("t", "a")
+    _moved(stale, "b")
+    before = list(_row(stale))
+    with pytest.raises(refused):
+        workflow.write(
+            _request(user, "post"),
+            instance=stale,
+            values=values,
+            save=_updater(stale, values),
+        )
+    assert list(_row(stale)) == before
+    stale.rbac_context = "a"
+    with pytest.raises(refused):
+        workflow.delete(_request(user, "delete"), instance=stale)
+    assert list(_row(stale)) == before
+    assert received == []
+
+
+def _conditioned(*methods, transitions):
+    """Grants in "a": read posts and workflow policies, and each of
+    `methods` on posts conditioned on ``scrud_workflow`` allowing
+    `transitions`."""
+    condition = {
+        "condition": {
+            "operator": "scrud_workflow",
+            "authorized_transitions": list(transitions),
+        }
+    }
+    return assign_role(
+        {**READ, **{f"http.{method}": {POST: condition} for method in methods}}, "a"
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_write_honours_scrud_workflow_conditioned_grants(served, post_policy, received):
+    workflow = _v0_workflow()
+    publish = {"state": "published"}
+    # A PUT grant allowing the publish: write() makes it.
+    publisher = _conditioned("PUT", transitions=["publish"])
+    post = _stored("t", "a")
+    saved = workflow.write(
+        _request(publisher, "post"),
+        instance=post,
+        values=publish,
+        save=_updater(post, publish),
+    )
+    assert saved.state == Post.objects.get(pk=post.pk).state == "published"
+    (sent,) = received
+    assert sent["transitions"]["a"].transition == "publish"
+    # One allowing another transition only: the publish is refused.
+    other = _conditioned("PUT", transitions=["retract"])
+    draft = _stored("t", "a")
+    with pytest.raises(WorkflowTransitionError):
+        workflow.write(
+            _request(other, "post"),
+            instance=draft,
+            values=publish,
+            save=_updater(draft, publish),
+        )
+    assert Post.objects.get(pk=draft.pk).state == "draft"
+    # A DELETE conditioned on scrud_workflow: the workflow check covers no
+    # delete, so it allows none (403).
+    deleter = _conditioned("DELETE", transitions=["publish", "retract"])
+    with pytest.raises(access.AccessDenied):
+        workflow.delete(_request(deleter, "delete"), instance=draft)
+    assert Post.objects.filter(pk=draft.pk).exists()
+    assert len(received) == 1
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("context", ["b", "__reserved"])
+def test_delete_of_an_unreadable_or_reserved_row_is_not_found(
+    served, post_policy, received, context
+):
+    workflow = _v0_workflow()
+    # A user who may delete in "a" only.
+    deleter = assign_role({**READ, "http.DELETE": [POST]}, "a")
+    post = _stored("t", context)
+    with pytest.raises(access.ObjectNotFound):
+        workflow.delete(_request(deleter, "delete"), instance=post)
+    assert Post.objects.filter(pk=post.pk).exists()
+    # Not even an instance the route moved to "a" first.
+    post.rbac_context = "a"
+    with pytest.raises(access.ObjectNotFound):
+        workflow.delete(_request(deleter, "delete"), instance=post)
+    assert Post.objects.get(pk=post.pk).rbac_context == context
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_write_create_without_rbac_context_gets_the_default(
+    served, post_policy, received
+):
+    workflow = _v0_workflow()
+    creator = assign_role(
+        {"http.GET": [POST, WORKFLOW_POLICY_TYPE_URI], "http.POST": [POST]}, ""
+    )
+    values = {"title": "t", "state": "draft"}
+    saved = workflow.write(
+        _request(creator, "post"),
+        instance=None,
+        values=values,
+        save=lambda: Post.objects.create(**values),
+    )
+    assert Post.objects.get(pk=saved.pk).rbac_context == ""
+    (sent,) = received
+    assert sent["action"] == "CREATE"
+    # A user who may create in "a" only may not create in the default.
+    with pytest.raises(access.AccessDenied):
+        workflow.write(
+            _request(assign_role({**READ, "http.POST": [POST]}, "a"), "post"),
+            instance=None,
+            values=values,
+            save=lambda: Post.objects.create(**values),
+        )
+    assert Post.objects.count() == 1
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_write_inherits_the_serving_label(served, post_policy, received):
+    workflow = _v0_workflow()
+    writer = assign_role({**READ, "http.PUT": [POST], "http.DELETE": [POST]}, "a")
+    post = _stored("t", "a")
+    publish = {"state": "published"}
+    # No api_label, inside a request v1 serves: the write is v1's.
+    with serving_as("v1"):
+        workflow.write(
+            _request(writer, "post"),
+            instance=post,
+            values=publish,
+            save=_updater(post, publish),
+        )
+        workflow.delete(_request(writer, "delete"), instance=post)
+    saved, deleted = received
+    assert saved["decision"].api_label == "v1"
+    assert saved["api_label"] == "v1"
+    assert deleted["api_label"] == "v1"
+    # An explicit label wins over the serving one.
+    other = _stored("t", "a")
+    with serving_as("v1"):
+        workflow.write(
+            _request(writer, "post"),
+            instance=other,
+            values=publish,
+            save=_updater(other, publish),
+            api_label="v0",
+        )
+    assert received[-1]["decision"].api_label == "v0"

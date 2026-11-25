@@ -207,6 +207,23 @@ class ModelWorkflow:
         Any failure rolls the write back and sends nothing. The request's
         workflow mark is removed however it ends. Returns what
         ``scoped_rbac.ninja.save_checked`` returns."""
+        return self._save_checked(
+            request, instance=instance, values=values, save=save, queryset=queryset
+        )
+
+    def _save_checked(
+        self,
+        request,
+        *,
+        instance: Model | None,
+        values: Mapping[str, Any],
+        save: Callable[[], Model],
+        queryset: QuerySet | None = None,
+        check_stored: Callable[[Model], None] | None = None,
+    ) -> Model:
+        """`save_checked`, with `check_stored` (`write`'s object check) run
+        on an update's row once it is read again and locked, in the write's
+        transaction, before the workflow check."""
         model = self.model
         state_of, contexts_for = self._governing()
         db = router.db_for_write(model, instance=instance)
@@ -216,6 +233,8 @@ class ModelWorkflow:
             with acting_as(request_actor(request)), transaction.atomic(using=db):
                 if instance is not None:
                     self._lock_current(instance, db)
+                    if check_stored is not None:
+                        check_stored(instance)
                 applied = model() if instance is None else copy.copy(instance)
                 for name, value in values.items():
                     setattr(applied, name, value)
@@ -379,10 +398,25 @@ class ModelWorkflow:
         deleted it meanwhile, and nothing is sent. A delete runs no workflow
         check (follow-up ``delete-no-workflow-check``), as a resource's does
         not; the route authorizes it (``scoped_rbac.ninja.rbac_load``)."""
+        self._delete_checked(request, instance=instance, delete=delete)
+
+    def _delete_checked(
+        self,
+        request,
+        *,
+        instance: Model,
+        delete: Callable[[], object] | None = None,
+        check_stored: Callable[[Model], None] | None = None,
+    ) -> None:
+        """`delete_checked`, with `check_stored` (`delete`'s object check)
+        run on the row once it is read again and locked, in the delete's
+        transaction, before it is deleted."""
         db = router.db_for_write(self.model, instance=instance)
         pk = instance.pk
         with acting_as(request_actor(request)), transaction.atomic(using=db):
             self._lock_current(instance, db)
+            if check_stored is not None:
+                check_stored(instance)
             (instance.delete if delete is None else delete)()
             scrud_post_delete.send(
                 sender=self.model,
@@ -418,13 +452,24 @@ class ModelWorkflow:
            writes (its ``rbac_context``; the default ``""`` when it names
            none) with `values` as the resource; for an update, the PUT in
            the contexts `values` writes (any, when it names none: the row
-           keeps its own), then on the stored row in its contexts
-           (``access.check_object_access``; a row in a reserved context is
-           missing). These run inside `covering`, so a grant conditioned on
-           ``scrud_workflow`` allows them, the workflow check deciding;
-        2. `save_checked`: the workflow check, the save, the post-save RBAC
-           check and the checked-body check, then ``scrud_post_save`` and
-           the workflow actions on commit.
+           keeps its own), before any lookup;
+        2. `save_checked`, in one transaction: for an update, the row read
+           again and locked (``select_for_update``; ``ObjectNotFound`` when
+           it is gone) and, on that stored row, the PUT in its contexts
+           (``access.check_object_access``: ``AccessDenied``, or
+           ``ObjectNotFound`` for a row the user may not read or one in a
+           reserved context); then the workflow check, the save, the
+           post-save RBAC check and the checked-body check, then
+           ``scrud_post_save`` and the workflow actions on commit.
+
+        The RBAC checks run inside `covering`, so a grant conditioned on
+        ``scrud_workflow`` allows them, the workflow check deciding. The
+        object check reads the row as stored, never `instance` as passed: a
+        route that changed `instance` (its ``rbac_context``, say) before the
+        call, or passes one read before another write moved the row, is
+        checked on where the row is, and `instance` is given the stored
+        values before the save (`save_checked`), so `values` are all the
+        write changes.
 
         Every check reads a copy of `request` whose method is ``"POST"`` (a
         create) or ``"PUT"`` (an update), as scoped-rbac's post-save check
@@ -449,59 +494,78 @@ class ModelWorkflow:
         object."""
         if api_label is not None:
             check_api_label(api_label)
-        method = COVERED_LIST_METHOD if instance is None else COVERED_ITEM_METHOD
+        item = instance is not None
         checked = copy.copy(request)
-        checked.method = method
+        checked.method = COVERED_ITEM_METHOD if item else COVERED_LIST_METHOD
         labelled = (
             contextlib.nullcontext() if api_label is None else serving_as(api_label)
         )
         with labelled:
             resolve_user(checked)
-            with self.covering(checked, item=instance is not None):
-                self._authorize(checked, instance=instance, values=values)
-            return self.save_checked(
+            with self.covering(checked, item=item):
+                self._authorize_request(checked, item=item, values=values)
+            return self._save_checked(
                 checked,
                 instance=instance,
                 values=values,
                 save=save,
                 queryset=queryset,
+                check_stored=self._stored_check(checked) if item else None,
             )
 
-    def _authorize(
-        self, request, *, instance: Model | None, values: Mapping[str, Any]
+    def _authorize_request(
+        self, request, *, item: bool, values: Mapping[str, Any]
     ) -> None:
-        """`write`'s RBAC check of `request` (already a POST or a PUT), as
-        ``tests.own_models``' create (``authorize_write``) and update
-        (``rbac_load`` with ``post_save_checked``) make it."""
+        """`write`'s request-level RBAC check of `request` (already a POST
+        or a PUT), before any lookup, as ``tests.own_models``' create
+        (``authorize_write``) and update (``rbac_load`` with
+        ``post_save_checked``, whose object check is `_stored_check`'s) make
+        it."""
         body = access.contexts_body(dict(values))
         contexts = access.call_contexts_from(
             default_contexts_from,
             body,
             where=f"{request.method} of {self.iri}",
         )
-        if instance is None:
+        if not item:
             authorize_write(request, self.iri, contexts, access.body_mapping(body))
             return
-        permission = Permission(access.action_iri_for(request.method), self.iri)
         contexts, resource, written = access.request_contexts(
             request.method, body, contexts, put_keeps_context=True
         )
-
-        def stored():
-            if access.stored_in_reserved_context(instance):
-                raise access.ObjectNotFound()
-            return instance
-
-        _, contexts_for = self._governing()
-        access.authorized_object(
+        access.authorize_request(
             request,
-            permission,
-            stored,
-            contexts_for,
-            contexts=contexts,
-            resource=resource,
+            self._permission(request),
+            contexts,
+            resource,
+            list_request=False,
             written=written,
         )
+
+    def _permission(self, request) -> Permission:
+        """The permission `request`'s method asks on the IRI."""
+        return Permission(access.action_iri_for(request.method), self.iri)
+
+    def _stored_check(self, request) -> Callable[[Model], None]:
+        """The object check of `request` (an item's PUT or DELETE), as
+        ``scoped_rbac.ninja.rbac_load`` makes it after its lookup, for
+        `_save_checked` and `_delete_checked` to run on the row they have
+        read again and locked, in the write's transaction:
+        ``access.ObjectNotFound`` for a row in a reserved context, else
+        ``access.check_object_access`` in its contexts (the governing
+        ``contexts_for``), inside `covering`."""
+        permission = self._permission(request)
+
+        def check(stored: Model) -> None:
+            if access.stored_in_reserved_context(stored):
+                raise access.ObjectNotFound()
+            _, contexts_for = self._governing()
+            with self.covering(request, item=True):
+                access.check_object_access(
+                    request, permission, stored, contexts_for(stored)
+                )
+
+        return check
 
     def delete(
         self,
@@ -513,10 +577,14 @@ class ModelWorkflow:
     ) -> None:
         """Delete `instance` from any ninja route, with the checks a scrud
         own-model route's DELETE applies: the user resolved, the RBAC check
-        of a DELETE (``http.DELETE`` on the IRI, then on the row in its
-        contexts: ``access.AccessDenied``, or ``ObjectNotFound`` for a row
-        the user may not read, untranslated, as `write` raises them), then
-        `delete_checked`. No workflow check: a delete runs none, as an
+        of a DELETE (``http.DELETE`` on the IRI, before any lookup), then
+        `delete_checked`, in whose transaction the row is read again and
+        locked and the DELETE checked on that stored row in its contexts
+        (``access.AccessDenied``, or ``ObjectNotFound`` for a row the user
+        may not read, one in a reserved context or one gone, untranslated,
+        as `write` raises them) before it is deleted: never on `instance`
+        as passed, which a route may have changed, or read before another
+        write moved the row. No workflow check: a delete runs none, as an
         own-model or resource delete does not (follow-up
         ``delete-no-workflow-check``, decided). The checks read a copy of
         `request` whose method is ``"DELETE"``; with `api_label`, the
@@ -532,17 +600,20 @@ class ModelWorkflow:
         )
         with labelled:
             resolve_user(checked)
-            permission = Permission(access.action_iri_for("DELETE"), self.iri)
-
-            def stored():
-                if access.stored_in_reserved_context(instance):
-                    raise access.ObjectNotFound()
-                return instance
-
-            _, contexts_for = self._governing()
             with self.covering(checked, item=True):
-                access.authorized_object(checked, permission, stored, contexts_for)
-            self.delete_checked(checked, instance=instance, delete=delete)
+                access.authorize_request(
+                    checked,
+                    self._permission(checked),
+                    [access.SOME_CONTEXT],
+                    list_request=False,
+                    written=False,
+                )
+            self._delete_checked(
+                checked,
+                instance=instance,
+                delete=delete,
+                check_stored=self._stored_check(checked),
+            )
 
 
 def _concrete_field(model: type[Model], name: str):
