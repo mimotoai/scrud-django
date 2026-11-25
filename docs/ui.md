@@ -92,8 +92,8 @@ versioned or not: a project with a single API needs no setting. The system
 check `scrud_django_ui.E003` is an error when the UI cannot bind:
 
 - several scrud APIs, one of them a version, and no `API_VERSION`: the UI
-  binds to none, and at runtime it never picks a version by trying each, so
-  a type only a version serves has no page;
+  binds to **no API** (its pages answer 404 and its embeds refuse), rather
+  than guess among them, an unversioned one beside the version included;
 - an `API_VERSION` that names no version the URLconf routes exactly once
   (a typo, or a version routed under several namespaces, which
   `scrud_django.E014` reports): the UI binds to **no API**. Its pages answer

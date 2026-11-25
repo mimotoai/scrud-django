@@ -422,3 +422,42 @@ def test_ui_writes_carry_the_ui_version(admin, served, received):
         OutboxEvent.objects.order_by("pk").values_list("api_label", flat=True)
     )
     assert labels == ["v2", "v2"]
+
+
+@pytest.mark.django_db
+@BESIDE_URLS
+def test_no_ui_version_among_versions_serves_no_api(admin, beside_served):
+    """Several scrud APIs, one of them a version, and no ``API_VERSION``:
+    the UI binds to no API, never guessing the unversioned one beside the
+    version (``scrud_django_ui.E003`` reports it)."""
+    from scrud_django.ui.branches.selection import api_base
+    from scrud_django.ui.conf import NO_API, ui_api, ui_version
+
+    assert ui_api() is NO_API
+    assert ui_namespace() is None
+    assert ui_version() is None
+    for path in ("/partner-profiles/", "/partner-profiles/7/", "/folders/"):
+        assert admin.get(path).status_code == 404, path
+    assert embed._resolve("/plain/partner-profiles/7/") is None
+    with pytest.raises(NoReverseMatch):
+        embed.api_url("partner-profiles")
+    with pytest.raises(NoReverseMatch):
+        api_base()
+    [error] = _e003()
+    assert "'plain-beside'" in error.msg and "'scrud-beside'" in error.msg
+    assert "binds to no API" in error.msg, error.msg
+    assert "'beside'" in error.hint, error.hint
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.two_ninja_apis_urls")
+def test_several_unversioned_apis_keep_the_first_that_reverses():
+    """Several unversioned APIs and no version: no ``API_VERSION`` to name,
+    so the UI keeps the lookup it had before versions."""
+    from scrud_django.ui.conf import ui_api, ui_route_name
+
+    assert ui_api() is None
+    assert ui_route_name("partner-profiles", "list") == (
+        "ninja-a:partner-profiles-list"
+    )
+    assert _e003() == []

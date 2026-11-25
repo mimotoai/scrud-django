@@ -271,6 +271,27 @@ def test_a_type_route_of_a_nested_version_is_its_full_name():
     assert api_route_name("todo-items", "list", request=top) is None
 
 
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+def test_a_type_route_of_a_nested_unversioned_api_is_its_full_name():
+    """A request an unversioned API serves two includes deep (``a:b:inner``)
+    finds the API's route at its full name, as Django reverses it, and
+    `api_reverse` reverses it."""
+    from scrud_django.core.urls import api_reverse, api_route_name
+
+    request = resolved_request("/a/b/api/todos/")
+    assert request.resolver_match.namespace == "a:b:inner"
+    assert api_route_name("todos", "list", request=request) == ("a:b:inner:todos-list")
+    assert api_route_name("todos", "detail", request=request) == (
+        "a:b:inner:todos-detail"
+    )
+    assert api_reverse("todos", "list", request=request) == "/a/b/api/todos/"
+    assert api_reverse("todos", "detail", args=["7"], request=request) == (
+        "/a/b/api/todos/7/"
+    )
+    assert api_route_name("partner-profiles", "list", request=request) is None
+
+
 @pytest.mark.drf
 @pytest.mark.urls("tests.drf_and_ninja_urls")
 def test_a_link_from_a_drf_route_stays_on_drf():

@@ -86,9 +86,9 @@ def api_route_name(
     Given a `request` an API serves (`serving_api_namespace`: resolved in a
     noted namespace, DRF's included, outside any), that API's route alone is
     looked for (R5): an answer it computes links to its own routes, never
-    another API's (``None`` when it has none); a version's, at the full
-    namespace the request was resolved in (``x:scrud-v2:<slug>-<kind>`` for
-    a request at ``/x/v2/...``). A request no API serves (a
+    another API's (``None`` when it has none), at the full namespace the
+    request was resolved in, outer ones included (``x:scrud-v2:<slug>-<kind>``
+    for a request at ``/x/v2/...``). A request no API serves (a
     UI page's, the studio's, or one not resolved) looks as without one, or
     in `namespace` when given.
 
@@ -103,22 +103,20 @@ def api_route_name(
 
     A name found is only where the route is: whether its view is one scrud
     built is its mark's to say (`scrud_django.core.types.route_authorization`).
-    A namespace an outer ``include`` nests an unversioned API's in is not
-    looked in. ``ValueError`` for another `kind`."""
+    Without a request an API serves, a namespace an outer ``include``
+    nests an unversioned API's in is not looked in. ``ValueError`` for
+    another `kind`."""
     if kind not in ROUTE_KINDS:
         raise ValueError(f"api_route_name: {kind!r} is not one of {ROUTE_KINDS}.")
     name = f"{slug}-{kind}"
     args = ("key",) if kind == "detail" else ()
     serving = serving_api_namespace(request)
     if serving is not _NO_API:
-        if serving is None:
-            qualified = name
-        elif version_for_namespace(serving) is not None:
-            # A version's routes are named in the full namespace the request
-            # was resolved in, outer ones included (``x:scrud-v2``).
-            qualified = f"{request.resolver_match.namespace}:{name}"
-        else:
-            qualified = f"{serving}:{name}"
+        # An API's routes are named in the full namespace the request was
+        # resolved in, outer ones included (``x:scrud-v2``, ``a:b:inner``).
+        qualified = (
+            name if serving is None else f"{request.resolver_match.namespace}:{name}"
+        )
         return qualified if _reverses(qualified, args) else None
     if namespace:
         try:

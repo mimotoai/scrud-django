@@ -51,11 +51,6 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `first_absolute_reverse` log at ERROR on `scrud_django.urls` and raise
   `NoReverseMatch`, rather than trying the bare name and every other API's
   namespace.
-* **`api_route_name` and `api_reverse` find a version's routes at its full
-  namespace.** Given a request a version serves under an outer namespace
-  (`/x/v2/...`, resolved in `x:scrud-v2`), they answer
-  `x:scrud-v2:<slug>-<kind>` and its path, where they answered `None` and
-  raised `NoReverseMatch`.
 * **The UI's and `absolute_reverse`'s last-resort fallbacks never pick a
   version's namespace.** A reverse with no request, or for a request no API
   serves, tries the other noted namespaces as before, but never a
@@ -101,8 +96,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
   through and links into. Unset, the UI binds to the one scrud API the
   URLconf routes. An `API_VERSION` that names no version the URLconf routes
-  exactly once (a typo, or a version routed under several namespaces), or a
-  `SCRUD_UI` that is not a mapping, binds the UI to no API: its pages answer
+  exactly once (a typo, or a version routed under several namespaces), a
+  `SCRUD_UI` that is not a mapping, or several APIs, one a version, with no
+  `API_VERSION`, bind the UI to no API: its pages answer
   404 and its embeds refuse, never reading through another API. The UI
   looks for a type's routes with `scrud_django.ui.conf.ui_route_name` and
   `ui_reverse`; `ui_api()` gives the binding that `ui_namespace()` and
@@ -147,6 +143,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Changed
 
+* **Several scrud APIs, one of them a version, and no
+  `SCRUD_UI["API_VERSION"]` bind the UI to no API.** Its pages answer 404
+  and its embeds refuse, where it read through the first unversioned API
+  that routed a type (`scrud_django_ui.E003` reports the setup). One scrud
+  API, or several unversioned ones only, keep their behaviour.
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).
@@ -162,6 +163,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Fixed
 
+* **`api_route_name` and `api_reverse` find a nested API's routes.** Given
+  a request an API serves under an outer namespace (`/x/v2/...` in
+  `x:scrud-v2`, or an unversioned API in `a:b:inner`), they answer the name
+  in the full namespace the request was resolved in
+  (`x:scrud-v2:<slug>-<kind>`) and its path, where they answered `None` and
+  raised `NoReverseMatch`. An API outside any outer namespace is unchanged.
 * **An API under an outer namespace serves its HTTP Schema Resources and
   docs** (follow-up `ninja-hsr-link-targets`), versioned or not:
   `path("v1/", include(([path("api/", api.urls)], "v1")))` no longer

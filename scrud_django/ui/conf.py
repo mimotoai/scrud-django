@@ -4,11 +4,11 @@ studio read through that version and link into it alone (`ui_api`).
 
 Unset, the UI binds to the one scrud API the URLconf routes, so a project
 with a single API needs no setting. An ``API_VERSION`` that names no
-version the URLconf routes exactly once (a typo among them), or a
-``SCRUD_UI`` that is not a mapping, binds it to no API (`NO_API`): its
-pages answer 404 and its embeds refuse, never reading through another API
-(``scrud_django_ui.E003``). Several scrud APIs, one of them a version, with
-no ``API_VERSION``, bind it to none of the versions (E003). Several
+version the URLconf routes exactly once (a typo among them), a
+``SCRUD_UI`` that is not a mapping, and several scrud APIs, one of them a
+version, with no ``API_VERSION``, bind it to no API (`NO_API`): its pages
+answer 404 and its embeds refuse, never reading through another API
+(``scrud_django_ui.E003``). Several
 unversioned APIs keep the lookup they had before versions: a type's route
 is the first one that reverses (``API_VERSION`` names a version, so it
 cannot choose between them). The UI looks for a type's routes with
@@ -140,10 +140,11 @@ def ui_api():
       namespaces (``scrud_django.E014``). Never another API.
     * Unset: the one scrud API the URLconf routes (`routed_apis`), its
       version ``None`` when unversioned (its namespace ``None`` when it is
-      DRF's, outside any namespace); ``None`` when it routes none or
-      several (``scrud_django_ui.E003`` when one of them is a version): the
+      DRF's, outside any namespace). `NO_API` when it routes several, one
+      of them a version (``scrud_django_ui.E003``): never a guess among
+      them. ``None`` when it routes none, or several unversioned ones: the
       UI then looks for each route as before versions, the first that
-      reverses outside the versions, which only binding names.
+      reverses.
     * `NO_API` for a ``SCRUD_UI`` that is not a mapping (E003)."""
     found = ui_settings()
     if not isinstance(found, Mapping):
@@ -151,6 +152,8 @@ def ui_api():
     label = found.get("API_VERSION")
     apis = routed_apis()
     if label is None:
+        if len(apis) > 1 and any(routed is not None for _, routed in apis):
+            return NO_API
         if len(apis) != 1:
             return None
         full, routed = apis[0]
@@ -176,8 +179,9 @@ def ui_namespace() -> str | None:
     """The full namespace (``outer:inner``) of the API the UI binds to
     (`ui_api`), which its reverses are made within. ``None`` when the one
     API is DRF's (outside any namespace), when none is decided (several
-    APIs and no setting: the UI then looks for each route as it did before
-    versions, the first that reverses) and when the UI binds to no API
+    unversioned APIs and no setting: the UI then looks for each route as it
+    did before versions, the first that reverses) and when the UI binds to
+    no API
     (`NO_API`: `ui_route_name` then finds none)."""
     bound = ui_api()
     return bound[0] if isinstance(bound, tuple) else None

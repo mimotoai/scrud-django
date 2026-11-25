@@ -209,8 +209,8 @@ def check_ui_api_version(app_configs, **kwargs):
     API version where it must (`scrud_django.ui.conf.ui_api`): ``SCRUD_UI``
     is not a mapping (the UI binds to no API); the URLconf routes several
     scrud APIs, one of them a version, and ``SCRUD_UI`` names no
-    ``API_VERSION`` (which one the UI's pages, embeds and prefixes read
-    through would be the first to reverse); ``API_VERSION`` names no version
+    ``API_VERSION`` (the UI binds to no API rather than guess);
+    ``API_VERSION`` names no version
     the URLconf routes, or one it routes under several namespaces
     (``scrud_django.E014``; the UI binds to no API); or the version the UI
     binds to does not serve one of the UI's own types
@@ -250,8 +250,8 @@ def check_ui_api_version(app_configs, **kwargs):
                     "The UI app binds to one scrud API, and the URLconf routes "
                     f"{len(apis)}: "
                     + ", ".join(_described(full, label) for full, label in apis)
-                    + ". Its pages, embeds and branch prefixes would read "
-                    "through whichever routes a type first.",
+                    + ". With no API_VERSION among versions it binds to no "
+                    "API: its pages, embeds and branch prefixes answer 404.",
                     hint=_unset_hint(once, several),
                     id=UI_API_VERSION_ID,
                 )
