@@ -933,7 +933,9 @@ def _property_types(schema, root=None, *, _path=(), _seen=()):
     root = schema if root is None else root
     found = {}
     properties = schema.get("properties") if isinstance(schema, dict) else None
-    for name, sub in (properties or {}).items():
+    if not isinstance(properties, dict):
+        properties = {}
+    for name, sub in properties.items():
         path = (*_path, name)
         if name == "rbac_context":
             found[".".join(path)] = _json_type(sub)
@@ -956,15 +958,31 @@ def _json_type(sub):
     if kind is None:
         kind = sorted(
             str(option.get("type")) if isinstance(option, dict) else "None"
-            for option in sub.get("anyOf") or ()
+            for option in _listed(sub.get("anyOf"))
         )
     elif isinstance(kind, list):
         kind = sorted(str(option) for option in kind)
     return kind if isinstance(kind, str) else str(kind)
 
 
+def _listed(value):
+    """`value` when it is a list (a keyword's subschemas), else nothing."""
+    return value if isinstance(value, list) else ()
+
+
 class _UnreadableSchema(Exception):
-    """A document the check cannot read; its message says why."""
+    """A document the check cannot read; its message says why. `hint`
+    says what to fix."""
+
+    hint = (
+        "Register a JSON Schema (a dict, its JSON text, or a callable "
+        "returning one that does not need the database)."
+    )
+
+    def __init__(self, message, hint=None):
+        super().__init__(message)
+        if hint is not None:
+            self.hint = hint
 
 
 def _subschemas(sub, root, seen):
@@ -982,11 +1000,17 @@ def _subschemas(sub, root, seen):
         for part in ref[2:].split("/"):
             part = part.replace("~1", "/").replace("~0", "~")
             if not isinstance(target, dict) or part not in target:
-                raise _UnreadableSchema(f"its $ref {ref!r} resolves to nothing")
+                raise _UnreadableSchema(
+                    f"its $ref {ref!r} resolves to nothing",
+                    hint=(
+                        "Fix the $ref so it points at a definition in the "
+                        "same document."
+                    ),
+                )
             target = target[part]
         yield from _subschemas(target, root, (*seen, ref))
     for keyword in ("allOf", "anyOf", "oneOf"):
-        for wrapped in sub.get(keyword) or ():
+        for wrapped in _listed(sub.get(keyword)):
             yield from _subschemas(wrapped, root, seen)
 
 
@@ -1016,7 +1040,14 @@ def _placement(document):
         raise _UnreadableSchema(
             f"it is a {type(schema).__name__}, not a JSON Schema object"
         )
-    return _property_types(schema)
+    try:
+        return _property_types(schema)
+    except _UnreadableSchema:
+        raise
+    except Exception as error:  # a backstop: a check never crashes
+        raise _UnreadableSchema(
+            f"reading it raised {type(error).__name__}: {error}"
+        ) from error
 
 
 def rbac_context_placements(routed, problems=None):
@@ -1024,7 +1055,7 @@ def rbac_context_placements(routed, problems=None):
     (`_property_types`) of the input schema (else schema) of each of the
     versions in `routed` that registered one: ``{iri: {label: {path:
     type}}}``. A document that cannot be read is left out and appended to
-    `problems` as ``(iri, label, reason)``; without `problems` it raises
+    `problems` as ``(iri, label, reason, hint)``; without `problems` it raises
     `_UnreadableSchema`."""
     from scrud_django.core import documents
 
@@ -1039,7 +1070,7 @@ def rbac_context_placements(routed, problems=None):
                 except _UnreadableSchema as error:
                     if problems is None:
                         raise
-                    problems.append((iri, label, str(error)))
+                    problems.append((iri, label, str(error), error.hint))
         if placed:
             result[iri] = placed
     return result
@@ -1071,16 +1102,13 @@ def check_rbac_context_versions(app_configs, **kwargs):
     errors = []
     problems = []
     placements = rbac_context_placements(routed, problems)
-    for iri, label, reason in problems:
+    for iri, label, reason, hint in problems:
         errors.append(
             checks.Error(
                 f"The input schema (or schema) of the type {iri} in the API "
                 f"version {label!r} cannot be read, so its rbac_context "
                 f"placement cannot be checked: {reason}.",
-                hint=(
-                    "Register a JSON Schema (a dict, its JSON text, or a "
-                    "callable returning one that does not need the database)."
-                ),
+                hint=hint,
                 obj=iri,
                 id="scrud_django.E018",
             )

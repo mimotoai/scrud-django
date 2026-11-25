@@ -278,3 +278,44 @@ def test_the_two_nullable_forms_are_not_reported(served):  # noqa: F811
                 context=v1.context,
                 input_schema=v1.input_schema,
             )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"type": "object", "properties": ["rbac_context"]},
+        {"type": "object", "properties": {"a": {"anyOf": True}}},
+        {"type": "object", "properties": {"a": {"allOf": 3, "oneOf": None}}},
+        {"type": "object", "properties": {"a": {"anyOf": [1, "x", True]}}},
+        {"type": "object", "properties": {"rbac_context": {"anyOf": True}}},
+    ],
+)
+def test_a_malformed_schema_never_crashes_the_check(served, malformed):  # noqa: F811
+    with _v2_registers(input_schema=malformed):
+        errors = check_rbac_context_versions(None)
+    assert all(e.id == "scrud_django.E018" for e in errors), errors
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_the_backstop_turns_an_unexpected_exception_into_e018(served, monkeypatch):  # noqa: F811
+    from scrud_django import checks as module
+
+    def boom(schema, *args, **kwargs):
+        raise KeyError("odd")
+
+    monkeypatch.setattr(module, "_property_types", boom)
+    errors = check_rbac_context_versions(None)
+    assert {e.id for e in errors} == {"scrud_django.E018"}, errors
+    assert "KeyError" in errors[0].msg, errors[0].msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_broken_ref_has_a_hint_of_its_own(served):  # noqa: F811
+    broken = {"type": "object", "properties": {"m": {"$ref": "#/$defs/Missing"}}}
+    with _v2_registers(input_schema=broken):
+        (error,) = check_rbac_context_versions(None)
+    assert "$ref" in error.hint and "database" not in error.hint, error.hint
