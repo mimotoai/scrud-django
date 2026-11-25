@@ -412,13 +412,14 @@ def test_a_save_changing_a_field_the_policy_reads_beyond_the_values_is_refused(
         post.save()
         return post
 
-    with pytest.raises(CheckedBodyMismatch, match="other workflow transitions"):
+    with pytest.raises(CheckedBodyMismatch) as raised:
         workflow.write(
             _request(assign_role(WRITER, "a"), "post"),
             instance=post,
             values={"state": "published"},
             save=untitled,
         )
+    assert "other workflow transitions" in raised.value.diagnosis
     stored = Post.objects.get(pk=post.pk)
     assert (stored.state, stored.title) == ("draft", "t")
     assert received == []
@@ -637,10 +638,61 @@ def test_save_checked_takes_values_the_field_normalizes():
             event.save()
             return event
 
-        with pytest.raises(CheckedBodyMismatch, match=f"differs in {name}"):
+        with pytest.raises(CheckedBodyMismatch) as raised:
             EVENT_WORKFLOW.save_checked(
                 _request(_event_writer(), "put"),
                 instance=event,
                 values=values,
                 save=drifted,
             )
+        assert f"differs in {name}" in raised.value.diagnosis
+
+
+@pytest.mark.django_db
+@EVENTS
+def test_the_legacy_event_route_answers_each_refusal_its_own_status(
+    client, monkeypatch, caplog
+):
+    # A row the user may not read is a 404, not every AccessError a 403; a
+    # save writing other than it checked is the route's 500, its diagnosis
+    # logged and never answered.
+    from tests.legacy_events_urls import EVENT
+
+    from .models import Event
+
+    client.force_login(_event_writer())
+    with transitions.checked_save(Event):
+        hidden = Event.objects.create(title="t", rbac_context="b")
+    response = client.post(
+        f"/events/{hidden.pk}/", {"title": "u"}, content_type="application/json"
+    )
+    assert response.status_code == 404, response.content
+    assert response.json()["error"] == "not_found"
+    client.force_login(assign_role({"http.GET": [EVENT], "http.POST": [EVENT]}, "a"))
+    response = client.post(
+        f"/events/{_event().pk}/", {"title": "u"}, content_type="application/json"
+    )
+    assert response.status_code == 403, response.content
+    assert response.json()["error"] == "permission_denied"
+
+    client.force_login(_event_writer())
+    event = _event()
+    original = Event.save
+
+    def rewriting(self, *args, **kwargs):
+        self.title = "rewritten"
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Event, "save", rewriting)
+    with caplog.at_level(logging.ERROR):
+        response = client.post(
+            f"/events/{event.pk}/", {"title": "u"}, content_type="application/json"
+        )
+    assert response.status_code == 500, response.content
+    assert response.json() == {
+        "error": "checked_body_mismatch",
+        "message": CheckedBodyMismatch.default_detail,
+    }
+    assert "tests.Event" not in response.content.decode()
+    assert any("tests.Event" in r.getMessage() for r in caplog.records)
+    assert Event.objects.get(pk=event.pk).title == "t"

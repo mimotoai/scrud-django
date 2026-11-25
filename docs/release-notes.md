@@ -20,11 +20,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   transitions than the authorized ones: a `save` callable or a
   `Model.save` override changing what the policies read), it raises
   `scrud_django.exceptions.CheckedBodyMismatch` (500, code
-  `checked_body_mismatch`), rolls the write back and sends nothing. The
-  client gets its generic message as the problem's `detail` on either
-  front end; the full message, which names the model, the primary key, the
-  type IRI and the differing fields, is logged at ERROR on
-  `scrud_django.errors`. Before,
+  `checked_body_mismatch`), rolls the write back and sends nothing. Its
+  `detail`, `str()` and DRF's view of it (`as_drf`, DRF's own exception
+  handler) are its generic `default_detail`, which the client gets as the
+  problem's `detail` on either front end; its `diagnosis`, which names the
+  model, the primary key, the type IRI and the differing fields, is logged
+  once at ERROR on `scrud_django.errors` when scrud answers it. Before,
   it sent the recomputed decision (`checked` false) and logged a WARNING.
   What a checked save guarantees is that the checked values are saved,
   field by field as the field stores them, and that the transitions are the
@@ -69,13 +70,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `based_on` (an earlier API's declaration carried forward) with `add`,
   `add_routers`, `replace` and `remove`, and `deprecated`, `sunset`
   (timezone-aware `datetime`s; a `date` is `ImproperlyConfigured`),
-  `deprecation_link` and `sunset_link`. A stored type is served under a
+  `deprecation_link` and `sunset_link` (`ImproperlyConfigured` for a
+  link holding a CR, LF, `<` or `>`, an empty `urls_namespace` or one
+  with a `:`, and a namespace another label already uses). A stored type
+  is served under a
   slug of its own in a version with `TypeSpec.with_slug(slug)`. Links,
   HTTP Schema Resources and the service catalog stay in the version that
   serves the request, under any prefix and outer namespace. See the
   README's "Versioned APIs".
 * **`ApiContext`.** `scrud_django.ninja.versions.ApiContext`, the context a
-  router factory is called with: `version`, `urls_namespace`,
+  router factory is called with: `version`, `urls_namespace` (which a
+  version's context requires),
   `full_namespace()`, `reverse(...)`, `register_documents(...)`,
   `schema_link(iri)` and `context_link(iri)`; `full_namespace()` and
   `reverse(...)` read the URLconf in use, as Django's `reverse` does (a
@@ -117,9 +122,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `api_label` of `scrud_post_save` and `scrud_post_delete`: the label of the
   API version that carried the write (`None` for an unversioned API or
   server code; a hand-written route's own with `write(..., api_label=...)`),
-  for audit only. `write` and `delete` refuse an `api_label` that is not a
+  for audit only. A route's label is recorded apart from the serving label
+  (`scrud_django.core.versions.audit_as`, `audit_label`): it never switches
+  the lookups (slugs, hooks, the catalog) to the version it names. The
+  workflow actions a write schedules run, on commit, serving its version
+  and recording its label, even under `ATOMIC_REQUESTS`, so the saves they
+  make record it. `write` and `delete` refuse an `api_label` that is not a
   non-empty `str` of at most 64 characters (the outbox column's width) with
-  a `ValueError`, before any check.
+  a `ValueError`, before any check; `serving_as` refuses a label no
+  version could have.
 * **`OutboxEvent.api_label`.** The outbox records the label too. The
   migration `scrud_django_outbox.0002_outboxevent_api_label` adds the
   column: run `migrate`.

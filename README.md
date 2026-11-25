@@ -1019,9 +1019,10 @@ def _legacy_answer(status, write):
     """The legacy API's answer to `write()`: the post it returns as
     `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
     `ModelWorkflow.write` and ``.delete`` raise as the legacy body
-    ``{"error": <code>, "message": <str>}``. A server error's message (a
-    ``CheckedBodyMismatch`` names the model, the key, the type IRI and the
-    fields) is logged, and the client gets its generic ``default_detail``."""
+    ``{"error": <code>, "message": <str>}``. A server error is logged (a
+    ``CheckedBodyMismatch``'s ``diagnosis`` names the model, the key, the
+    type IRI and the fields), and the client gets its generic
+    ``default_detail``."""
     try:
         post = write()
     except access.AccessError as error:
@@ -1032,10 +1033,12 @@ def _legacy_answer(status, write):
     except ScrudException as error:
         # A workflow refusal (WorkflowTransitionError, the client's), or a
         # save that wrote what it did not check (CheckedBodyMismatch, a 500:
-        # the route's bug, whose message is for the server's log only).
+        # the route's bug, whose diagnosis is for the server's log only).
         message = str(error)
         if error.status_code >= 500:
-            logger.error("A legacy write failed: %s", message)
+            logger.error(
+                "A legacy write failed: %s", getattr(error, "diagnosis", message)
+            )
             message = error.default_detail
         return JsonResponse(
             {"error": error.default_code, "message": message},
@@ -1165,19 +1168,24 @@ def legacy_posts(workflow):
     `scrud_django.exceptions.CheckedBodyMismatch` (500, code
     `checked_body_mismatch`), the route's error, not the client's (see
     [Your own models with workflow](#your-own-models-with-workflow-ninja)).
-    Its message names the model, the primary key, the type IRI and the
+    Its `diagnosis` names the model, the primary key, the type IRI and the
     fields that differ (none when only the transitions differ): it is for
-    the server's log, not the client. scrud's own error handlers answer
-    its generic `default_detail` as the problem's `detail` and log the
-    message at ERROR on `scrud_django.errors`; the legacy routes above,
-    which answer in their own shape, log it and answer `default_detail`
-    the same way.
-* **The label.** With `api_label` the write is served as that label: its
-  decision, `scrud_post_save` (or `scrud_post_delete`) and outbox event carry
-  it, for audit (`"v0"` above). Without one, they carry the label of the
-  version serving the request, if any. A label is a non-empty `str` of at
-  most 64 characters, which the outbox's column holds; any other is a
-  `ValueError` before any check.
+    the server's log, not the client, and is kept apart: its `detail`,
+    `str()` of it and DRF's view of it (`as_drf`, DRF's own exception
+    handler) are the generic `default_detail`. scrud's own error handlers
+    answer `default_detail` as the problem's `detail` and log the
+    diagnosis at ERROR on `scrud_django.errors`, once; the legacy routes
+    above, which answer in their own shape, log `diagnosis` and answer
+    `default_detail` the same way.
+* **The label.** With `api_label` the write records that label: its
+  decision, `scrud_post_save` (or `scrud_post_delete`), outbox event and the
+  workflow actions it schedules carry it, for audit (`"v0"` above). Without
+  one, they carry the label of the version serving the request, if any. It
+  is an audit label only: the lookups (slugs, hooks, the catalog) still read
+  the version serving the request, never the one the label names
+  (`scrud_django.core.versions.audit_as`, beside `serving_as`). A label is a
+  non-empty `str` of at most 64 characters, which the outbox's column holds;
+  any other is a `ValueError` before any check.
 * Writes through `write` are checked saves: nothing is logged as skipping the
   workflow check. A model that versions govern is checked against the
   governing state, so `/v0/` decides a transition exactly as `/v1/` and

@@ -71,7 +71,7 @@ from scrud_django.core.decisions import (
     override_transition,
     snapshot_prior,
 )
-from scrud_django.core.versions import serving_label
+from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
     WorkflowPolicyInvalidError,
@@ -473,7 +473,7 @@ def _decision(type_iri, write, stored_pk, actor, prior, contexts_after, contexts
         proposed=write.proposed,
         contexts_after=contexts_after,
         contexts=contexts,
-        api_label=serving_label(),
+        api_label=audit_label(),
     )
 
 

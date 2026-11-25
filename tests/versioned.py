@@ -422,9 +422,10 @@ def _legacy_answer(status, write):
     """The legacy API's answer to `write()`: the post it returns as
     `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
     `ModelWorkflow.write` and ``.delete`` raise as the legacy body
-    ``{"error": <code>, "message": <str>}``. A server error's message (a
-    ``CheckedBodyMismatch`` names the model, the key, the type IRI and the
-    fields) is logged, and the client gets its generic ``default_detail``."""
+    ``{"error": <code>, "message": <str>}``. A server error is logged (a
+    ``CheckedBodyMismatch``'s ``diagnosis`` names the model, the key, the
+    type IRI and the fields), and the client gets its generic
+    ``default_detail``."""
     try:
         post = write()
     except access.AccessError as error:
@@ -435,10 +436,12 @@ def _legacy_answer(status, write):
     except ScrudException as error:
         # A workflow refusal (WorkflowTransitionError, the client's), or a
         # save that wrote what it did not check (CheckedBodyMismatch, a 500:
-        # the route's bug, whose message is for the server's log only).
+        # the route's bug, whose diagnosis is for the server's log only).
         message = str(error)
         if error.status_code >= 500:
-            logger.error("A legacy write failed: %s", message)
+            logger.error(
+                "A legacy write failed: %s", getattr(error, "diagnosis", message)
+            )
             message = error.default_detail
         return JsonResponse(
             {"error": error.default_code, "message": message},

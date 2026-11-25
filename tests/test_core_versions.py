@@ -11,6 +11,9 @@ from scrud_django.core import urls as core_urls
 from scrud_django.core import versions as versions_module
 from scrud_django.core.versions import (
     ApiVersion,
+    audit_as,
+    audit_label,
+    explicit_audit_label,
     register_version,
     serving_as,
     serving_label,
@@ -192,3 +195,100 @@ def test_a_call_while_the_urlconf_imports_answers_the_short_name(monkeypatch):
     monkeypatch.setattr(core_urls, "_full_cache", None)
     assert core_urls.full_namespace("inner") == "inner"
     assert core_urls._full_cache is None
+
+
+@pytest.mark.parametrize("namespace", ["", "a:scrud-v1", ":", None, 1])
+def test_a_namespace_that_is_empty_or_qualified_is_refused(namespace):
+    # A version's namespace is a short name: an empty one names no
+    # namespace, and a ":" would split it where `full_namespace` parses an
+    # outer include's (``rpartition(":")``).
+    with pytest.raises(ImproperlyConfigured, match="urls_namespace"):
+        ApiVersion("v1", namespace)
+
+
+@pytest.mark.parametrize("name", ["deprecation_link", "sunset_link"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://example.org/d\r\nX-Injected: 1",
+        "https://example.org/d\nnext",
+        "https://example.org/d\rnext",
+        "https://example.org/d>; rel=\"other\", <https://evil.example",
+        "<https://example.org/d",
+    ],
+)
+def test_a_link_that_would_break_its_header_is_refused(name, link):
+    # A Link target is written between "<" and ">" in a header: a CR or LF
+    # would fail every response of the version (BadHeaderError), an angle
+    # bracket would end the target early.
+    kwargs = {
+        "deprecated": datetime(2027, 1, 1, tzinfo=UTC),
+        "sunset": datetime(2027, 6, 30, tzinfo=UTC),
+        name: link,
+    }
+    with pytest.raises(ImproperlyConfigured, match=name):
+        ApiVersion("v1", "scrud-v1", **kwargs)
+
+
+def test_two_labels_may_not_share_a_namespace(clean_registry):
+    # Each namespace names one version: the second label's routes would be
+    # reversed in, and its requests served as, the first's.
+    register_version(ApiVersion("v1", "shared"))
+    with pytest.raises(ImproperlyConfigured, match="'shared'.*'v1'"):
+        register_version(ApiVersion("v2", "shared"))
+    assert list(versions()) == ["v1"]
+    # The same label again (a URLconf imported twice) still replaces.
+    register_version(ApiVersion("v1", "shared"))
+    assert version_for_namespace("shared").label == "v1"
+
+
+@pytest.mark.parametrize("label", ["V1", "v 1", "", "v/1", 1, "v" * 65])
+def test_serving_as_refuses_a_label_no_version_could_have(label):
+    with pytest.raises(ValueError, match="serving"):
+        with serving_as(label):
+            pass
+    assert serving_label() is None
+
+
+def test_the_audit_label_is_apart_from_the_serving_label():
+    # The label a write records (``api_label``) falls back to the serving
+    # label; an explicit one (``ModelWorkflow.write(api_label=...)``) is
+    # recorded without changing the label lookups read.
+    assert audit_label() is None
+    with serving_as("v1"):
+        assert audit_label() == "v1"
+        assert explicit_audit_label() is None
+        with audit_as("legacy V0"):
+            assert audit_label() == "legacy V0"
+            assert explicit_audit_label() == "legacy V0"
+            assert serving_label() == "v1"
+            with serving_as("v2"):
+                assert serving_label() == "v2"
+                assert audit_label() == "legacy V0"
+        assert audit_label() == "v1"
+    with audit_as("v0"):
+        assert serving_label() is None
+        assert audit_label() == "v0"
+        with audit_as(None):
+            assert audit_label() is None
+    assert audit_label() is None and explicit_audit_label() is None
+
+
+@pytest.mark.parametrize("label", ["v" * 65, "", 0])
+def test_audit_as_refuses_a_label_the_outbox_cannot_record(label):
+    with pytest.raises(ValueError, match="api_label"):
+        with audit_as(label):
+            pass
+    assert audit_label() is None
+
+
+def test_a_versioned_context_names_its_namespace():
+    from scrud_django.ninja.versions import ApiContext
+
+    with pytest.raises(ImproperlyConfigured, match="urls_namespace"):
+        ApiContext(version="v1", urls_namespace=None)
+    with pytest.raises(ImproperlyConfigured, match="urls_namespace"):
+        ApiContext(version="v1", urls_namespace="")
+    # Unversioned, None is a router built outside any API.
+    assert ApiContext(version=None, urls_namespace=None).urls_namespace is None
+    assert ApiContext(version="v1", urls_namespace="scrud-v1").version == "v1"

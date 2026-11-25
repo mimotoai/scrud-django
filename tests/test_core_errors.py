@@ -21,7 +21,7 @@ from safetydance_django.test import *  # noqa: F403, F401
 from scoped_rbac import access
 
 from scrud_django.core.errors import error_answer, parse_error_detail
-from scrud_django.drf.exceptions import scrud_exception_handler
+from scrud_django.drf.exceptions import as_drf, scrud_exception_handler
 from scrud_django.exceptions import (
     CheckedBodyMismatch,
     ContentFilterError,
@@ -190,6 +190,54 @@ def test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message
         (logged,) = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert logged.name == "scrud_django.errors"
         assert message in logged.getMessage()
+
+
+def test_a_checked_body_mismatch_carries_its_diagnosis_apart():
+    # Its diagnosis is the route's bug report: on `diagnosis` only. Its
+    # detail, str() and DRF's view of it (as_drf, a handler answering
+    # {"detail": str(e)}) are the generic default_detail.
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    error = CheckedBodyMismatch(message, checked={"state": "a"}, saved={"state": "b"})
+    assert error.diagnosis == message
+    assert str(error) == error.detail == CheckedBodyMismatch.default_detail
+    assert error.detail.code == "checked_body_mismatch"
+    assert error.get_full_details() == {
+        "message": CheckedBodyMismatch.default_detail,
+        "code": "checked_body_mismatch",
+    }
+    assert (error.checked, error.saved) == ({"state": "a"}, {"state": "b"})
+    wrapped = as_drf(error)
+    assert str(wrapped.detail) == CheckedBodyMismatch.default_detail
+    assert wrapped.status_code == 500
+    for internal in ("tests.Article", "tests://Article", "pk 7"):
+        assert internal not in str(error)
+        assert internal not in str(wrapped.detail)
+    # Without a diagnosis, the generic detail is it.
+    assert CheckedBodyMismatch().diagnosis == CheckedBodyMismatch.default_detail
+
+
+@pytest.mark.django_db
+def test_drfs_default_handler_answers_no_diagnosis(admin_login):
+    # A DRF project whose EXCEPTION_HANDLER is DRF's own (not scrud's)
+    # answers the wrapped error's detail.
+    from rest_framework.views import exception_handler
+
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    response = exception_handler(as_drf(CheckedBodyMismatch(message)), {})
+    assert response.status_code == 500
+    assert response.data == {"detail": CheckedBodyMismatch.default_detail}
+
+
+@pytest.mark.django_db
+def test_a_checked_body_mismatch_answered_twice_logs_once(admin_login, caplog):
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    error = CheckedBodyMismatch(message)
+    with caplog.at_level(logging.ERROR):
+        core_answer(error, admin_login)
+        drf_answer(error, admin_login)
+    logged = [r for r in caplog.records if r.name == "scrud_django.errors"]
+    assert len(logged) == 1, logged
+    assert message in logged[0].getMessage()
 
 
 @pytest.mark.parametrize("exc", [ValueError("x"), KeyError("k"), RuntimeError()])

@@ -55,7 +55,7 @@ from scrud_django.core.transitions import (
     log_overrides,
     transitions_between,
 )
-from scrud_django.core.versions import check_api_label, serving_as, serving_label
+from scrud_django.core.versions import audit_as, audit_label
 from scrud_django.core.workflow import Create, Update, authorizing_write
 from scrud_django.core.workflow import workflow_check as check_write
 from scrud_django.exceptions import CheckedBodyMismatch
@@ -463,7 +463,7 @@ class ModelWorkflow:
                 resource_type_uri=self.iri,
                 action="DELETE",
                 user=acting_user(),
-                api_label=serving_label(),
+                api_label=audit_label(),
             )
 
     def write(
@@ -522,10 +522,13 @@ class ModelWorkflow:
         Every check reads a copy of `request` whose method is ``"POST"`` (a
         create) or ``"PUT"`` (an update), as scoped-rbac's post-save check
         reads the method; `request` itself is left as it was. With
-        `api_label`, the write is served as that label (``serving_as``):
-        its decision, ``scrud_post_save`` and outbox event carry it, for
-        audit (a legacy API's ``"v0"``, say); without one, the label of the
-        API serving the request, if any.
+        `api_label`, the write records that label (``core.versions.audit_as``):
+        its decision, ``scrud_post_save``, outbox event and the workflow
+        actions it schedules carry it, for audit (a legacy API's ``"v0"``,
+        say); without one, the label of the API serving the request, if
+        any. It never changes the label the lookups read
+        (``serving_label``: slugs, hooks, the catalog), which stays the
+        serving API's.
 
         It raises what scrud's own-model routes raise for the same refusals,
         untranslated, for the route to answer in its own shapes: an RBAC
@@ -540,14 +543,12 @@ class ModelWorkflow:
         characters (``core.versions.MAX_LABEL_LENGTH``, which the outbox
         records) is a ``ValueError``, before any check. Returns the saved
         object."""
-        if api_label is not None:
-            check_api_label(api_label)
+        labelled = (
+            contextlib.nullcontext() if api_label is None else audit_as(api_label)
+        )
         item = instance is not None
         checked = copy.copy(request)
         checked.method = COVERED_ITEM_METHOD if item else COVERED_LIST_METHOD
-        labelled = (
-            contextlib.nullcontext() if api_label is None else serving_as(api_label)
-        )
         with labelled:
             resolve_user(checked)
             with self.covering(checked, item=item):
@@ -641,16 +642,15 @@ class ModelWorkflow:
         own-model or resource delete does not (follow-up
         ``delete-no-workflow-check``, decided). The checks read a copy of
         `request` whose method is ``"DELETE"``; with `api_label`, the
-        delete is served as that label (``scrud_post_delete`` carries
-        it; ``ValueError`` first, as `write` raises it, for one the outbox
+        delete records that label (``scrud_post_delete`` carries it), as
+        `write` records it, without changing the lookups' serving label
+        (``ValueError`` first, as `write` raises it, for one the outbox
         cannot record)."""
-        if api_label is not None:
-            check_api_label(api_label)
+        labelled = (
+            contextlib.nullcontext() if api_label is None else audit_as(api_label)
+        )
         checked = copy.copy(request)
         checked.method = "DELETE"
-        labelled = (
-            contextlib.nullcontext() if api_label is None else serving_as(api_label)
-        )
         with labelled:
             resolve_user(checked)
             with self.covering(checked, item=True):

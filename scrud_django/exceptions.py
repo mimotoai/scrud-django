@@ -1076,30 +1076,39 @@ class CheckedBodyMismatch(ScrudException):
     for diagnosis: they are not what is compared. The write is rolled back
     and nothing is sent. It is the route's error (its `save`, or a
     ``Model.save`` override, writing what was not checked), not the
-    client's: a 500, whose message names the model, the primary key, the
-    type IRI and the fields that differ (none when only the transitions
-    differ), not their values. The message is for the server's log:
-    `response_data`, which scrud's error handlers answer with (ninja's,
-    DRF's ``scrud_exception_handler`` and the UI's notices), logs it at
-    ERROR on ``scrud_django.errors`` and answers the generic
-    `default_detail` as the problem's ``detail``; a hand-written route
-    answering it in its own shape should do the same. ``str()`` of it is
-    the full message."""
+    client's: a 500.
+
+    Its `diagnosis` names the model, the primary key, the type IRI and the
+    fields that differ (none when only the transitions differ), not their
+    values: it is for the server's log, and is kept apart. Its ``detail``,
+    ``str()`` of it and DRF's view of it (``as_drf``, DRF's own exception
+    handler) are the generic `default_detail`, so a route answering
+    ``str(e)`` reveals nothing. `response_data`, which scrud's error
+    handlers answer with (ninja's, DRF's ``scrud_exception_handler`` and
+    the UI's notices), logs the diagnosis at ERROR on
+    ``scrud_django.errors``, once however often it is answered; a
+    hand-written route answering it in its own shape logs `diagnosis`
+    itself."""
 
     status_code = 500
     default_detail = "The save wrote other content than the workflow check authorized."
     default_code = "checked_body_mismatch"
     title = "Checked body mismatch"
 
-    def __init__(self, message=None, *, checked=None, saved=None):
-        super().__init__(message)
+    def __init__(self, diagnosis=None, *, checked=None, saved=None):
+        super().__init__()
+        self.diagnosis = self.default_detail if diagnosis is None else str(diagnosis)
         self.checked = checked
         self.saved = saved
+        self._logged = False
 
     def response_data(self, context):
-        """The problem with the generic `default_detail` as its ``detail``;
-        the message (the route's bug report) is logged at ERROR instead."""
-        errors_logger.error("Answered a 500 checked_body_mismatch: %s", self.detail)
-        data = super().response_data(context)
-        data["detail"] = self.default_detail
-        return data
+        """The problem, whose ``detail`` is the generic `default_detail`;
+        the `diagnosis` (the route's bug report) is logged at ERROR, the
+        first time only."""
+        if not self._logged:
+            self._logged = True
+            errors_logger.error(
+                "Answered a 500 checked_body_mismatch: %s", self.diagnosis
+            )
+        return super().response_data(context)

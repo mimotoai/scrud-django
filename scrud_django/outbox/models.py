@@ -1,6 +1,8 @@
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models
 
+from scrud_django.core.versions import MAX_LABEL_LENGTH
+
 
 class OutboxEvent(models.Model):
     """One write of a type ``SCRUD_OUTBOX["TYPES"]`` lists, stored in the
@@ -18,8 +20,10 @@ class OutboxEvent(models.Model):
     the actor's primary key as text, ``None`` when unknown; `content` the
     content written (``None`` for an own model's delete), `prior_content`
     the stored content before it (``None`` for a create or a delete).
-    `api_label` is the API version that carried the write (``"v1"``),
-    ``None`` for an unversioned API or server code, for audit only.
+    `api_label` is the API version that carried the write (``"v1"``, or a
+    route's audit label, ``core.versions.audit_label``), ``None`` for an
+    unversioned API or server code, for audit only; at most
+    ``core.versions.MAX_LABEL_LENGTH`` characters.
 
     `content` and `prior_content` are written with ``DjangoJSONEncoder``, so
     that an own model's state with dates, times, decimals or UUIDs is
@@ -33,7 +37,7 @@ class OutboxEvent(models.Model):
     user_id = models.CharField(max_length=255, null=True)
     content = models.JSONField(null=True, encoder=DjangoJSONEncoder)
     prior_content = models.JSONField(null=True, encoder=DjangoJSONEncoder)
-    api_label = models.CharField(max_length=64, null=True, blank=True)
+    api_label = models.CharField(max_length=MAX_LABEL_LENGTH, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     sent_at = models.DateTimeField(null=True)
 

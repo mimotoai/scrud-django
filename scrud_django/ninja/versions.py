@@ -33,8 +33,10 @@ class ApiContext:
     ``None`` for an unversioned API) and the short URL namespace its routes
     are named in (`urls_namespace`, ``scrud-v1``; an outer ``include`` may
     nest it, `full_namespace`). ``api()`` always names one; ``None`` is
-    only the context of a router built outside any API
+    only the context of an unversioned router built outside any API
     (``routers.type_router(spec)``: links reversed outside any namespace).
+    A version's context names its namespace (``ImproperlyConfigured``
+    otherwise): its links are reversed in it, never outside.
 
     An own-model router factory registers its type's schema and JSON-LD
     context with it (`register_documents`) and links to them
@@ -43,6 +45,14 @@ class ApiContext:
 
     version: str | None
     urls_namespace: str | None
+
+    def __post_init__(self):
+        if self.version is not None and not self.urls_namespace:
+            raise ImproperlyConfigured(
+                f"ApiContext(version={self.version!r}) needs the version's "
+                f"urls_namespace, not {self.urls_namespace!r}: its links are "
+                "reversed in it."
+            )
 
     def full_namespace(self) -> str:
         """The namespace the URLconf routes this API in, outer namespaces

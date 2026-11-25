@@ -437,3 +437,148 @@ def test_the_outbox_records_the_label(served, post_policy, writer, settings):
         OutboxEvent.objects.order_by("pk").values_list("api_label", flat=True)
     )
     assert labels == ["v1", "v2"]
+
+
+@pytest.fixture
+def label_calls():
+    """`tests.workflow_actions.label_calls`, emptied before and after."""
+    from .workflow_actions import label_calls
+
+    label_calls.clear()
+    yield label_calls
+    label_calls.clear()
+
+
+def _nested_labels(received):
+    """The ``api_label`` each save the ``publish`` action made recorded
+    (`tests.workflow_actions.record_publish_labels`)."""
+    from .workflow_actions import NESTED_POLICY_TYPE
+
+    return [
+        sent["api_label"]
+        for sent in received
+        if sent.get("instance") is not None
+        and getattr(sent["instance"], "content", {}).get("resource_type")
+        == NESTED_POLICY_TYPE
+    ]
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_action_run_on_commit_serves_the_writes_label(
+    served,
+    post_policy,
+    writer,
+    received,
+    label_calls,
+    settings,
+    django_capture_on_commit_callbacks,
+):
+    # The publish action runs once the transaction commits: under
+    # ATOMIC_REQUESTS (as here, the test's transaction) that is after the
+    # version's serving_as has ended. It runs serving the write's label all
+    # the same, so its lookups are the version's and a save it makes
+    # records the label.
+    from scrud_django.core.versions import audit_label, serving_label
+
+    settings.SCRUD_WORKFLOW_ACTIONS = ["tests.workflow_actions.labelled_posts"]
+    for version in BASES:
+        path, etag = _draft(writer, version, "t")
+        received.clear()
+        label_calls.clear()
+        with django_capture_on_commit_callbacks(execute=True):
+            response = writer.put(
+                path,
+                _body(version, "t", "published"),
+                content_type="application/json",
+                HTTP_IF_MATCH=etag,
+            )
+            assert response.status_code == 200, response.content
+            assert serving_label() is None
+            assert label_calls == []
+        assert label_calls == [(version, version)]
+        assert _nested_labels(received) == [version]
+        assert serving_label() is None and audit_label() is None
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_action_run_on_commit_records_a_routes_audit_label(
+    served,
+    post_policy,
+    writer,
+    received,
+    label_calls,
+    settings,
+    django_capture_on_commit_callbacks,
+):
+    # The legacy route's write is labelled "v0" for audit: its action, run
+    # on commit, records "v0" and serves no version (v0 is none).
+    settings.SCRUD_WORKFLOW_ACTIONS = ["tests.workflow_actions.labelled_posts"]
+    with transitions.checked_save(Post):
+        post = Post.objects.create(title="t", state="draft", rbac_context="a")
+    with django_capture_on_commit_callbacks(execute=True):
+        response = writer.post(
+            f"/v0/posts/{post.pk}/",
+            {"state": "published"},
+            content_type="application/json",
+        )
+    assert response.status_code == 200, response.content
+    assert label_calls == [(None, "v0")]
+    assert _nested_labels(received) == ["v0"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_routes_api_label_is_recorded_without_changing_the_lookups(
+    served, post_policy, received, rf
+):
+    # write(api_label=...) and delete(api_label=...) label what the write
+    # records (its decision, its signal, its outbox row) only: the lookups
+    # (slugs, hooks, the catalog) still read the version serving the
+    # request, if any, never the one the label names.
+    from scrud_django.core.versions import serving_as, serving_label
+
+    from .versioned import POST_WORKFLOW
+
+    workflow = POST_WORKFLOW(version="v1")
+    user = assign_role({**WRITER, "http.DELETE": [POST]}, "a")
+
+    def request(method):
+        made = getattr(rf, method)("/v0/posts/")
+        made.user = user
+        made._dont_enforce_csrf_checks = True
+        return made
+
+    for serving, label in ((None, "v1"), ("v2", "v0")):
+        with transitions.checked_save(Post):
+            post = Post.objects.create(title="t", state="draft", rbac_context="a")
+        seen = []
+
+        def save(post=post, seen=seen):
+            seen.append(serving_label())
+            post.state = "published"
+            post.save()
+            return post
+
+        received.clear()
+        with serving_as(serving):
+            workflow.write(
+                request("post"),
+                instance=post,
+                values={"state": "published"},
+                save=save,
+                api_label=label,
+            )
+
+            def delete(post=post, seen=seen):
+                seen.append(serving_label())
+                post.delete()
+
+            workflow.delete(
+                request("delete"), instance=post, delete=delete, api_label=label
+            )
+        assert seen == [serving, serving]
+        saved, deleted = received
+        assert saved["decision"].api_label == saved["api_label"] == label
+        assert deleted["api_label"] == label

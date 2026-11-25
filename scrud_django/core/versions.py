@@ -1,7 +1,8 @@
 """The registry of the API versions a project serves (`ApiVersion`,
-`register_version`), and the label of the version serving the work in hand
-(`serving_as`, `serving_label`). No DRF here: the ninja and UI adapters call
-this."""
+`register_version`), the label of the version serving the work in hand
+(`serving_as`, `serving_label`), which the per-version lookups read, and the
+label the work's writes record for audit (`audit_as`, `audit_label`). No DRF
+here: the ninja and UI adapters call this."""
 
 import re
 import threading
@@ -21,6 +22,11 @@ LABEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 #: The longest label: the outbox records a write's label
 #: (``OutboxEvent.api_label``) in a column of this many characters.
 MAX_LABEL_LENGTH = 64
+
+#: What a header's ``Link`` target may not hold: a CR or LF (Django refuses
+#: the header, ``BadHeaderError``, on every response) or an angle bracket
+#: (which would end the ``<...>`` target early).
+_LINK_FORBIDDEN = re.compile(r"[\r\n<>]")
 
 
 def check_api_label(label) -> None:
@@ -43,7 +49,9 @@ class ApiVersion:
     (`deprecated`, then `sunset`: both timezone-aware ``datetime``s) and
     where it is explained (`deprecation_link`, `sunset_link`). A label
     matches `LABEL_PATTERN` and has at most `MAX_LABEL_LENGTH`
-    characters."""
+    characters; `urls_namespace` is a short name (non-empty, no ``:``, which
+    separates an outer ``include``'s namespace); a link holds no CR, LF,
+    ``<`` or ``>``. ``ImproperlyConfigured`` otherwise."""
 
     label: str
     urls_namespace: str
@@ -63,6 +71,23 @@ class ApiVersion:
                 f"API version label {label!r} must have at most "
                 f"{MAX_LABEL_LENGTH} characters."
             )
+        namespace = self.urls_namespace
+        if not isinstance(namespace, str) or not namespace or ":" in namespace:
+            raise ImproperlyConfigured(
+                f"API version {label!r}: urls_namespace {namespace!r} must be "
+                "a non-empty short namespace, without ':' (an outer include "
+                "names the namespaces around it)."
+            )
+        for name in ("deprecation_link", "sunset_link"):
+            link = getattr(self, name)
+            if link is not None and (
+                not isinstance(link, str) or not link or _LINK_FORBIDDEN.search(link)
+            ):
+                raise ImproperlyConfigured(
+                    f"API version {label!r}: {name} {link!r} must be a URL "
+                    "without CR, LF, '<' or '>' (it is written in a Link "
+                    "header)."
+                )
         for name in ("deprecated", "sunset"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, datetime):
@@ -124,7 +149,9 @@ _versions_lock = threading.Lock()
 def register_version(version: ApiVersion) -> None:
     """Register `version`, replacing one of its label with the same
     namespace (a URLconf imported twice); ``ImproperlyConfigured`` when the
-    label is registered for another namespace."""
+    label is registered for another namespace, or the namespace for another
+    label (a namespace names one version: its requests are served as it,
+    and links are reversed in it)."""
     with _versions_lock:
         earlier = _versions.get(version.label)
         if earlier is not None and earlier.urls_namespace != version.urls_namespace:
@@ -133,6 +160,17 @@ def register_version(version: ApiVersion) -> None:
                 f"namespace {earlier.urls_namespace!r}, not "
                 f"{version.urls_namespace!r}."
             )
+        for other in _versions.values():
+            if (
+                other.label != version.label
+                and other.urls_namespace == version.urls_namespace
+            ):
+                raise ImproperlyConfigured(
+                    f"The namespace {version.urls_namespace!r} is already "
+                    f"registered for the API version {other.label!r}, not "
+                    f"{version.label!r}: give each version a namespace of its "
+                    "own."
+                )
         _versions[version.label] = version
 
 
@@ -154,11 +192,29 @@ def version_for_namespace(short: str) -> ApiVersion | None:
 # ``None``: none (an unversioned API, or no request).
 _SERVING: ContextVar = ContextVar("scrud_serving_version", default=None)
 
+# The label the work's writes record (``audit_as``), when it is not the
+# serving one; ``None``: the serving label is recorded.
+_AUDIT: ContextVar = ContextVar("scrud_audit_label", default=None)
+
 
 @contextmanager
 def serving_as(label: str | None) -> Iterator[None]:
     """Name `label` (``None``: none) as the version serving the work run
-    inside, in this thread or task. It is reset however the block ends."""
+    inside, in this thread or task: the per-version lookups (slugs, hooks,
+    the catalog, documents, links) read it. It is reset however the block
+    ends. ``ValueError`` for a label no version could have (one not
+    matching `LABEL_PATTERN`, or longer than `MAX_LABEL_LENGTH`); a label
+    a write records for audit only is `audit_as`'s."""
+    if label is not None and not (
+        isinstance(label, str)
+        and LABEL_PATTERN.match(label)
+        and len(label) <= MAX_LABEL_LENGTH
+    ):
+        raise ValueError(
+            f"Cannot be serving {label!r}: an API version label matches "
+            f"{LABEL_PATTERN.pattern} and has at most {MAX_LABEL_LENGTH} "
+            "characters."
+        )
     token = _SERVING.set(label)
     try:
         yield
@@ -169,3 +225,33 @@ def serving_as(label: str | None) -> Iterator[None]:
 def serving_label() -> str | None:
     """The label `serving_as` names, else ``None``."""
     return _SERVING.get()
+
+
+@contextmanager
+def audit_as(label: str | None) -> Iterator[None]:
+    """Name `label` as the ``api_label`` the writes run inside record (their
+    ``WorkflowDecision``, ``scrud_post_save`` / ``scrud_post_delete`` and
+    outbox event), in this thread or task, without changing
+    `serving_label`, which the lookups read: a hand-written route's
+    ``"v0"`` (``ModelWorkflow.write(api_label=...)``). ``None``: the
+    serving label is recorded. ``ValueError`` (`check_api_label`) for one
+    the outbox cannot record. It is reset however the block ends."""
+    if label is not None:
+        check_api_label(label)
+    token = _AUDIT.set(label)
+    try:
+        yield
+    finally:
+        _AUDIT.reset(token)
+
+
+def explicit_audit_label() -> str | None:
+    """The label `audit_as` names, else ``None`` (not the serving one)."""
+    return _AUDIT.get()
+
+
+def audit_label() -> str | None:
+    """The ``api_label`` a write records: `audit_as`'s label, else
+    `serving_label`."""
+    explicit = _AUDIT.get()
+    return serving_label() if explicit is None else explicit

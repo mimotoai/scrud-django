@@ -31,7 +31,7 @@ from scrud_django.core.decisions import (
     snapshot_prior,
 )
 from scrud_django.core.signals import acting_user
-from scrud_django.core.versions import serving_label
+from scrud_django.core.versions import audit_label
 from scrud_django.workflow import WorkflowAmbiguousStateError
 
 # `WORKFLOW_ERRORS` is defined in `scrud_django.core.decisions` and stays
@@ -151,7 +151,7 @@ def transitions_between(
         proposed=proposed,
         contexts_after=contexts,
         contexts=entries,
-        api_label=serving_label(),
+        api_label=audit_label(),
     )
 
 

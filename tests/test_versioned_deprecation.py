@@ -212,3 +212,35 @@ def test_openapi_marks_a_deprecated_versions_operations(admin, served):
     new = _operations(admin.get("/new/openapi.json").json())
     assert new
     assert not any(operation.get("deprecated") for operation in new)
+
+
+@pytest.mark.django_db
+@DEPRECATED
+def test_every_refusal_of_a_deprecated_version_carries_the_headers(
+    admin, served, client
+):
+    # The refusals a client meets first (unauthenticated, forbidden, a
+    # malformed body, a body that is not JSON) are the version's answers
+    # too, and say so.
+    base = BASES["old"]
+    item_path = urlsplit(_created(admin, base)["Location"]).path
+    malformed = admin.post(
+        f"{base}todo-lists/", "{not json", content_type="application/json"
+    )
+    not_json = admin.post(f"{base}todo-lists/", {"title": "Chores"})
+    admin.logout()
+    unauthenticated = client.get(f"{base}todo-lists/")
+    client.force_login(User.objects.create(username="nobody"))
+    forbidden = client.get(item_path)
+    forbidden_post = client.post(f"{base}posts/", {}, content_type="application/json")
+
+    expected = {
+        malformed: 400,
+        not_json: 415,
+        unauthenticated: 401,
+        forbidden: 403,
+        forbidden_post: 403,
+    }
+    for response, status in expected.items():
+        assert response.status_code == status, (status, response.content)
+        _assert_deprecated(response)

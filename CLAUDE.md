@@ -127,7 +127,9 @@ router factories are called with; `ScrudNinjaAPI`, what `api()` returns;
 `serve_version`, which runs every route of a version under its serving
 label and adds its deprecation headers) and `scrud_django/core/versions.py`
 (the label registry, `ApiVersion`, and the serving label, `serving_as` /
-`serving_label`, which the core's per-version lookups read). A version's
+`serving_label`, which the core's per-version lookups read; a write records
+`audit_label`, a route's own `audit_as` label kept apart from it, else the
+serving one; on-commit workflow actions restore both). A version's
 namespace is `scrud-<label>`, and its links are reversed within its full
 namespace (`core.urls.full_namespace`, `versioned_namespace`; outer
 `include`s included), never falling back into another API's routes. The

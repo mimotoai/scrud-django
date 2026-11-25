@@ -606,8 +606,10 @@ def test_a_save_writing_other_than_the_checked_values_is_refused(
                     values={"state": "published"},
                     save=archived,
                 )
-    assert f"tests.Article pk {article.pk}" in str(raised.value)
-    assert "differs in state" in str(raised.value)
+    # The diagnosis is on `diagnosis`; str() is the generic detail.
+    assert f"tests.Article pk {article.pk}" in raised.value.diagnosis
+    assert "differs in state" in raised.value.diagnosis
+    assert str(raised.value) == CheckedBodyMismatch.default_detail
     assert raised.value.status_code == 500
     assert raised.value.saved["state"] == "archived"
     assert raised.value.checked["state"] == "published"
@@ -670,10 +672,11 @@ def test_a_save_writing_another_checked_value_in_the_same_state_is_refused(
         return article
 
     with django_capture_on_commit_callbacks(execute=True):
-        with pytest.raises(CheckedBodyMismatch, match="differs in title"):
+        with pytest.raises(CheckedBodyMismatch) as raised:
             workflow.save_checked(
                 request, instance=article, values={"title": "u"}, save=retitled
             )
+    assert "differs in title" in raised.value.diagnosis
     assert Article.objects.get(pk=article.pk).title == "t"
     assert calls == []
 
@@ -823,10 +826,11 @@ def test_an_own_model_override_whose_save_drifted_is_refused(
         return article
 
     with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
-        with pytest.raises(CheckedBodyMismatch, match="differs in state"):
+        with pytest.raises(CheckedBodyMismatch) as raised:
             workflow.save_checked(
                 request, instance=article, values={"state": "archived"}, save=bogus
             )
+    assert "differs in state" in raised.value.diagnosis
     assert reported == []
     assert [r for r in caplog.records if r.name == "scrud_django.workflow"] == []
     assert Article.objects.get(pk=article.pk).state == "draft"

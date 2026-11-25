@@ -7,6 +7,7 @@ from the values written."""
 
 import datetime
 import decimal
+import logging
 
 import ninja
 from django.http import JsonResponse
@@ -20,6 +21,12 @@ from scrud_django.ninja.entry import entry
 from .models import Event
 
 EVENT = "tests://Event"
+
+#: Each refusal's status, by scoped-rbac's ``AccessError.code``; any other
+#: (a reserved or invalid context in the body) is the client's 400.
+REFUSAL_STATUS = {"permission_denied": 403, "not_found": 404}
+
+logger = logging.getLogger(__name__)
 
 
 class EventIn(ninja.Schema):
@@ -61,13 +68,24 @@ def update_event(request, pk: int, payload: EventIn):
     try:
         saved = EVENT_WORKFLOW.write(request, instance=event, values=values, save=save)
     except access.AccessError as error:
-        return JsonResponse({"error": error.code, "message": error.message}, status=403)
+        return JsonResponse(
+            {"error": error.code, "message": error.message},
+            status=REFUSAL_STATUS.get(error.code, 400),
+        )
     except ScrudException as error:
+        # str() of a server error (CheckedBodyMismatch) is its generic
+        # detail; its diagnosis is for the log.
+        if error.status_code >= 500:
+            logger.error(
+                "A legacy event write failed: %s",
+                getattr(error, "diagnosis", str(error)),
+            )
         return JsonResponse(
             {"error": error.default_code, "message": str(error)},
             status=error.status_code,
         )
-    return JsonResponse(EventOut.from_orm(saved).model_dump(mode="json"))
+    body = EventOut.model_validate(saved, from_attributes=True)
+    return JsonResponse(body.model_dump(mode="json"))
 
 
 API = ninja.NinjaAPI(urls_namespace="legacy-events")
