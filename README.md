@@ -859,7 +859,16 @@ writes to governed models go through the workflow (see
   defaults, and for a hook bound to an object (a bound method) the same
   object or one equal to it by an `__eq__` of its own (a plain object
   built afresh is not); a hook with no code of its own (a
-  `functools.partial`, a callable object) matches only itself. A computed
+  `functools.partial`, a callable object) matches only itself. So for a
+  stored type served both unversioned and by a version, a hook built
+  afresh each time the URLconf is imported (a `functools.partial` or a
+  callable object, with or without an `__eq__`; a method bound to an
+  object without an `__eq__` of its own; a closure over a closure built
+  afresh) is `ImproperlyConfigured` when that URLconf is imported again in
+  the same process (a test's `urls` mark, say): define the hook once at
+  module level, in a module the URLconf imports, so both registrations
+  hold the same object, or, for a bound method, give its object an
+  `__eq__`. A computed
   type is registered per version and is exempt, and a type registered
   unversioned as one kind and by a version as the other is not checked
   (follow-up `versioned-kind-mismatch-with-unversioned`).
