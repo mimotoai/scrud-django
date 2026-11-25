@@ -543,10 +543,14 @@ def _governed_pre_save(sender, instance, raw=False, using=None, **kwargs):
         governed.iri,
         prior=None if stored is None else governed.state_of(stored),
         proposed=governed.state_of(instance),
-        contexts_before=[] if stored is None else governed.contexts_for(stored),
+        # Read as the workflow check reads them (contexts_of): a bare str
+        # is one context, and no str contexts fail the save.
+        contexts_before=(
+            [] if stored is None else contexts_of(governed.contexts_for, stored)
+        ),
         # In no context before or after: the settings default under None,
         # as the workflow check applies it (as for a resource).
-        contexts_after=list(governed.contexts_for(instance)),
+        contexts_after=contexts_of(governed.contexts_for, instance),
         stored_pk=None if stored is None else stored.pk,
     )
     setattr(instance, _PENDING, (governed.iri, found))

@@ -311,6 +311,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   an iterable of `str` (`None` items allowed, as scoped-rbac's
   `object_contexts` gives a nullable `rbac_context`), such as `[ctx, 5]`,
   whose non-`str` items the workflow check read as contexts no policy names.
+* **A save of a governed model that skipped the workflow check reads its
+  contexts as the check does.** A `contexts_for` giving a bare `str` is
+  logged in that one context, not one per character; one giving no `str`
+  contexts fails the save (`TypeError`), as one that raises does.
 * **`api_route_name` and `api_reverse` find a nested API's routes.** Given
   a request an API serves under an outer namespace (`/x/v2/...` in
   `x:scrud-v2`, or an unversioned API in `a:b:inner`), they answer the name

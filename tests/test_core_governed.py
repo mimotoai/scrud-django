@@ -256,6 +256,42 @@ def test_a_model_in_no_context_is_checked_under_the_default_policy(registry, cap
     )
 
 
+@pytest.mark.django_db
+def test_an_unchecked_save_in_a_bare_string_context_is_logged_there(registry, caplog):
+    # A contexts_for giving a bare str names one context for a save that
+    # skipped the workflow check too (contexts_of), as the workflow check
+    # and scoped-rbac read it: "ab", not "a" and "b", before and after.
+    govern(
+        Article,
+        ARTICLE,
+        state_of=article_state,
+        contexts_for=lambda obj: obj.rbac_context,
+    )
+    article = Article.objects.create(title="t", state="draft", rbac_context="ab")
+    article.state = "archived"
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
+        article.save()
+    found = warnings_logged(caplog)
+    assert len(found) == 1, found
+    assert found[0].startswith(
+        f"Saving tests.Article pk {article.pk} of tests://Article skipped the "
+        "workflow check, which it fails in context 'ab'"
+    )
+
+
+@pytest.mark.django_db
+def test_an_unchecked_save_whose_contexts_are_no_str_fails(registry):
+    # A contexts_for giving no str contexts fails the save that skipped the
+    # workflow check (a TypeError naming the model), as one that raises
+    # does: never logged in some other context.
+    article = Article.objects.create(title="t", state="draft", rbac_context="a")
+    govern(Article, ARTICLE, state_of=article_state, contexts_for=lambda obj: 5)
+    article.state = "archived"
+    with pytest.raises(TypeError, match="contexts_for of tests.Article gave int"):
+        article.save()
+    assert Article.objects.get(pk=article.pk).state == "draft"
+
+
 def test_contexts_of_reads_contexts_as_scoped_rbac_does():
     # A str is one context, an iterable of str its items; [None] (scoped-
     # rbac's object_contexts of a nullable rbac_context without a value)
