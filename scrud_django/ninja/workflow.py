@@ -55,7 +55,7 @@ from scrud_django.core.transitions import (
     log_overrides,
     transitions_between,
 )
-from scrud_django.core.versions import serving_as, serving_label
+from scrud_django.core.versions import check_api_label, serving_as, serving_label
 from scrud_django.core.workflow import Create, Update, authorizing_write
 from scrud_django.core.workflow import workflow_check as check_write
 from scrud_django.exceptions import CheckedBodyMismatch
@@ -443,7 +443,12 @@ class ModelWorkflow:
         subclass, ``HiddenWorkflowTransitionError`` for a requester who may
         not read the policy or the row), and a save that wrote other content
         than it checked ``CheckedBodyMismatch``. Nothing is saved or sent
-        then. Returns the saved object."""
+        then. An `api_label` that is not a non-empty ``str`` of at most 64
+        characters (``core.versions.MAX_LABEL_LENGTH``, which the outbox
+        records) is a ``ValueError``, before any check. Returns the saved
+        object."""
+        if api_label is not None:
+            check_api_label(api_label)
         method = COVERED_LIST_METHOD if instance is None else COVERED_ITEM_METHOD
         checked = copy.copy(request)
         checked.method = method
@@ -516,7 +521,10 @@ class ModelWorkflow:
         ``delete-no-workflow-check``, decided). The checks read a copy of
         `request` whose method is ``"DELETE"``; with `api_label`, the
         delete is served as that label (``scrud_post_delete`` carries
-        it)."""
+        it; ``ValueError`` first, as `write` raises it, for one the outbox
+        cannot record)."""
+        if api_label is not None:
+            check_api_label(api_label)
         checked = copy.copy(request)
         checked.method = "DELETE"
         labelled = (

@@ -658,8 +658,8 @@ urlpatterns = [
 ]
 ```
 
-* `version` is a label matching `^[a-z0-9][a-z0-9._-]*$`, unique in the
-  process. The version's URL namespace is `scrud-<version>` (`scrud-v1`)
+* `version` is a label matching `^[a-z0-9][a-z0-9._-]*$`, of at most 64
+  characters, unique in the process. The version's URL namespace is `scrud-<version>` (`scrud-v1`)
   unless `urls_namespace` names one. Declaring a label again with the same
   namespace rebuilds it (a URLconf imported twice, by `runserver`'s
   autoreload or a test's `urls` mark); with another namespace it is
@@ -924,8 +924,9 @@ Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/h
 ```
 
 * `deprecated` and `sunset` are timezone-aware datetimes (RFC 9745 has no
-  "deprecated, no date"); a `sunset` without `deprecated`, a `sunset` before
-  it, or a link without its date is `ImproperlyConfigured`. They need a
+  "deprecated, no date"); a `date`, a naive datetime, a `sunset` without
+  `deprecated`, a `sunset` before it, or a link without its date is
+  `ImproperlyConfigured`. They need a
   `version` (`TypeError`).
 * Two answers do not carry the headers, as no route of the version answers
   them: Django's 404 for a path under the version's prefix that matches none
@@ -1121,7 +1122,9 @@ def legacy_posts(workflow):
 * **The label.** With `api_label` the write is served as that label: its
   decision, `scrud_post_save` (or `scrud_post_delete`) and outbox event carry
   it, for audit (`"v0"` above). Without one, they carry the label of the
-  version serving the request, if any.
+  version serving the request, if any. A label is a non-empty `str` of at
+  most 64 characters, which the outbox's column holds; any other is a
+  `ValueError` before any check.
 * Writes through `write` are checked saves: nothing is logged as skipping the
   workflow check. A model that versions govern is checked against the
   governing state, so `/v0/` decides a transition exactly as `/v1/` and

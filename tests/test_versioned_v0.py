@@ -513,6 +513,42 @@ def test_a_v0_write_records_its_outbox_event_labelled_and_a_refused_one_none(
     assert OutboxEvent.objects.count() == 1
 
 
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("api_label", ["v" * 65, 0, ""])
+def test_a_label_the_outbox_cannot_record_is_refused_before_anything(
+    served, post_policy, received, api_label
+):
+    # The outbox records the label in a 64-character column: a longer one
+    # (or no string) would fail the insert inside the write's transaction,
+    # on PostgreSQL and MySQL; it is refused first, nothing checked or saved.
+    workflow = _v0_workflow()
+    post = _draft("t")
+    request = _request(assign_role(WRITER, "a"), "post")
+    with pytest.raises(ValueError, match="api_label"):
+        workflow.write(
+            request,
+            instance=post,
+            values={"state": "published"},
+            save=_updater(post, {"state": "published"}),
+            api_label=api_label,
+        )
+    with pytest.raises(ValueError, match="api_label"):
+        workflow.delete(request, instance=post, api_label=api_label)
+    assert Post.objects.get(pk=post.pk).state == "draft"
+    assert received == []
+    # The longest label the column holds is written.
+    saved = workflow.write(
+        request,
+        instance=post,
+        values={"state": "published"},
+        save=_updater(post, {"state": "published"}),
+        api_label="v" * 64,
+    )
+    assert saved.state == "published"
+    assert [sent["api_label"] for sent in received] == ["v" * 64]
+
+
 EVENTS = pytest.mark.urls("tests.legacy_events_urls")
 
 

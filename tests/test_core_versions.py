@@ -1,6 +1,6 @@
 """The version registry, the serving label and full-namespace discovery."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
@@ -86,6 +86,31 @@ def test_a_misconfigured_version_is_refused(kwargs):
 def test_a_bad_label_is_refused(label):
     with pytest.raises(ImproperlyConfigured):
         ApiVersion(label, "scrud-v1")
+
+
+@pytest.mark.parametrize("name", ["deprecated", "sunset"])
+def test_a_date_that_is_no_datetime_is_refused(name):
+    # A ``date`` has no ``utcoffset``: refused as misconfigured, not an
+    # AttributeError.
+    kwargs = {"deprecated": datetime(2027, 1, 1, tzinfo=UTC), name: date(2027, 6, 30)}
+    with pytest.raises(ImproperlyConfigured, match=f"{name} must be a datetime"):
+        ApiVersion("v1", "scrud-v1", **kwargs)
+
+
+def test_a_label_is_at_most_64_characters():
+    # The outbox records the label in a 64-character column.
+    assert ApiVersion("v" * versions_module.MAX_LABEL_LENGTH, "n").label
+    with pytest.raises(ImproperlyConfigured, match="at most 64 characters"):
+        ApiVersion("v" * (versions_module.MAX_LABEL_LENGTH + 1), "n")
+
+
+def test_an_api_label_is_checked():
+    assert versions_module.MAX_LABEL_LENGTH == 64
+    versions_module.check_api_label("v" * 64)
+    versions_module.check_api_label("anything goes but its length: V0 /")
+    for label in ("v" * 65, 0, b"v0", ""):
+        with pytest.raises(ValueError, match="api_label"):
+            versions_module.check_api_label(label)
 
 
 def test_a_label_keeps_its_namespace(clean_registry):

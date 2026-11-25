@@ -18,13 +18,32 @@ from django.utils.http import http_date
 #: What a version label looks like.
 LABEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
+#: The longest label: the outbox records a write's label
+#: (``OutboxEvent.api_label``) in a column of this many characters.
+MAX_LABEL_LENGTH = 64
+
+
+def check_api_label(label) -> None:
+    """``ValueError`` unless `label`, a write's ``api_label``
+    (``ModelWorkflow.write``, ``.delete``), is a non-empty ``str`` of at
+    most `MAX_LABEL_LENGTH` characters, which the outbox can record. A
+    hand-written route's label need not match `LABEL_PATTERN` (it names no
+    scrud version)."""
+    if not isinstance(label, str) or not 0 < len(label) <= MAX_LABEL_LENGTH:
+        raise ValueError(
+            f"api_label {label!r} must be a non-empty str of at most "
+            f"{MAX_LABEL_LENGTH} characters."
+        )
+
 
 @dataclass(frozen=True)
 class ApiVersion:
     """One served version: its `label` (``v1``), the short URL namespace
     (`urls_namespace`) its routes are named in, and, once deprecated, when
-    (`deprecated`, then `sunset`: both timezone-aware) and where it is
-    explained (`deprecation_link`, `sunset_link`)."""
+    (`deprecated`, then `sunset`: both timezone-aware ``datetime``s) and
+    where it is explained (`deprecation_link`, `sunset_link`). A label
+    matches `LABEL_PATTERN` and has at most `MAX_LABEL_LENGTH`
+    characters."""
 
     label: str
     urls_namespace: str
@@ -39,8 +58,17 @@ class ApiVersion:
             raise ImproperlyConfigured(
                 f"API version label {label!r} must match {LABEL_PATTERN.pattern}."
             )
+        if len(label) > MAX_LABEL_LENGTH:
+            raise ImproperlyConfigured(
+                f"API version label {label!r} must have at most "
+                f"{MAX_LABEL_LENGTH} characters."
+            )
         for name in ("deprecated", "sunset"):
             value = getattr(self, name)
+            if value is not None and not isinstance(value, datetime):
+                raise ImproperlyConfigured(
+                    f"API version {label!r}: {name} must be a datetime, not {value!r}."
+                )
             if value is not None and value.utcoffset() is None:
                 raise ImproperlyConfigured(
                     f"API version {label!r}: {name} must be timezone-aware."

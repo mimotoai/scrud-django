@@ -42,12 +42,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Added
 
-* **Versioned APIs.** `scrud_django.ninja.api()` takes `version` (a label,
-  the namespace `scrud-<version>` unless `urls_namespace` names one),
+* **Versioned APIs.** `scrud_django.ninja.api()` takes `version` (a label
+  matching `^[a-z0-9][a-z0-9._-]*$` of at most 64 characters, the namespace
+  `scrud-<version>` unless `urls_namespace` names one),
   `routers` (own-model router factories, `callable(ctx) -> Router`, by
   prefix; an unversioned API also takes `ninja.Router` instances),
   `based_on` (an earlier API's declaration carried forward) with `add`,
-  `add_routers`, `replace` and `remove`, and `deprecated`, `sunset`,
+  `add_routers`, `replace` and `remove`, and `deprecated`, `sunset`
+  (timezone-aware `datetime`s; a `date` is `ImproperlyConfigured`),
   `deprecation_link` and `sunset_link`. A stored type is served under a
   slug of its own in a version with `TypeSpec.with_slug(slug)`. Links,
   HTTP Schema Resources and the service catalog stay in the version that
@@ -83,7 +85,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `api_label` of `scrud_post_save` and `scrud_post_delete`: the label of the
   API version that carried the write (`None` for an unversioned API or
   server code; a hand-written route's own with `write(..., api_label=...)`),
-  for audit only.
+  for audit only. `write` and `delete` refuse an `api_label` that is not a
+  non-empty `str` of at most 64 characters (the outbox column's width) with
+  a `ValueError`, before any check.
 * **`OutboxEvent.api_label`.** The outbox records the label too. The
   migration `scrud_django_outbox.0002_outboxevent_api_label` adds the
   column: run `migrate`.
