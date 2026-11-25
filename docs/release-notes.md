@@ -54,8 +54,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (`None` items allowed, as `object_contexts` gives a nullable
   `rbac_context`), such as `[ctx, 5]`, whose non-`str` items the workflow
   check read as contexts no policy names, is a `TypeError` naming the
-  model: on `ModelWorkflow`'s checked saves, on the object checks of
-  `write` and `delete`, and on a save outside the check (a plain
+  model: on `ModelWorkflow`'s checked saves, and on a save outside the check (a plain
   `.save()`, the admin, a script), which used to save and log, as it fails
   one whose `contexts_for` raises.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
@@ -293,8 +292,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Fixed
 
-* **Security: a create through `ModelWorkflow.save_checked` (and `write`)
-  is authorized where the row lands.** For a model whose contexts come from
+* **Security: a create through `ModelWorkflow.save_checked` (and the
+  new `write`) is authorized where the row lands.** For a model whose contexts come from
   a relation (`contexts_for` reads a parent), scoped-rbac's post-save check
   skips a created object with no `rbac_context` or `rbac_contexts` of its
   own, so a create was authorized only in the contexts the body named. The

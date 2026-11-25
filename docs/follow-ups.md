@@ -2011,6 +2011,75 @@ register `json_resource_type_spec("tests://A", "things")` for a version
 unversioned; outside any version, `get_resource_type_for("things")` should
 answer B's row (it answers A's).
 
+<a id="studio-catalog-under-version"></a>
+## studio-catalog-under-version: the studio's type catalog ignores the version
+
+Under a version binding the studio's type-catalog computed type
+(`ui-type-catalog/all/`) still lists every registered type, while the type
+browser and the pages show only the version's (`docs/ui.md` mentions it).
+Test: in `tests/test_ui_versioned.py`, serve a version holding one of two
+registered types and GET its `ui-type-catalog/all/`; it should list that type
+only, and lists both today.
+
+<a id="e018-allof-union"></a>
+## e018-allof-union: E018 unions the types of a path reached through allOf
+
+E018's path merge (`scrud_django/checks.py`) unions the types of a path
+reached more than once, including through `allOf`, where the real constraint
+is the intersection: `allOf` parts giving `rbac_context` string and integer
+read as `['integer', 'string']` although nothing satisfies both, a false
+negative (an over-approximation). Test: in `tests/test_checks.py`, a schema
+whose `allOf` parts give `rbac_context` `string` and `integer`; the check
+should treat the path as unsatisfiable, and reads it as either type today.
+
+<a id="versioned-failed-build-reset"></a>
+## versioned-failed-build-reset: a failed first build forgets registrations made outside the factory
+
+When a label's first build fails, `api()` (`scrud_django/ninja/api.py`) calls
+`_reset_version(label)`, which also forgets registrations made under that
+label outside the factory before `api()` (`govern(label=...)`,
+`register_type_options(label=...)` from another module). Django retries a
+failed URLconf import on the next request, so after a transient failure those
+registrations are silently gone. The branch restoring a directly registered
+`ApiVersion` is untested. Test: in `tests/test_versioned_registries.py`,
+`govern(..., label="v1")` at import, then an `api(label="v1", ...)` whose
+factory raises once, then a successful retry; the governance should still be
+registered, and is not today. Add a test for the restored `ApiVersion` branch
+too.
+
+<a id="e017-by-value"></a>
+## e017-by-value: E017 compares governance by identity, a rebuild by value
+
+E017 (cross-version governance) compares `Governed.same_state` with `==`
+(identity for functions), while a same-label rebuild compares by value
+(`_same_registration`, `core.types._same_hook_code`): two versions whose
+factories each build an inline `contexts_for` lambda get E017. It fails
+closed, and the README asks for callables defined once. Test: in
+`tests/test_checks.py`, two versions whose factories build the same inline
+lambda for one model; E017 should not be raised, and is today.
+
+<a id="version-namespace-held-by-unversioned"></a>
+## version-namespace-held-by-unversioned: an unversioned API can take a version's namespace
+
+`register_version` refuses only the exact default namespace `scrud`; an
+unversioned `api(urls_namespace="scrud-v1")` (any namespace a version holds)
+is still taken for that version by `version_for_namespace`
+(`scrud_django/ui/conf.py`, `core/urls.py`, `ui/embed.py`). E010 catches it
+only when both are routed in one URLconf. Test: register version `v1`, then
+build an unversioned `api(urls_namespace="scrud-v1")`; it should be
+`ImproperlyConfigured`, and builds today.
+
+<a id="public-stored-check-helper"></a>
+## public-stored-check-helper: the own-model router's stored_check is copied three times
+
+The own-model router's `stored_check` is copied in the README,
+`tests/own_models.py` and `demo/articles/api.py`, and mirrors the private
+`ModelWorkflow._stored_check`; a public `ModelWorkflow.stored_check(request)`
+would cut the drift. A router that omits `check_stored=` is the remaining
+load-to-lock race (see `own-model-load-to-lock-race`). Test: a router built
+with `ModelWorkflow.stored_check(request)` passed as `check_stored=` should
+refuse a row moved between load and lock, in `tests/test_ninja_own_models.py`.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
