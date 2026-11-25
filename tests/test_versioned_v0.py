@@ -6,7 +6,7 @@ and workflow checks a scrud own-model route applies, the same stored
 policy and grants deciding the same transitions as through v1 and v2, and
 the same signals, actions and decisions, labelled ``"v0"``. Its routes map
 the errors these raise to the legacy body ``{"error": <code>, "message":
-<str>}``. The legacy API is no scrud API: it is never noted, never checked
+<str>}`` (a 500's message generic, its own logged). The legacy API is no scrud API: it is never noted, never checked
 as one, and never resolved into by the UI."""
 
 import logging
@@ -421,6 +421,38 @@ def test_a_save_changing_a_field_the_policy_reads_beyond_the_values_is_refused(
         )
     stored = Post.objects.get(pk=post.pk)
     assert (stored.state, stored.title) == ("draft", "t")
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_v0_save_writing_other_than_checked_answers_no_internals(
+    served, post_policy, writer, received, monkeypatch, caplog
+):
+    # A Model.save override rewriting a checked value: the route's bug, a
+    # 500 whose message (the model, its key, the type IRI, the fields) is
+    # logged, never answered.
+    original = Post.save
+
+    def rewriting(self, *args, **kwargs):
+        self.body = "rewritten"
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Post, "save", rewriting)
+    with caplog.at_level(logging.ERROR, logger="tests.versioned"):
+        response = writer.post(
+            "/v0/posts/",
+            {"title": "t", "body": "text", "state": "draft", "rbac_context": "a"},
+            content_type="application/json",
+        )
+    body = _legacy_error(response, 500, "checked_body_mismatch")
+    assert body["message"] == CheckedBodyMismatch.default_detail, body
+    for internal in ("tests.Post", POST, "body"):
+        assert internal not in body["message"], body
+    (logged,) = [r for r in caplog.records if r.name == "tests.versioned"]
+    assert logged.levelno == logging.ERROR
+    assert "tests.Post" in logged.getMessage() and POST in logged.getMessage()
+    assert Post.objects.count() == 0
     assert received == []
 
 

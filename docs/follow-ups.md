@@ -2524,6 +2524,29 @@ changed ToDo outside any atomic block, and asserts that the exception
 propagates, that the row's new content persists, and that no `OutboxEvent`
 exists; with the fix, the content would be the old one.
 
+<a id="scrud-500-detail-message"></a>
+## scrud-500-detail-message: a 500 `ScrudException` answers its internal message as `detail`
+
+A `ScrudException`'s `detail` is the message it was raised with
+(`ScrudException.__init__`), and `response_data` answers it as the problem's
+`detail` (`scrud_django/exceptions.py`), whatever the status. For a client's
+error (a 400 `WorkflowTransitionError`) that message is meant for the
+client. For a server error it is not: a `CheckedBodyMismatch` (500) raised
+by an own-model route's `ModelWorkflow.save_checked` names the model's app
+label, the primary key, the type IRI and the fields that differ, the
+route's bug report, and scrud's error handlers (ninja's `errors.install`,
+DRF's `scrud_exception_handler`) answer it to the client as `detail`. The
+legacy routes of `tests/versioned.py` (the README's "Writing governed
+models from a hand-written API") answer `default_detail` for a status of
+500 or more and log the message instead; scrud's own handlers do not yet.
+Fix: for a status of 500 or more, answer `default_detail` as `detail` and
+log the message at ERROR. Test: through `tests/own_models.py`'s router, a
+PUT whose save writes another state than it checked (a monkeypatched
+`Article.save`, as
+`tests/test_versioned_v0.py::test_a_v0_save_writing_other_than_checked_answers_no_internals`
+patches `Post.save`) answers 500 whose body's `detail` does not contain
+`tests.Article` or the IRI; it does today.
+
 <a id="ninja-hsr-link-targets"></a>
 ## ninja-hsr-link-targets: an API included under an outer namespace cannot describe its links
 

@@ -147,4 +147,6 @@ def test_the_deprecation_headers_are_the_readmes(admin, deprecated):
     links = split_links(response["Link"])
     assert links[-2:] == split_links(shown["Link"]), response["Link"]
     assert len(links) > 2, response["Link"]
-    assert "Deprecation" not in admin.get("/new/todo-lists/")
+    current = admin.get("/new/todo-lists/")
+    assert current.status_code == 200, current.content
+    assert "Deprecation" not in current

@@ -247,8 +247,12 @@ after). The MySQL driver, mysqlclient, is not a dev dependency: add it with
 ```bash
 SCRUD_TEST_PG_HOST=localhost SCRUD_TEST_PG_PORT=<port> uv run pytest -q
 SCRUD_TEST_MYSQL_HOST=127.0.0.1 SCRUD_TEST_MYSQL_PORT=<port> \
-  SCRUD_TEST_MYSQL_PASSWORD=<pw> uv run --with mysqlclient==2.3.0 pytest -q
+  SCRUD_TEST_MYSQL_PASSWORD=<pw> uv run --with mysqlclient==2.3.0 python -m pytest -q
 ```
+
+Run the MySQL suite as `python -m pytest`: a bare `pytest` can resolve to the
+project venv's entry point (through mise shims or `PATH`), outside the
+`--with` overlay, and fail with "No module named 'MySQLdb'".
 
 On macOS, mysqlclient builds against Homebrew's MySQL client, which cannot
 log in to MariaDB (it lacks the `mysql_native_password` plugin). Run the

@@ -323,6 +323,9 @@ def test_a_version_whose_type_routes_do_not_reverse_is_an_error():
     assert "'captured'" in error.msg, error.msg
     assert "scrud-captured:folders-list" in error.msg, error.msg
     assert "scrud-captured:folders-detail" in error.msg, error.msg
+    # A computed type has an item route alone.
+    assert "scrud-captured:word-count-detail" in error.msg, error.msg
+    assert "word-count-list" not in error.msg, error.msg
     ran = checks.run_checks(tags=[checks.Tags.urls])
     assert "scrud_django.E019" in {message.id for message in ran}, ran
 

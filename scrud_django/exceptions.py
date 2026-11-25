@@ -1072,7 +1072,10 @@ class CheckedBodyMismatch(ScrudException):
     and nothing is sent. It is the route's error (its `save`, or a
     ``Model.save`` override, writing what was not checked), not the
     client's: a 500, whose message names the model, the primary key, the
-    type IRI and the fields that differ, not their values."""
+    type IRI and the fields that differ (none when only the transitions
+    differ), not their values. The message is for the server's log: a route
+    answering it should send the generic `default_detail` (follow-up
+    ``scrud-500-detail-message``)."""
 
     status_code = 500
     default_detail = "The save wrote other content than the workflow check authorized."

@@ -175,7 +175,9 @@ class ModelWorkflow:
            requires the request to be marked workflow-authorized for this
            write (``authorizing_write``); the save is not logged as skipping
            the workflow check (``checked_save``);
-        3. the saved body must be the checked one: ``CheckedBodyMismatch``
+        3. the checked values are saved, field by field as the field
+           stores them, and the transitions are the authorized ones:
+           ``CheckedBodyMismatch``
            (rolled back) when a field `values` names holds another value
            in the object `save` returns (for an update, the row read back),
            compared as the field stores both (`_same_field_value`: an aware

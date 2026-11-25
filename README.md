@@ -664,8 +664,10 @@ urlpatterns = [
   namespace rebuilds it (a URLconf imported twice, by `runserver`'s
   autoreload or a test's `urls` mark); with another namespace it is
   `ImproperlyConfigured`. Without `version`, `api()` is unversioned, in the
-  namespace `scrud`, and takes none of the keywords below but `routers`
-  (`TypeError`).
+  namespace `scrud`: it takes `types` and `routers` as below, but none of
+  the versioning keywords (`based_on`, `add`, `add_routers`, `replace`,
+  `remove`, `deprecated`, `sunset`, `deprecation_link`, `sunset_link`: a
+  `TypeError`).
 * `types` are the version's `TypeSpec`s (stored and computed types), as for
   an unversioned API; every version also serves the built-in types, the
   service catalog, scoped-rbac's role routes and, with `ui_types`, the UI's
@@ -682,8 +684,9 @@ urlpatterns = [
   Removing or replacing a key the base lacks, or adding one it has, is
   `ImproperlyConfigured`; `types` or `routers` beside `based_on` is a
   `TypeError`. Everything is built afresh for the new version: `v2` above
-  serves `v1`'s `folders` and `word-count`'s IRI without declaring them
-  again, with `v2`'s links.
+  serves `v1`'s `folders` (and the built-in and UI types) without declaring
+  them again, and replaces `word-count` under the same IRI, all with `v2`'s
+  links.
 * `api()` returns a `scrud_django.ninja.versions.ScrudNinjaAPI`, a
   `NinjaAPI` subclass, whose `scrud_version` (the `ApiVersion`: label,
   namespace, deprecation), `scrud_context`, `scrud_declaration` (what a later
@@ -713,11 +716,19 @@ A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
   (an unversioned API's are scoped-rbac's global `semantic/` documents, as
   before).
 
-An outline of a factory (`_read_router` in `tests/versioned.py` is a
-complete one, with a list, a create and an update):
+An outline of a factory. `posts_v2` and `_read_router` in
+`tests/versioned.py` are the complete, tested one (a list, an item, a create
+and an update); here `post_context` and `etag_of` stand for your own JSON-LD
+context and ETag functions, and `item_hooks` for the `load` and `before`
+hooks built as in [Your own models with workflow](#your-own-models-with-workflow-ninja),
+wrapped by `workflow.covered`:
 
 ```python
 def posts_v2(ctx):
+    # The version's workflow of Post, built for its label, with the one
+    # canonical state every version passes (below): the router's create and
+    # update write through workflow.save_checked.
+    workflow = POST_WORKFLOW(version=ctx.version)
     ctx.register_documents(
         POST,
         schema=PostOutV2.json_schema,
@@ -955,6 +966,8 @@ The legacy routes below are the ones `tests/versioned.py` serves at `/v0/`
 (the test suite checks that the README shows them):
 
 ```python
+import logging
+
 from django.http import HttpResponse, JsonResponse
 from ninja import Router
 from scoped_rbac import access
@@ -969,12 +982,16 @@ from .versioned import PostInV1, PostOutV1, _updater
 #: ``AccessError.code``), else 400.
 LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
 
+logger = logging.getLogger(__name__)
+
 
 def _legacy_answer(status, write):
     """The legacy API's answer to `write()`: the post it returns as
     `PostOutV1` at `status`, 204 when it returns ``None``, or a refusal
     `ModelWorkflow.write` and ``.delete`` raise as the legacy body
-    ``{"error": <code>, "message": <str>}``."""
+    ``{"error": <code>, "message": <str>}``. A server error's message (a
+    ``CheckedBodyMismatch`` names the model, the key, the type IRI and the
+    fields) is logged, and the client gets its generic ``default_detail``."""
     try:
         post = write()
     except access.AccessError as error:
@@ -983,10 +1000,15 @@ def _legacy_answer(status, write):
             status=LEGACY_STATUS.get(error.code, 400),
         )
     except ScrudException as error:
-        # A workflow refusal (WorkflowTransitionError) or a save that wrote
-        # what it did not check (CheckedBodyMismatch).
+        # A workflow refusal (WorkflowTransitionError, the client's), or a
+        # save that wrote what it did not check (CheckedBodyMismatch, a 500:
+        # the route's bug, whose message is for the server's log only).
+        message = str(error)
+        if error.status_code >= 500:
+            logger.error("A legacy write failed: %s", message)
+            message = error.default_detail
         return JsonResponse(
-            {"error": error.default_code, "message": str(error)},
+            {"error": error.default_code, "message": message},
             status=error.status_code,
         )
     if post is None:
@@ -1077,7 +1099,9 @@ def legacy_posts(workflow):
   * an RBAC refusal: `scoped_rbac.access.AccessDenied` (403); a row the
     user may not read, or that another request deleted meanwhile, is
     `scoped_rbac.access.ObjectNotFound` (404), and a body naming a
-    reserved context `scoped_rbac.access.ReservedContext`, all in the
+    reserved context `scoped_rbac.access.ReservedContext`, and a list
+    `rbac_context` holding an array or object
+    `scoped_rbac.access.InvalidContext` (400), all in the
     `access.AccessError` family;
   * a workflow refusal: `scrud_django.exceptions.WorkflowTransitionError`
     (400, code `workflow_transition_invalid`) or a subclass
@@ -1089,8 +1113,11 @@ def legacy_posts(workflow):
     `checked_body_mismatch`), the route's error, not the client's (see
     [Your own models with workflow](#your-own-models-with-workflow-ninja)).
     Its message names the model, the primary key, the type IRI and the
-    differing fields: a route that answers clients outside your team may
-    prefer its `default_detail`.
+    fields that differ (none when only the transitions differ): it is for
+    the server's log, not the client. The legacy routes above log it and
+    answer its generic `default_detail` (follow-up
+    `scrud-500-detail-message` records that scrud's own error handler still
+    answers a 500 `ScrudException`'s message as its `detail`).
 * **The label.** With `api_label` the write is served as that label: its
   decision, `scrud_post_save` (or `scrud_post_delete`) and outbox event carry
   it, for audit (`"v0"` above). Without one, they carry the label of the
