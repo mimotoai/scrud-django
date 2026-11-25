@@ -20,14 +20,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   transitions than the authorized ones: a `save` callable or a
   `Model.save` override changing what the policies read), it raises
   `scrud_django.exceptions.CheckedBodyMismatch` (500, code
-  `checked_body_mismatch`), rolls the write back and sends nothing. Its
-  `detail`, `str()` and DRF's view of it (`as_drf`, DRF's own exception
-  handler) are its generic `default_detail`, which the client gets as the
-  problem's `detail` on either front end; its `diagnosis`, which names the
-  model, the primary key, the type IRI and the differing fields, is logged
-  once at ERROR on `scrud_django.errors` where it is raised, whether a
-  handler answers it or it escapes as a 500. Before,
-  it sent the recomputed decision (`checked` false) and logged a WARNING.
+  `checked_body_mismatch`), rolls the write back and sends nothing; the
+  client gets its generic `default_detail` (see Changed for its
+  `diagnosis`). Before, it sent the recomputed decision (`checked` false)
+  and logged a WARNING.
   What a checked save guarantees is that the checked values are saved,
   field by field as the field stores them, and that the transitions are the
   authorized ones. See the README's "Your own models with workflow (ninja)".
@@ -40,11 +36,18 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   plain attribute (an `rbac_contexts` the route set, which scoped-rbac's
   `object_contexts` reads before the column) or a queryset annotation could
   decide the transition: a move out of a context whose policy refuses it
-  could be checked under another context's policy. `state_of` and
-  `contexts_for` now see stored fields and relations only; one that reads
-  an annotation of the route's queryset fails. `instance` also loses its
-  cached related objects and prefetches before `save`, so an edit made to
-  a cached related object is not saved through it.
+  could be checked under another context's policy (see Fixed). The rule
+  is that `state_of` and `contexts_for` see stored fields and relations
+  only. So a `state_of` (or a `schema_out`) that reads an annotation of the
+  route's `queryset` changes: an annotation field it requires fails the
+  write (a `ValidationError`, a 500); an optional one reads its default for
+  the prior and proposed states, while the saved state that the
+  checked-body check reads back through `queryset` may carry the
+  annotation, so the write may be refused with `CheckedBodyMismatch`.
+  Compute such a value from stored fields or relations instead.
+  `instance` also loses its cached related objects and prefetches before
+  `save`, so an edit made to a cached related object is not saved through
+  it.
 * **Within a versioned API a failed reverse never falls back to another
   API's route.** A link a version emits (an `href`, `Location`, a `Link`,
   the catalog, an HTTP Schema Resource, a workflow policy's URL) is
@@ -59,6 +62,36 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   version's: a version's route is found by naming the version (the UI's
   `SCRUD_UI["API_VERSION"]`), never by trial. Processes with no version see
   no change.
+* **`type-documents` is a reserved slug for every `api()`, unversioned
+  included.** A version serves its generated documents at
+  `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
+  now holds `type-documents` for every API: a `TypeSpec` with that slug is
+  `ImproperlyConfigured` when any `api()` is built, where an unversioned
+  API served it in 0.18.0.
+* **A version must keep the hooks of an unversioned registration of the
+  same stored type.** A stored type registered both unversioned (an
+  `api()` without `label`, or `TypeSpec.register()`) and by a version must
+  carry the same hooks (`TypeOptions`) in both, in either order:
+  otherwise the later registration is `ImproperlyConfigured`, naming both,
+  and nothing of it is recorded, as a write through the version would skip
+  the unversioned registration's checks. Hooks are compared by value (the
+  same code, closed-over values and defaults; a bound method's object the
+  same or equal by an `__eq__` of its own), so a URLconf imported again is
+  accepted. Computed types are registered per version and are exempt.
+* **Inside a version, no lookup answers from another version.** A type's
+  hooks (`core.types.type_options`), a slug's type
+  (`type_options_for_slug`, `registration.get_resource_type_for`) and a
+  type's slug (`slug_for`, `served_slug`, `route_name`) are looked up in
+  the serving version, then in the unversioned registrations, never in
+  another version's: a slug the version does not serve answers 404, and
+  an unversioned slug that the version uses for another type, or whose
+  type it serves under another slug, is not used. `served_slug` and
+  `route_name` raise `LookupError` in a version for a type it does not
+  serve, where they answered the row's slug. Outside any version the
+  lookups read the unversioned registrations only (a stored type only a
+  version registered still answers its hooks there). Building a label
+  again forgets what the new build no longer serves: its types, catalog
+  entries and governed models.
 
 ### Added
 
@@ -76,7 +109,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (percent-encode it), an empty `urls_namespace` or one
   with a `:`, and a namespace another label already uses). A stored type
   is served under a
-  slug of its own in a version with `TypeSpec.with_slug(slug)`. Links,
+  slug of its own in a version with `TypeSpec.with_slug(slug)`.
+  `based_on` carries the base's types and router factories only, neither
+  `ui_types` nor django-ninja's keywords (`docs_url`, `openapi_url`, ...).
+  Links,
   HTTP Schema Resources and the service catalog stay in the version that
   serves the request, under any prefix and outer namespace. See the
   README's "Versioned APIs".
@@ -102,13 +138,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   another.
 * **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
   through and links into. Unset, the UI binds to the one scrud API the
-  URLconf routes. An `API_VERSION` that names no version the URLconf routes
-  exactly once (a typo, or a version routed under several namespaces), a
-  `SCRUD_UI` that is not a mapping, or several APIs, one a version, with no
-  `API_VERSION`, bind the UI to no API: its pages answer
-  404 and its embeds refuse, never reading through another API. The UI
-  looks for a type's routes with `scrud_django.ui.conf.ui_route_name` and
-  `ui_reverse`; `ui_api()` gives the binding that `ui_namespace()` and
+  URLconf routes; when it cannot bind, it binds to no API (see Changed).
+  The UI looks for a type's routes with `scrud_django.ui.conf.ui_route_name`
+  and `ui_reverse`; `ui_api()` gives the binding
+  (`scrud_django.ui.conf.UNBOUND` for none) that `ui_namespace()` and
   `ui_version()` both read. See `docs/ui.md`, "Enabling the app".
 * **`ModelWorkflow.write` and `ModelWorkflow.delete`.** A hand-written ninja
   route (a plain `NinjaAPI`'s) writes and deletes a governed model with
@@ -117,7 +150,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   the same errors untranslated. An update's or delete's object check reads
   the row as stored, read again and locked in the write's transaction, never
   the instance the route passes, which it may have changed or read before
-  another write moved the row. `workflow_check` takes `label`.
+  another write moved the row. They evaluate no conditional request (no
+  `If-Match`, 412 or 428): a hand-written route compares an ETag itself
+  (follow-up `model-workflow-write-if-match`). `workflow_check` takes
+  `label`.
   `scrud_django.core.transitions.governing(model, iri, *, versioned=False)`
   gives the registration that governs a model's workflow state.
 * **`api_label`.** `WorkflowDecision.api_label`, and the keyword argument
@@ -133,6 +169,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   non-empty `str` of at most 64 characters (the outbox column's width) with
   a `ValueError`, before any check; `serving_as` refuses a label no
   version could have.
+* **`label=` on the registration helpers.** `TypeSpec.register(label=...)`,
+  `scrud_django.services.add_service(..., label=...)` and
+  `scrud_django.registration.register_role_services(label=...)` register a
+  type, a service catalog entry or the role routes' catalog entries for
+  one API version (`api(label=...)` calls them so; with no `label`, as
+  before, unversioned), as do `workflow_check(..., label=...)` and
+  `core.transitions.govern(..., label=...)` for a governed model;
+  `ApiContext.label` is the label a router factory builds for. `label`
+  names a version everywhere; `version=` is only django-ninja's.
 * **`OutboxEvent.api_label`.** The outbox records the label too. The
   migration `scrud_django_outbox.0002_outboxevent_api_label` adds the
   column: run `migrate`.
@@ -143,11 +188,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   stored type served by versions with different specs, or as a computed
   type by another version under its IRI. `E017`: an own
   model governed by versions with different states (`state_of`,
-  `schema_out` or `contexts_for`). `E018`: an own-model type whose
-  versions place `rbac_context` differently in their input schemas.
+  `schema_out` or `contexts_for`). `E018`: a type whose versions place
+  `rbac_context` differently in the schemas they generate for it (an
+  own-model router's input schema, else its schema, and a computed
+  type's schema); a schema it cannot read (a callable that raises, a
+  class, a broken local `$ref`, a malformed shape) is an `E018` naming
+  the type and the version, never a crash of `manage.py check`.
   `E019`: a routed version whose types' routes do not reverse within its
   namespace as scrud reverses its links (a prefix that captures a path
-  parameter, say). `scrud_django_ui.E003`: the UI cannot bind to one API
+  parameter, say). `E015` reports, in practice, what involves an
+  own-model router's prefix: `api()` already refuses its own types sharing
+  a slug or an IRI. `scrud_django_ui.E003`: the UI cannot bind to one API
   (several, one a version, and no `API_VERSION`; an `API_VERSION` naming no
   version routed once; a `SCRUD_UI` that is not a mapping; a bound version
   not serving the UI's types); for a version routed under several
@@ -156,11 +207,37 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Changed
 
-* **Several scrud APIs, one of them a version, and no
-  `SCRUD_UI["API_VERSION"]` bind the UI to no API.** Its pages answer 404
-  and its embeds refuse, where it read through the first unversioned API
-  that routed a type (`scrud_django_ui.E003` reports the setup). One scrud
-  API, or several unversioned ones only, keep their behaviour.
+* **The UI binds to the API it is told to, or to none.** Three setups bind
+  the UI app to no API (`scrud_django.ui.conf.UNBOUND`): an
+  `SCRUD_UI["API_VERSION"]` that names no version the URLconf routes
+  exactly once (a typo, or a version routed under several namespaces); a
+  `SCRUD_UI` that is not a mapping (a falsy one, `[]`, `""`, `0` or
+  `False`, included: only an unset or `None` `SCRUD_UI` is `{}`); and
+  several scrud APIs, one of them a version, with no `API_VERSION`. Its
+  pages then answer 404, its embeds refuse and its branch prefixes find
+  no API base: it never reads through another API than the one named,
+  where with several APIs it read through the first that routed a type.
+  `scrud_django_ui.E003` reports each case (for a version routed under
+  several namespaces, pointing at `scrud_django.E014`). One scrud API, or
+  several unversioned ones only, keep their behaviour.
+* **`CheckedBodyMismatch` keeps its diagnosis apart.** Its `detail`, its
+  `str()` and DRF's view of it (`as_drf`, DRF's own exception handler)
+  are its generic `default_detail`, which scrud's error handlers answer as
+  the problem's `detail` on either front end and in the UI's notices. The
+  diagnosis, naming the model, the primary key, the type IRI and the
+  differing fields, is on `CheckedBodyMismatch.diagnosis` (the
+  constructor's first argument) and is logged once at ERROR on the
+  `scrud_django.errors` logger where it is raised ("Refused a checked
+  save: ..."), whether a handler answers it or it escapes as a 500. A
+  route answering it in its own shape answers `default_detail` and logs
+  nothing more.
+* **Two unversioned registrations of a type with bound hooks of different
+  objects log the replacement.** Hooks are compared as the version rule
+  compares them: a bound method's object must be the same, or equal by an
+  `__eq__` of its own, and a `staticmethod` or `classmethod` is compared
+  by its function. The WARNING a same-slug replacement with different
+  hooks logs now also fires when only a bound hook's object differs; what
+  is registered is unchanged.
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).
@@ -176,6 +253,21 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Fixed
 
+* **Security: a checked save's workflow check is decided on the row as
+  stored.** `ModelWorkflow.save_checked` computed the prior and proposed
+  states, the contexts and the hiding of a refusal from the route's
+  `instance` once the stored columns were copied onto it, so its cached
+  related objects, prefetches, plain attributes (an `rbac_contexts`,
+  which scoped-rbac's `object_contexts` reads before the column) or a
+  value set outside `values` could decide the transition: a move out of
+  a context whose policy refuses it could be checked under another
+  context's policy, or a refusal not hidden from a user who may not read
+  the stored row. Every input is now read from the row as read again
+  under `select_for_update`, a fresh instance, and `instance` (in
+  `delete_checked` too) loses its cached related objects and prefetches
+  (see the Breaking change on what `state_of` sees). The new
+  `ModelWorkflow.write` and `.delete` also make the RBAC object check on
+  that locked row, never on the route's instance.
 * **`api_route_name` and `api_reverse` find a nested API's routes.** Given
   a request an API serves under an outer namespace (`/x/v2/...` in
   `x:scrud-v2`, or an unversioned API in `a:b:inner`), they answer the name

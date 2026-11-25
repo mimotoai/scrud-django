@@ -99,7 +99,9 @@ check `scrud_django_ui.E003` is an error when the UI cannot bind:
   `scrud_django.E014` reports): the UI binds to **no API**. Its pages answer
   404 and its embeds refuse; it never reads through another API, such as an
   unversioned one beside the version;
-- a `SCRUD_UI` that is not a mapping: the UI binds to no API either;
+- a `SCRUD_UI` that is not a mapping (a falsy one, `[]` or `""`, included:
+  only an unset or `None` `SCRUD_UI` counts as `{}`): the UI binds to no API
+  either;
 - a bound version that does not serve the UI's types under their slugs.
 
 A version routed under several namespaces cannot be bound until it is routed

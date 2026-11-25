@@ -1418,9 +1418,14 @@ duplicate warning. But ninja describes one operation serving GET and HEAD
 routes) under both methods of its path with that one id, which OpenAPI asks
 to be unique per method. Splitting GET and HEAD into two operations would
 change how scrudful serves them, and scoped-rbac's routes are upstream.
+Each API version's OpenAPI document (`api(label=..., docs_url=...,
+openapi_url=...)`) has the same repeat, within the version (the README's
+"OpenAPI per version" says so); ids repeating across versions are
+expected, each document being its own.
 Test: build `api(docs_url="/docs", openapi_url="/openapi.json")`, collect
 every `operationId` of `get_openapi_schema()["paths"]` per path and method,
-and assert none repeats (`partner-profiles_list` repeats today).
+and assert none repeats (`partner-profiles_list` repeats today); the same
+for `tests.versioned_urls`' `V1` and `V2`.
 
 <a id="scoped-rbac-list-iri"></a>
 ## scoped-rbac-list-iri: proposal, a `list_iri=` parameter
@@ -1820,23 +1825,172 @@ check: `unrouted` is reported before the reload and not after.
 
 `scrud_django.E015`'s IRI branch (`ninja.versions.slug_conflicts`: a type
 IRI served under two slugs within one version) reads the version's type
-specs only. An own-model router factory declares no IRI (it is
-`callable(ctx) -> Router`), so a version serving one IRI through a stored
-or computed type at `folders/` and an own-model router at `binders/`, or
-through two own-model routers at two prefixes, is not reported, and the
-two slugs then answer the one IRI in one version. For governed models the
-information exists: `core.transitions._SERVED_BY` maps each model to the
-`Governed` entry (with its `iri`) each version label registered through
-`workflow_check(..., label=...)`; it does not say at which prefix. Fix:
-let `ApiContext` record the IRI a factory serves (`register_documents`
-already takes it, under the prefix being built), or feed governed models'
-IRIs from `_SERVED_BY` with the prefix `api()` was building
-(`_building_prefix`), into `slug_conflicts`. Test: a URLconf with one
-version serving `tests.versioned.POST` both as an own-model router at
-`posts/` (`posts_v1`) and at `articles/` (a second factory calling
-`tests.versioned._read_router` for `POST` with `name="article"`):
-`check_version_slugs` reports nothing today, and should report
-`E015` naming the IRI and both slugs.
+specs only, and `api()` already refuses two of its own specs sharing an
+IRI (`_check_specs`), so in practice E015 only ever reports a slug
+collision involving a router's prefix. An own-model router factory
+declares no IRI (it is `callable(ctx) -> Router`). What is caught
+elsewhere: two factories that register documents for one IRI at two
+prefixes, or a factory registering documents for a computed type's IRI
+under another slug, raise `ImproperlyConfigured` while the version is
+built (`core.documents.register_documents` keeps one slug per IRI per
+version). What is not caught:
+
+- a **stored** type (`json_resource_type_spec`, which registers no
+  version documents) served at one slug and an own-model router serving
+  the same IRI at another prefix, whether or not its factory calls
+  `ctx.register_documents`;
+- factories that **register no documents** (`ctx.register_documents` is
+  optional) serving one IRI at two prefixes, or one IRI a type spec also
+  serves.
+
+Either way two slugs answer the one IRI in one version. Fix: have
+`slug_conflicts` also read the documents the version registered
+(`core.documents`, which knows the slug of each IRI a factory registered,
+covering the first case when the factory registers them), and let
+`ApiContext` record the IRI a factory serves even when it registers no
+documents (a `ctx.serves(iri)`, or the governed models' IRIs from
+`core.transitions._SERVED_BY` with the prefix `api()` was building,
+`_building_prefix`). Test: a URLconf with one version serving
+`tests.versioned.folders_spec` (`tests://Folder` at `folders`) and, at
+`binders/`, a factory calling `tests.versioned._read_router(ctx,
+model=Note, iri=FOLDER, schema=NoteOut, name="binder")`: it builds
+without error, and `check_version_slugs` reports nothing today; it
+should report `E015` naming `tests://Folder` and both slugs. The same
+with a factory that returns a plain `ScrudfulRouter` for `FOLDER` without
+calling `ctx.register_documents`.
+
+<a id="versioned-kind-mismatch-with-unversioned"></a>
+## versioned-kind-mismatch-with-unversioned: one IRI registered unversioned as computed and by a version as stored is not checked
+
+`core.types.register_type_options` refuses a version whose hooks for a
+stored type differ from an unversioned registration of the same IRI, in
+either order (`ImproperlyConfigured`), and `scrud_django.E016` refuses a
+stored type served as a computed type by another version. Neither looks
+at an IRI registered **unversioned as a computed type** (`TypeOptions`
+with a `compute`) and **by a version as a stored type**, or the reverse:
+the cross rule is skipped whenever either registration is computed, and
+E016 compares versions only. The two then share one `ResourceType` row
+(stored documents and slug), and outside a version `type_options` answers
+the computed registration while the version serves stored rows of that
+type. Fix: in `register_type_options`, refuse an IRI whose unversioned
+and versioned registrations differ in kind (computed against stored),
+in either order, as E016 does between versions. Test (in
+`tests/test_versioned_registries.py`, with `_empty_registries`):
+`register_type_options("tests://Mixed", TypeOptions(compute=fn),
+slug="mixed")` unversioned, then `register_type_options("tests://Mixed",
+TypeOptions(), slug="mixed", label="k1")`: no error today; it should
+raise `ImproperlyConfigured` naming the IRI, `'k1'` and both kinds, and
+leave the versioned registries empty. The same with the order reversed
+(the version's stored registration first, then the unversioned computed
+one).
+
+<a id="model-workflow-write-if-match"></a>
+## model-workflow-write-if-match: `ModelWorkflow.write` and `.delete` take no expected ETag
+
+A hand-written route writing through `ModelWorkflow.write` or `.delete`
+gets every RBAC and workflow check a scrud own-model route applies, but
+no conditional request: `write` and `delete` evaluate no `If-Match` (412)
+and require none (428), as scrudful's routes do before calling
+`save_checked`. Two clients that read one row and then write it through
+such a route both succeed, the second silently overwriting the first,
+unless the route compares an ETag itself; and a route that compares it
+before the call does so outside the lock, so a write can land between
+its comparison and `write`'s lock. Fix: an optional keyword
+(`expected_etag=`, with the route's `etag_func`, or a callable deciding
+from the stored row) checked in `_save_checked` and `_delete_checked` on
+the row `_lock_current` read under `select_for_update`, before the
+object check, raising a precondition failure the route answers as 412
+(`scrud_django.core.errors.precondition_answer`'s shape), with nothing
+saved or sent. Test (in `tests/test_model_workflow_write.py`): read a
+`Post`, take its ETag (`tests.versioned._etag_of(PostOutV1)`), update it
+through `POST_WORKFLOW().write(...)` once, then call `write` (and, on a
+second row, `delete`) again with the first ETag as the expected one: it
+should be refused as a failed precondition, the row as the first write
+left it and no `scrud_post_save` sent; today there is no keyword, and
+the second write overwrites the first.
+
+<a id="own-model-load-to-lock-race"></a>
+## own-model-load-to-lock-race: an own-model route checks the row as loaded, not as locked
+
+`ModelWorkflow.write` and `.delete` check the stored row after
+`_lock_current` has read it again under `select_for_update`, in the
+write's transaction, on a fresh instance (not the caller's, whose cached
+parent or stray `rbac_contexts` attribute could say otherwise). The public
+`ModelWorkflow.save_checked` and `delete_checked` make no object check:
+an own-model route (`tests/own_models.py`, scoped-rbac's `crud_router`
+shape) authorizes the row with `rbac_load` before calling them, on the row
+as it loaded it, outside the transaction. A concurrent write that moves
+the row (its `rbac_context`, or the parent a custom `contexts_for` reads)
+between that load and the lock is not seen by the object check; the
+post-save check covers only the contexts after the save, so a PUT that
+writes the old context back, or a DELETE, acts on a row in a context the
+user may not write. This is the race of
+[`own-model-router-checks-before-transaction`](#own-model-router-checks-before-transaction),
+which `write` and `delete` now close for hand-written routes. Options:
+expose the hook `write` uses as a public keyword (`save_checked(...,
+check_stored=...)` and `delete_checked(..., check_stored=...)`, run on the
+locked fresh row before the workflow check or the delete), so an own-model
+route can repeat its object check under the lock; or have `save_checked`
+and `delete_checked` repeat the request method's object check themselves
+on the locked row (a behaviour change for routes whose own `before` check
+differs). Test: an own-model PUT and DELETE (`tests.own_models`) by a user
+who may write in "a" only, the row moved to "b" by another write after
+`rbac_load` and before the lock (a `before` hook that moves it); both
+should be refused and the row stay in "b".
+
+<a id="scrud-500-detail-message"></a>
+## scrud-500-detail-message: a 500 `ScrudException` answers its internal message as `detail`
+
+A `ScrudException`'s `detail` is the message it was raised with
+(`ScrudException.__init__`), and `response_data` answers it as the problem's
+`detail` (`scrud_django/exceptions.py`), whatever the status. For a client's
+error (a 400 `WorkflowTransitionError`) that message is meant for the
+client. For a server error it is not. `CheckedBodyMismatch` (500), whose
+message names the model's app label, the primary key, the type IRI and the
+fields that differ, is done: it is built with its generic `default_detail`
+as its `detail` (so `str()`, `as_drf` and DRF's own handler answer no
+internals), keeps the message on `diagnosis`, which is logged once at
+ERROR on `scrud_django.errors` where it is raised, and its `response_data`
+answers the generic detail on both front ends and in the UI's notices
+(`tests/test_ninja_own_models.py::test_an_own_model_route_answers_a_mismatched_save_without_its_internals`,
+`tests/test_core_errors.py::test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message`,
+`tests/test_core_errors.py::test_a_checked_body_mismatch_carries_its_diagnosis_apart`).
+What remains is the general case: any other `ScrudException` raised with a
+status of 500 or more (a subclass of an adopter's, or a plain
+`ScrudException(message)`, whose class default is 500) still answers its
+message as `detail` through scrud's error handlers (ninja's
+`errors.install`, DRF's `scrud_exception_handler`, the UI's
+`error_answer`). Fix: in `ScrudException.response_data`, for a status of
+500 or more, answer `default_detail` as `detail` and log the message at
+ERROR (as `CheckedBodyMismatch`'s raise site logs its `diagnosis`). Test: a route
+raising `ScrudException("internal tests.Article")` answers 500 whose body's
+`detail` is `ScrudException.default_detail` and does not contain
+`tests.Article`, on ninja and DRF alike; it contains it today.
+
+<a id="unversioned-slug-column-ambiguity"></a>
+## unversioned-slug-column-ambiguity: outside any API version, a slug is read by the slug column, which can name another type's row
+
+`registration.get_resource_type_for(slug)` outside any API version (an
+unversioned ninja API, the DRF routes) reads
+`ResourceType.objects.filter(slug=slug)`, the latest revision, oldest row
+first. The slug column is not unique: a row keeps the slug of its type's
+first registration, and an API version may serve its type under a slug
+an unversioned API later uses for another type. The unversioned type's
+routes then read the version's type's row (the older row of the slug),
+validating and storing their writes against the other type's schema.
+This predates API versions (two types stored with one slug), but versions
+make it reachable by configuration alone. Inside a version, such a slug
+is read by its type's IRI (`scrud_django.core.types.unversioned_type_iri`,
+`tests/test_versioned_registries.py::test_inside_a_version_an_unversioned_slug_resolves_by_iri`);
+outside any version it is not. Fix: outside a version, read a slug an
+unversioned registration names (`core.types._SLUG_IRIS`) by its IRI,
+keeping the slug column for a slug no registration in this process names
+(rows registered by another process, built-in types), and consider an
+`E0xx` check for two registered types whose rows share a slug. Test:
+register `json_resource_type_spec("tests://A", "things")` for a version
+(its row first), then `json_resource_type_spec("tests://B", "things")`
+unversioned; outside any version, `get_resource_type_for("things")` should
+answer B's row (it answers A's).
 
 # Decided
 
@@ -2426,35 +2580,6 @@ load but before its PUT is saved (a `before` hook that pauses); the second,
 who may write only the old context, sends the old context: it should get
 403 and gets 200.
 
-<a id="own-model-load-to-lock-race"></a>
-## own-model-load-to-lock-race: an own-model route checks the row as loaded, not as locked
-
-`ModelWorkflow.write` and `.delete` check the stored row after
-`_lock_current` has read it again under `select_for_update`, in the
-write's transaction, on a fresh instance (not the caller's, whose cached
-parent or stray `rbac_contexts` attribute could say otherwise). The public
-`ModelWorkflow.save_checked` and `delete_checked` make no object check:
-an own-model route (`tests/own_models.py`, scoped-rbac's `crud_router`
-shape) authorizes the row with `rbac_load` before calling them, on the row
-as it loaded it, outside the transaction. A concurrent write that moves
-the row (its `rbac_context`, or the parent a custom `contexts_for` reads)
-between that load and the lock is not seen by the object check; the
-post-save check covers only the contexts after the save, so a PUT that
-writes the old context back, or a DELETE, acts on a row in a context the
-user may not write. This is the race of
-[`own-model-router-checks-before-transaction`](#own-model-router-checks-before-transaction),
-which `write` and `delete` now close for hand-written routes. Options:
-expose the hook `write` uses as a public keyword (`save_checked(...,
-check_stored=...)` and `delete_checked(..., check_stored=...)`, run on the
-locked fresh row before the workflow check or the delete), so an own-model
-route can repeat its object check under the lock; or have `save_checked`
-and `delete_checked` repeat the request method's object check themselves
-on the locked row (a behaviour change for routes whose own `before` check
-differs). Test: an own-model PUT and DELETE (`tests.own_models`) by a user
-who may write in "a" only, the row moved to "b" by another write after
-`rbac_load` and before the lock (a `before` hook that moves it); both
-should be refused and the row stay in "b".
-
 <a id="context-limits-test-alone"></a>
 ## context-limits-test-alone: a test that fails when run by itself
 
@@ -2608,35 +2733,6 @@ changed ToDo outside any atomic block, and asserts that the exception
 propagates, that the row's new content persists, and that no `OutboxEvent`
 exists; with the fix, the content would be the old one.
 
-<a id="scrud-500-detail-message"></a>
-## scrud-500-detail-message: a 500 `ScrudException` answers its internal message as `detail`
-
-A `ScrudException`'s `detail` is the message it was raised with
-(`ScrudException.__init__`), and `response_data` answers it as the problem's
-`detail` (`scrud_django/exceptions.py`), whatever the status. For a client's
-error (a 400 `WorkflowTransitionError`) that message is meant for the
-client. For a server error it is not. `CheckedBodyMismatch` (500), whose
-message names the model's app label, the primary key, the type IRI and the
-fields that differ, is done: it is built with its generic `default_detail`
-as its `detail` (so `str()`, `as_drf` and DRF's own handler answer no
-internals), keeps the message on `diagnosis`, which is logged once at
-ERROR on `scrud_django.errors` where it is raised, and its `response_data`
-answers the generic detail on both front ends and in the UI's notices
-(`tests/test_ninja_own_models.py::test_an_own_model_route_answers_a_mismatched_save_without_its_internals`,
-`tests/test_core_errors.py::test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message`,
-`tests/test_core_errors.py::test_a_checked_body_mismatch_carries_its_diagnosis_apart`).
-What remains is the general case: any other `ScrudException` raised with a
-status of 500 or more (a subclass of an adopter's, or a plain
-`ScrudException(message)`, whose class default is 500) still answers its
-message as `detail` through scrud's error handlers (ninja's
-`errors.install`, DRF's `scrud_exception_handler`, the UI's
-`error_answer`). Fix: in `ScrudException.response_data`, for a status of
-500 or more, answer `default_detail` as `detail` and log the message at
-ERROR (as `CheckedBodyMismatch`'s raise site logs its `diagnosis`). Test: a route
-raising `ScrudException("internal tests.Article")` answers 500 whose body's
-`detail` is `ScrudException.default_detail` and does not contain
-`tests.Article`, on ninja and DRF alike; it contains it today.
-
 <a id="ninja-hsr-link-targets"></a>
 ## ninja-hsr-link-targets: an API included under an outer namespace cannot describe its links
 
@@ -2721,27 +2817,3 @@ as under a prefix that captures a path parameter
 (`tests/test_versioned_api.py::test_a_version_whose_type_routes_do_not_reverse_is_an_error`).
 An own-model router's route names are the app's and are not reversed.
 
-<a id="unversioned-slug-column-ambiguity"></a>
-## unversioned-slug-column-ambiguity: outside any API version, a slug is read by the slug column, which can name another type's row
-
-`registration.get_resource_type_for(slug)` outside any API version (an
-unversioned ninja API, the DRF routes) reads
-`ResourceType.objects.filter(slug=slug)`, the latest revision, oldest row
-first. The slug column is not unique: a row keeps the slug of its type's
-first registration, and an API version may serve its type under a slug
-an unversioned API later uses for another type. The unversioned type's
-routes then read the version's type's row (the older row of the slug),
-validating and storing their writes against the other type's schema.
-This predates API versions (two types stored with one slug), but versions
-make it reachable by configuration alone. Inside a version, such a slug
-is read by its type's IRI (`scrud_django.core.types.unversioned_type_iri`,
-`tests/test_versioned_registries.py::test_inside_a_version_an_unversioned_slug_resolves_by_iri`);
-outside any version it is not. Fix: outside a version, read a slug an
-unversioned registration names (`core.types._SLUG_IRIS`) by its IRI,
-keeping the slug column for a slug no registration in this process names
-(rows registered by another process, built-in types), and consider an
-`E0xx` check for two registered types whose rows share a slug. Test:
-register `json_resource_type_spec("tests://A", "things")` for a version
-(its row first), then `json_resource_type_spec("tests://B", "things")`
-unversioned; outside any version, `get_resource_type_for("things")` should
-answer B's row (it answers A's).

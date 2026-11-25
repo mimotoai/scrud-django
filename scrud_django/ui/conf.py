@@ -117,9 +117,13 @@ class _Unbound:
         return "UNBOUND"
 
 
-#: What `ui_api` answers when the UI binds to no API: ``SCRUD_UI`` is not a
-#: mapping, or its ``API_VERSION`` names no version the URLconf routes
-#: exactly once (``scrud_django_ui.E003``). Not
+#: What `ui_api` answers when the UI binds to no API
+#: (``scrud_django_ui.E003``), in three cases: ``SCRUD_UI`` is set to
+#: something that is not a mapping (a falsy one, ``[]`` or ``""``, included:
+#: only an unset or ``None`` ``SCRUD_UI`` is ``{}``); its ``API_VERSION``
+#: names no version the URLconf routes exactly once (a typo, or a version
+#: routed under several namespaces); or no ``API_VERSION`` is set and the
+#: URLconf routes several scrud APIs, one of them a version. Not
 #: `scrud_django.core.urls._NO_API`, which is "no API serves this request".
 UNBOUND = _Unbound()
 

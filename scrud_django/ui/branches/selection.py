@@ -83,14 +83,14 @@ class Chosen:
 
 def api_base() -> str:
     """The path the type URLs of the API the UI binds to start with (where
-    the project includes it: ``/api/``, ``/v2/``, ...;
-    `scrud_django.ui.conf.ui_namespace`): the path of the UI components'
-    list there without its slug, else (an API that does not route the UI's
-    types: a ninja ``api(ui_types=False)``) of the first type whose list it
-    routes, among those a front end built routes of
-    (`scrud_django.core.urls.api_slugs`). Bound to a version, only its
-    routes are looked in; otherwise a route outside any URL namespace or in
-    a ninja ``api()``'s (`scrud_django.core.urls.api_route_name`).
+    the project includes it: ``/api/``, ``/v2/``, ...): the path of the UI
+    components' list there without its slug, else (an API that does not
+    route the UI's types: a ninja ``api(ui_types=False)``) of the first
+    type whose list it routes, among those a front end built routes of
+    (`scrud_django.core.urls.api_slugs`). Each list is the name
+    `scrud_django.ui.conf.ui_route_name` finds: bound to a version, only
+    its routes; bound to no API (``UNBOUND``), none; otherwise a route
+    outside any URL namespace or in a ninja ``api()``'s.
     ``NoReverseMatch`` when it routes none."""
     # The UI components' first: asking imports the URLconf, whose APIs note
     # their routes, so that the slugs are read once noted (on a process's

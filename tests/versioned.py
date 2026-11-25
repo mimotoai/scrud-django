@@ -396,7 +396,7 @@ def comments_v2(ctx):
     return _read_router(ctx, model=Note, iri=NOTE, schema=NoteOut, name="comment")
 
 
-#: The legacy body of each refusal's code (scoped-rbac's
+#: The legacy status of each refusal's code (scoped-rbac's
 #: ``AccessError.code``), else 400.
 LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
 

@@ -257,7 +257,9 @@ _CONFLICTS: dict[type[Model], dict[str | None, Governed]] = {}
 _BUILT_BY: dict[str, dict[type[Model], Governed]] = {}
 
 # Held over a versioned registration's read-modify-write of the
-# registries, so that URLconfs imported concurrently lose none.
+# registries (`_register_version`, which reads `_SERVED_BY` again under it)
+# and over `version_built`'s sweep, so that URLconfs imported concurrently
+# lose none.
 _VERSIONED_LOCK = threading.Lock()
 
 # The models whose saves are the toolkit's own (`checked_save`) in this

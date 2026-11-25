@@ -104,7 +104,8 @@ dependency; `scrud_django.ninja.api(types=[...])`, which `scrud_django.urls`
 builds with none of an app's own types). Its handlers call only the core
 (`scrud_django/core/`: the facade above, `core.lists`, `core.collections`,
 `core.computed`, `core.writes`, `core.urls`, `core.bodies`, `core.types`,
-`core.errors`) and the registration and service-catalog lookups (`scrud_django.registration`'s
+`core.errors`, `core.documents`, `core.versions`) and the registration and
+service-catalog lookups (`scrud_django.registration`'s
 `get_resource_type_for`, `type_db`, `write_db`; `scrud_django.services`): no
 domain logic lives there, and a handler that needs something the core lacks
 adds it to the core with a core test. It authenticates with scoped-rbac's
@@ -120,8 +121,9 @@ studio's computed types (`ui.types.ui_type_specs()`,
 installed, unless `api(ui_types=False)`.
 
 `api(label=...)` builds an API version, identified by its label
-(`version=` stays django-ninja's OpenAPI `info.version`), ninja only (README "Versioned
-APIs"; spec `docs/superpowers/specs/2026-11-23-api-versioning-and-mount-design.md`):
+(`version=` stays django-ninja's OpenAPI `info.version`), ninja only
+(README "Versioned APIs"; spec
+`docs/superpowers/specs/2026-11-23-api-versioning-and-mount-design.md`):
 `scrud_django/ninja/versions.py` (`ApiContext`, the context own-model
 router factories are called with; `ScrudNinjaAPI`, what `api()` returns;
 `serve_version`, which runs every route of a version under its serving
@@ -130,7 +132,8 @@ label and adds its deprecation headers) and `scrud_django/core/versions.py`
 `serving_label`, which the core's per-version lookups read; a write records
 `audit_label`, a route's own `audit_as` label kept apart from it, else the
 serving one; on-commit workflow actions restore both). A version's
-namespace is `scrud-<label>`, and its links are reversed within its full
+namespace is `scrud-<label>` unless `urls_namespace` names one, and its
+links are reversed within its full
 namespace (`core.urls.full_namespace`, `versioned_namespace`; outer
 `include`s included), never falling back into another API's routes. The
 registries that depend on a representation are kept per version
@@ -142,16 +145,23 @@ Unversioned `api()` keeps its registries and fallback order unchanged. The
 `checks.py` checks `E014` (a version routed under several namespaces, or
 declared and not routed), `E015` (a slug or IRI served twice in a version),
 `E016` (a stored type's specs differing across versions, or its IRI
-served as a computed type by another), `E017` (a
-governed model's state differing across versions), `E018` (`rbac_context`
-placed differently in versions' input schemas) and `E019` (a version's
-type routes that do not reverse in its namespace) cover versions, all
-with `Tags.urls`; the UI binds to one version, `SCRUD_UI["API_VERSION"]`
+served as a computed type by another), `E017` (a governed model's state
+differing across versions), `E018` (`rbac_context` placed differently in
+the schemas versions generate for a type) and `E019` (a version's type
+routes that do not reverse in its namespace) cover versions, all with
+`Tags.urls`; a stored type registered both unversioned and by a version
+must carry the same hooks in both (`ImproperlyConfigured`), and inside a
+version no lookup answers from another version's registries. The UI
+binds to one version, `SCRUD_UI["API_VERSION"]`
 (`scrud_django/ui/conf.py`), and `scrud_django_ui.E003` reports when it
-cannot (a label naming no version routed once, or none set among several
-APIs one of which is a version, binds it to no API, never another; UI code finds a type's routes with `ui_route_name` / `ui_reverse`,
-not `api_route_name(namespace=ui_namespace())`). `ModelWorkflow.write` and `.delete` are the entry point of a
-hand-written route (a plain `NinjaAPI`'s) writing a governed model.
+cannot (a label naming no version routed once, a `SCRUD_UI` that is not a
+mapping, or none set among several APIs one of which is a version, binds
+it to no API, `UNBOUND`, never another; UI code finds a type's routes
+with `ui_route_name` / `ui_reverse`, not
+`api_route_name(namespace=ui_namespace())`). `ModelWorkflow.write` and
+`.delete` are the entry point of a hand-written route (a plain
+`NinjaAPI`'s) writing a governed model; they check no conditional-request
+precondition (follow-up `model-workflow-write-if-match`).
 Fixtures: `tests/versioned.py` and `tests/versioned_urls.py` (which the
 README shows, `tests/test_readme_versioned.py`); a URLconf a test imports
 builds and registers its versions process-wide, so a test URLconf takes

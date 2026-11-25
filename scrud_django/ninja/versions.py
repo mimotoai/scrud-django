@@ -249,7 +249,9 @@ class ScrudNinjaAPI(ninja.NinjaAPI):
                 return core_urls.full_namespace(short)
             except ImproperlyConfigured:
                 # Not routed by the URLconf in use, or routed more than once
-                # (scrud_django.E010, E014): the short name, as ninja names it.
+                # (scrud_django.E010, E014): known_full_namespace(short)
+                # below, the answer full_namespace cached for it under this
+                # URLconf, else the short name, as ninja names it.
                 pass
         return core_urls.known_full_namespace(short)
 

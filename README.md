@@ -699,7 +699,10 @@ urlpatterns = [
   `TypeError`. Everything is built afresh for the new version: `v2` above
   serves `v1`'s `folders` (and the built-in and UI types) without declaring
   them again, and replaces `word-count` under the same IRI, all with `v2`'s
-  links.
+  links. The declaration is the types and the router factories only:
+  neither `ui_types` nor django-ninja's own keywords (`docs_url`,
+  `openapi_url`, `version`, ...) are carried over, so each version passes
+  its own (`v2` above passes `docs_url` and `openapi_url` again).
 * `api()` returns a `scrud_django.ninja.versions.ScrudNinjaAPI`, a
   `NinjaAPI` subclass, whose `scrud_version` (the `ApiVersion`: label,
   namespace, deprecation), `scrud_context`, `scrud_declaration` (what a later
@@ -783,13 +786,20 @@ serve wrongly (each an Error, with Django's `urls` tag):
   (`a:scrud-v1` and `b:scrud-v1`), or declared by the URLconf but not routed;
 * `scrud_django.E015`: within a version, a slug served twice (two types, a
   type and a router's prefix, or either and a route of scrud's own), or a type
-  IRI served under two slugs;
+  IRI served under two slugs. A version `api()` builds refuses its own types
+  sharing a slug or an IRI, or taking a reserved slug, before E015 runs
+  (`ImproperlyConfigured` from `api()`), so E015 reports only what involves
+  an own-model router's prefix; an IRI a router serves is not seen (follow-up
+  `versioned-e015-own-model-iris`);
 * `scrud_django.E016`: a stored type served by versions with different specs,
   or its IRI served as a computed type by another version;
 * `scrud_django.E017`: an own model governed by versions with different
   states (below);
-* `scrud_django.E018`: an own-model type whose versions place `rbac_context`
-  differently in their input schemas (below);
+* `scrud_django.E018`: a type whose versions place `rbac_context`
+  differently in the documents they generate for it (below): an own-model
+  router's (`ctx.register_documents`, its `input_schema`, else its
+  `schema`) and a computed type's (its spec's schema); a schema it cannot
+  read is reported as an E018 too, naming the type and the version;
 * `scrud_django.E019`: a version whose types' routes (`<slug>-list`,
   `<slug>-detail`) do not reverse within its namespace as scrud reverses its
   links (a prefix that captures a path parameter, say);
@@ -832,8 +842,35 @@ writes to governed models go through the workflow (see
   (`spec.with_slug("todo-items")`), nothing else (`scrud_django.E016`, which
   also refuses a computed type under its IRI in another version). Its
   `ResourceType` row keeps the slug of the first version that registered
-  it; routing never reads that column. Its content and ETag are the same in
-  every version.
+  it; a version's routing never reads the row's `ResourceType.slug`
+  column: it finds the row by the type's IRI, under any slug the version
+  serves it at. (An unversioned API still finds a row by its slug column,
+  follow-up `unversioned-slug-column-ambiguity`.) Its content and ETag are
+  the same in every version.
+* **A stored type has one set of hooks.** A version that serves a stored
+  type an unversioned `api()` (or `TypeSpec.register()`) also registers
+  brings the very same hooks (its `TypeOptions`): otherwise the later of
+  the two registrations, in either order, is `ImproperlyConfigured` naming
+  both, and nothing of it is recorded. The versions of a stored type agree
+  with each other in the same way (`scrud_django.E016`). Hooks are
+  compared by value, so a URLconf imported again, which builds new
+  closures, is accepted: the same code, the same closed-over values and
+  defaults, and for a hook bound to an object (a bound method) the same
+  object or one equal to it by an `__eq__` of its own (a plain object
+  built afresh is not); a hook with no code of its own (a
+  `functools.partial`, a callable object) matches only itself. A computed
+  type is registered per version and is exempt, and a type registered
+  unversioned as one kind and by a version as the other is not checked
+  (follow-up `versioned-kind-mismatch-with-unversioned`).
+* **A version answers from its own registrations only.** Inside a version,
+  a slug and a type's hooks are looked up in that version, then in the
+  unversioned registrations, never in another version's. An unversioned
+  slug is not used when the version uses that slug for another type, or
+  serves its type under another slug: v2's
+  `collections-json-schema/todo-lists/` answers 404, as v2 serves that type
+  at `todo-items`. A slug only another version serves answers 404 too.
+  Building a label again forgets what the new build no longer serves (its
+  types, catalog entries and governed models).
 * **An own model has one state machine.** Each version's own-model router
   has its own schemas, but the workflow check of a write reads one canonical
   state, whichever version carried it. A model served by several versions
@@ -956,8 +993,10 @@ Each version has its own `docs_url` and `openapi_url` (none unless passed,
 as for an unversioned API), served under its mount and outer namespaces;
 its document's `info.version` is the label unless `version=` (ninja's own
 keyword, passed on to `NinjaAPI` as for an unversioned API) names another.
-Operation ids are unique within
-a version's document and may repeat across versions.
+Operation ids are unique within a version's document, except that the GET
+and HEAD of one route share one (django-ninja describes the route under
+both methods with its one id; follow-up `ninja-openapi-head-operation-id`),
+and may repeat across versions.
 
 ### The UI and versions
 
@@ -993,7 +1032,7 @@ from scrud_django.ninja.entry import entry
 from .models import Post
 from .versioned import PostInV1, PostOutV1
 
-#: The legacy body of each refusal's code (scoped-rbac's
+#: The legacy status of each refusal's code (scoped-rbac's
 #: ``AccessError.code``), else 400.
 LEGACY_STATUS = {"permission_denied": 403, "not_found": 404}
 
@@ -1181,6 +1220,12 @@ def legacy_posts(workflow):
   (`scrud_django.core.versions.audit_as`, beside `serving_as`). A label is a
   non-empty `str` of at most 64 characters, which the outbox's column holds;
   any other is a `ValueError` before any check.
+* **No conditional request.** `write` and `delete` evaluate no
+  precondition: no `If-Match` (412) and no required precondition (428), as
+  scrudful's routes do. Two clients that read the same row and then write
+  it through a hand-written route both succeed, the second overwriting the
+  first, unless the route compares the row's ETag itself before the call
+  (follow-up `model-workflow-write-if-match`).
 * Writes through `write` are checked saves: nothing is logged as skipping the
   workflow check. A model that versions govern is checked against the
   governing state, so `/v0/` decides a transition exactly as `/v1/` and

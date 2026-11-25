@@ -68,7 +68,7 @@ def test_the_readme_canonical_state_is_the_tested_one():
 
 
 def test_the_readme_legacy_routes_are_the_tested_ones():
-    _assert_shown("def legacy_posts(workflow):", "versioned.py", "#: The legacy body")
+    _assert_shown("def legacy_posts(workflow):", "versioned.py", "#: The legacy status")
 
 
 @pytest.fixture
