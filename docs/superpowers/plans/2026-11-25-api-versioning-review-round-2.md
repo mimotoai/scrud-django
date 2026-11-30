@@ -109,7 +109,7 @@ blocking item gets a test that fails before its fix.
 
 ### Task 6: release notes and docs sweep
 
-- [ ] `docs/release-notes.md` `## Unreleased`: entries for every behaviour change in Tasks 1–5, in the right category (Breaking only for what a 0.18.0 app can hit: Task 1's create check applies to `save_checked`, a 0.18 API — decide Breaking vs Fixed (security) and say why in the report; Task 3's fixed-declaration rule and DEFAULT_NAMESPACE refusal concern new features → Added text; W010 under the checks entry).
+- [ ] `docs/release-notes.md` `## Unreleased`: entries for every behaviour change in Tasks 1–5, in the right category (Breaking only for what a 0.18.0 app can hit: Task 1's create check applies to `save_checked`, a 0.18 API — decide Breaking vs Fixed (security) and say why in the report; Task 3's fixed-declaration rule and DEFAULT_NAMESPACE refusal concern new features → Added text; W011 under the checks entry).
 - [ ] README: the "Versioned APIs" rebuild text (an identical rebuild only; a different one is refused), the E018/W011 text, `check_stored=` in the own-model router section, the `write()` create authorization sentence.
 - [ ] `docs/follow-ups.md`: any new entries from Tasks 1–5 present and in the right section.
 - [ ] Sphinx `-W` build clean; commit `docs: review round 2`.
