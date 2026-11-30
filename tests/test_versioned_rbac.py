@@ -669,3 +669,129 @@ def test_admitting_anything_and_admitting_nothing_differ(served, nothing):  # no
     assert error.id == "scrud_django.E018", error
     assert "'v1': rbac_context ([])" in error.msg, error.msg
     assert "'v2': rbac_context (nothing)" in error.msg, error.msg
+
+
+class SelfNodeIn(BaseModel):
+    rbac_context: str
+    child: "SelfNodeIn | None" = None
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_directly_self_referencing_model_is_walked_once(served):  # noqa: F811
+    # child is an anyOf of a $ref to the model itself: the walk follows it
+    # once and stops (without the cycle guard it recurses without end).
+    with _input_schemas(_schema(SelfNodeIn), _schema(SelfNodeIn)):
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_cyclic_ref_in_rbac_context_is_not_an_error(served):  # noqa: F811
+    cyclic = {
+        "$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"$ref": "#/$defs/A"}},
+        "type": "object",
+        "properties": {"rbac_context": {"$ref": "#/$defs/A"}},
+    }
+    with _input_schemas(cyclic, cyclic):
+        placements = rbac_context_placements({"v1", "v2"})[POST]
+        assert placements["v1"] == placements["v2"] == {"rbac_context": "[]"}
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "nothing",
+    [
+        False,
+        {"anyOf": [False, False]},
+        {"oneOf": [False]},
+        {"allOf": [False, {"type": "string"}]},
+        {"$ref": "#/$defs/Never"},
+    ],
+    ids=["false", "anyOf-false", "oneOf-false", "allOf-false-string", "ref-false"],
+)
+def test_a_false_schema_admits_nothing(served, nothing):  # noqa: F811
+    schema = {**_plain(nothing), "$defs": {"Never": False}}
+    with _input_schemas(_plain({"type": "string"}), schema):
+        placements = rbac_context_placements({"v1", "v2"})[POST]
+        assert placements["v2"] == {"rbac_context": "nothing"}, placements
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "'v2': rbac_context (nothing)" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_false_option_beside_a_true_one_admits_what_the_other_does(served):  # noqa: F811
+    with _input_schemas(
+        _plain({"type": "string"}), _plain({"anyOf": [False, {"type": "string"}]})
+    ):
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_pointer_decodes_tilde_one_to_a_tilde_and_a_slash_separately(served):  # noqa: F811
+    # "~01" is "~1" (the tilde unescaped last), not "/".
+    defs = {"a~1b": {"type": "string"}, "a/b": {"type": "integer"}}
+    schema = {"$defs": defs, **_plain({"$ref": "#/$defs/a~01b"})}
+    with _input_schemas(_plain({"type": "string"}), schema):
+        assert check_rbac_context_versions(None) == []
+    schema = {"$defs": defs, **_plain({"$ref": "#/$defs/a~1b"})}
+    with _input_schemas(_plain({"type": "string"}), schema):
+        (error,) = check_rbac_context_versions(None)
+    assert "'v2': rbac_context (integer)" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_enum_of_both_booleans_reads_as_boolean(served):  # noqa: F811
+    with _input_schemas(_plain({"type": "boolean"}), _plain({"enum": [True, False]})):
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_allof_that_is_not_a_list_is_ignored(served):  # noqa: F811
+    with _input_schemas(
+        _plain({"type": "string"}), _plain({"type": "string", "allOf": 3})
+    ):
+        assert check_rbac_context_versions(None) == []
+    with _input_schemas(_plain({}), _plain({"allOf": 3})):
+        assert check_rbac_context_versions(None) == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_ref_to_a_zero_padded_index_is_unreadable(served):  # noqa: F811
+    schema = {
+        "allOf": [{"type": "string"}],
+        **_plain({"$ref": "#/allOf/00"}),
+    }
+    with _input_schemas(_plain({"type": "string"}), schema):
+        (error,) = check_rbac_context_versions(None)
+    assert error.id == "scrud_django.E018", error
+    assert "'#/allOf/00'" in error.msg and "resolves to nothing" in error.msg, error.msg
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_database_error_in_a_document_callable_leaves_the_connection_usable(  # noqa: F811
+    served,
+):
+    # On PostgreSQL a failed statement aborts the surrounding transaction
+    # (this test's) unless the call is under a savepoint.
+    from django.db import connection
+
+    def broken_query():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT * FROM no_such_table")
+
+    with _v2_registers(input_schema=broken_query):
+        messages = check_rbac_context_versions(None)
+        assert [m.id for m in messages] == ["scrud_django.W011"], messages
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            assert cursor.fetchone() == (1,)

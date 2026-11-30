@@ -868,11 +868,17 @@ serve wrongly (each an Error, except the Warning `W011`; all with Django's
   `rbac_context` reached by several models of a union has all their
   types); a schema it cannot read (a class, what is not a JSON Schema
   object, a `$ref` pointing at nothing) is reported as an E018 too, naming
-  the type and the version;
+  the type and the version. It walks `properties` (through `$ref`, `allOf`,
+  `anyOf` and `oneOf`) only: an `rbac_context` under `items` or
+  `additionalProperties` is not seen. The schema `false` admits nothing,
+  as `enum: []` does, and differs from `true` (anything);
 * `scrud_django.W011` (a Warning): a document callable that raised a
   database error (`django.db.DatabaseError`) when the checks called it,
   naming the type, the version and the exception; E018 leaves that version
-  out of its comparison. Any other exception from the call is an E018;
+  out of its comparison. The call runs inside `transaction.atomic()` (the
+  default database; a callable that queries another database alias is not
+  wrapped), so a failed query does not abort an enclosing PostgreSQL
+  transaction. Any other exception from the call is an E018;
 * `scrud_django.E019`: a version whose types' routes (`<slug>-list`,
   `<slug>-detail`) do not reverse within its namespace as scrud reverses its
   links (a prefix that captures a path parameter, say);

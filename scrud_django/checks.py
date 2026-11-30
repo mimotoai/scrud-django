@@ -4,7 +4,7 @@ import re
 from urllib.parse import unquote
 
 from django.core import checks
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 
 from scrud_django.conf import DefaultWorkflowPolicies
 from scrud_django.core.urls import _namespace_counts
@@ -1004,7 +1004,10 @@ def _json_types(sub, root, seen):
     ``allOf`` subschemas all admit, and what any of its ``anyOf`` or
     ``oneOf`` options admits (an optional one: ``anyOf: [{"$ref": ...},
     {"type": "null"}]``). Raises `_UnreadableSchema` for a local ``$ref``
-    that resolves to nothing."""
+    that resolves to nothing. The schema ``false`` admits nothing (the
+    empty set), ``true`` anything."""
+    if sub is False:
+        return frozenset()
     if not isinstance(sub, dict):
         return None
     kind = sub.get("type")
@@ -1114,7 +1117,11 @@ def _describe_placement(found):
 
 def _placement(document):
     """The ``rbac_context`` placements of `document`; raises
-    `_UncalledDocument` when it is a callable that raises a database error,
+    `_UncalledDocument` when it is a callable that raises a database error
+    (called inside ``transaction.atomic(using="default")``, a savepoint under an enclosing
+    transaction, so a failed statement on PostgreSQL does not leave that
+    transaction aborted for the next query; a callable that queries another
+    database alias is not wrapped),
     `_UnreadableSchema` when it is a callable that raises anything else, or
     when what it is (or returns) cannot be read as a JSON Schema."""
     from scrud_django.core import documents
@@ -1126,7 +1133,8 @@ def _placement(document):
         )
     if callable(document):
         try:
-            document = document()
+            with transaction.atomic(using="default"):
+                document = document()
         except DatabaseError as error:
             raise _UncalledDocument(f"{type(error).__name__}: {error}") from error
         except Exception as error:
