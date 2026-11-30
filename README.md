@@ -730,8 +730,9 @@ urlpatterns = [
   hooks, below, so an inline lambda built again alike is the same), it is
   `ImproperlyConfigured`. A first build that fails declares nothing. A
   label is built by one `api()` call at a time: building it within its own
-  build (a router factory of the version calling `api()` with its label)
-  is `ImproperlyConfigured` before anything is checked or registered. Test
+  build (a router factory of the version calling `api()` with its label,
+  directly or through another label's build) is `ImproperlyConfigured`
+  before its served set is checked or anything is registered. Test
   URLconfs that declare one label differently need distinct labels (a label
   is declared once per process).
   Without `label`, `api()` is unversioned, in the namespace `scrud`: it

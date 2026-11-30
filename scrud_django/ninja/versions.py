@@ -465,8 +465,8 @@ def building_version(label: str) -> Iterator[None]:
     its routers' factories), so that two URLconfs building it concurrently
     cannot interleave; another thread waits for it. Not re-entrant: within
     a build of `label` (a router factory of its own), building it again is
-    ``ImproperlyConfigured``, before anything of it is checked or
-    registered, so that no build of a label but the outermost resets it
+    ``ImproperlyConfigured``, before its served set is checked or anything
+    of it is registered, so that no build of a label but the outermost resets it
     (``scrud_django.ninja.api``)."""
     me = threading.get_ident()
     with _built_lock:

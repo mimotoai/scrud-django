@@ -1166,8 +1166,8 @@ def test_a_label_is_never_built_within_its_own_build(admin, monkeypatch):
 
     def nesting(ctx):
         # A factory building its own label again, catching the failure so
-        # that the outer build goes on: refused before anything of the
-        # inner build is checked or registered, nothing of the outer reset.
+        # that the outer build goes on: refused before its served set is
+        # checked or anything of it registered, nothing of the outer reset.
         with pytest.raises(ImproperlyConfigured) as raised:
             scrud_django.ninja.api(
                 label=label,
@@ -1246,10 +1246,11 @@ def test_another_thread_waits_for_a_build_of_the_label():
         scrud_django.ninja.api(
             label=label, types=[], routers={"probe/": probe}, ui_types=False
         )
-        thread.join(5)
-        assert entered.is_set() and failed == []
     finally:
+        if thread.ident is not None:
+            thread.join(5)
         _reset_version(label)
+    assert entered.is_set() and failed == []
 
 
 @pytest.mark.django_db

@@ -333,10 +333,10 @@ def api(
     URLconf imported again, or a second URLconf building it), it is
     registered again in place, and nothing of it is forgotten at any
     moment. One build of a label runs at a time
-    (`scrud_django.ninja.versions.building_version`), and none within
-    another (a router factory of the label building it again is
-    ``ImproperlyConfigured``, before anything is checked or registered).
-    Its OpenAPI
+    (`scrud_django.ninja.versions.building_version`), and a label's build
+    started inside a build of the same label (by a router factory of it,
+    directly or through another label's build) is ``ImproperlyConfigured``,
+    before its served set is checked or anything is registered. Its OpenAPI
     ``info.version`` is the label unless ``version`` (ninja's keyword, passed
     on to ``NinjaAPI`` as for an unversioned API) names another; it is
     deprecated when `deprecated` (with `sunset`, `deprecation_link`,
