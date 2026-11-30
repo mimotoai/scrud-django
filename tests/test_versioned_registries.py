@@ -36,6 +36,7 @@ from scrud_django.core import documents, transitions, types
 from scrud_django.core.computed import computed_answer
 from scrud_django.core.types import (
     TypeOptions,
+    _same_hook_values,
     hook_leaf,
     register_type_options,
     route_name,
@@ -1365,3 +1366,133 @@ def test_a_reloaded_urlconf_governs_alike(monkeypatch, governed):
     finally:
         sys.modules.pop(name, None)
         _reset_version("gov-reload")
+
+
+def _closing_over(value):
+    def hook(request, resource_type, body, context):
+        return value
+
+    return hook
+
+
+def _defaulting(value):
+    def hook(request, resource_type, body, context, extra=value):
+        return extra
+
+    return hook
+
+
+class _Holder:
+    def __init__(self, value):
+        self.value = value
+
+    def __eq__(self, other):
+        return isinstance(other, _Holder) and self.value == other.value
+
+    def __hash__(self):
+        return hash(self.value)
+
+    def check(self, request, resource_type, body, context):
+        return True
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (1, True),
+        (0, 0.0),
+        (0, False),
+        (frozenset({"a"}), {"a"}),
+        ((1,), (True,)),
+        (frozenset({1}), frozenset({True})),
+        (-0.0, 0.0),
+        ({"a": 1}, {"a": True}),
+        ([1], [True]),
+        (((1, 2), 1), ((1, 2), True)),
+    ],
+    ids=repr,
+)
+def test_hooks_closing_over_equal_values_of_other_types_are_not_the_same(old, new):
+    assert old == new or (old != old)  # equal by ==: the trap
+    assert not _same_hook_values(_closing_over(old), _closing_over(new))
+    assert not _same_hook_values(_closing_over(new), _closing_over(old))
+    assert not _same_hook_values(_defaulting(old), _defaulting(new))
+
+
+def test_hooks_with_other_typed_defaults_are_not_the_same():
+    def kw(value):
+        def hook(request, resource_type, body, context, *, extra=value):
+            return extra
+
+        return hook
+
+    assert not _same_hook_values(kw(1), kw(True))
+    assert _same_hook_values(kw(1), kw(1))
+
+    def positional(value):
+        def hook(request, resource_type, body, context, extra=(value,)):
+            return extra
+
+        return hook
+
+    assert not _same_hook_values(positional(1), positional(True))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [1, True, 0.0, "a", None, (1, (2, "b")), frozenset({1, "a"}), {"k": (1,)}],
+    ids=repr,
+)
+def test_hooks_closing_over_equal_values_of_one_type_are_the_same(value):
+    import copy
+
+    assert _same_hook_values(_closing_over(value), _closing_over(copy.deepcopy(value)))
+    assert _same_hook_values(_defaulting(value), _defaulting(copy.deepcopy(value)))
+
+
+def test_hooks_closing_over_nan_are_the_same():
+    assert _same_hook_values(
+        _closing_over((float("nan"),)), _closing_over((float("nan"),))
+    )
+    assert _same_hook_values(_closing_over(float("nan")), _closing_over(float("nan")))
+    assert not _same_hook_values(_closing_over(0.0), _closing_over(-0.0))
+
+
+def test_bound_methods_of_objects_equal_but_of_other_types_are_not_the_same():
+    class Other(_Holder):
+        pass
+
+    assert _Holder(1) == Other(1)
+    assert not _same_hook_values(_Holder(1).check, Other(1).check)
+    assert _same_hook_values(_Holder(1).check, _Holder(1).check)
+
+
+def _make_guard(allowed):
+    return lambda r, t, b, c: r.method == "POST" or allowed
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_with_an_equal_but_other_typed_guard_is_refused():
+    iri, label = "tests://StrictGuard", "strict-guard"
+
+    def build(allowed):
+        spec = registration.json_resource_type_spec(
+            iri, "strict-guards", checks=(_make_guard(allowed),)
+        )
+        return scrud_django.ninja.api(label=label, types=[spec], ui_types=False)
+
+    try:
+        build(1)
+        with pytest.raises(ImproperlyConfigured):
+            build(True)
+        # The first build's options stand: the guard still answers as built.
+        (guard,) = type_options(iri, label=label).checks
+        put = type("Request", (), {"method": "PUT"})()
+        assert (
+            guard(put, None, None, None) == 1
+            and guard(put, None, None, None) is not True
+        )
+        # Built again alike, it is the same version.
+        build(1)
+    finally:
+        _reset_version(label)

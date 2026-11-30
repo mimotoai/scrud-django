@@ -574,3 +574,39 @@ def test_a_routes_api_label_is_recorded_without_changing_the_lookups(
         saved, deleted = received
         assert saved["decision"].api_label == saved["api_label"] == label
         assert deleted["api_label"] == label
+
+
+def _contexts_closing_over(value):
+    return lambda post: [post.rbac_context] if value else []
+
+
+@pytest.mark.django_db
+def test_a_version_registered_again_with_an_equal_other_typed_contexts_is_refused(
+    isolated,
+):
+    label = "strict-contexts"
+    try:
+        workflow_check(
+            POST,
+            model=Post,
+            state_of=post_state,
+            contexts_for=_contexts_closing_over(1),
+            label=label,
+        )
+        workflow_check(
+            POST,
+            model=Post,
+            state_of=post_state,
+            contexts_for=_contexts_closing_over(1),
+            label=label,
+        )
+        with pytest.raises(ImproperlyConfigured, match=f"'{label}'"):
+            workflow_check(
+                POST,
+                model=Post,
+                state_of=post_state,
+                contexts_for=_contexts_closing_over(True),
+                label=label,
+            )
+    finally:
+        _reset_version(label)

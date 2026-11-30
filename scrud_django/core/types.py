@@ -306,13 +306,42 @@ def _cells(hook):
     return cells
 
 
+def _same_value(old, new) -> bool:
+    """Whether two values are the same, compared type-strictly: ``1`` is not
+    ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
+    is not a ``set`` (``==`` says they are equal), at any depth of a tuple,
+    list, set or dict (whose keys are compared type-strictly too). Equal
+    NaNs are the same. Any other value is compared with ``==``."""
+    if old is new:
+        return True
+    if type(old) is not type(new):
+        return False
+    if isinstance(old, tuple | list):
+        return len(old) == len(new) and all(
+            _same_value(x, y) for x, y in zip(old, new, strict=True)
+        )
+    if isinstance(old, frozenset | set):
+        return len(old) == len(new) and all(
+            any(_same_value(x, y) for y in new) for x in old
+        )
+    if isinstance(old, dict):
+        return len(old) == len(new) and all(
+            any(_same_value(k, other) and _same_value(v, new[other]) for other in new)
+            for k, v in old.items()
+        )
+    if isinstance(old, float):
+        return old.hex() == new.hex()
+    return bool(old == new)
+
+
 def _same_hook_values(old, new) -> bool:
     """Whether two hooks are one by name and by the values they close over
-    and default to (a URLconf imported again builds new, equal closures).
+    and default to, compared type-strictly (`_same_value`: ``1`` is not
+    ``True``) (a URLconf imported again builds new, equal closures).
 
     A bound method (one with a ``__self__``, which proxies its function's
     name, code and closure) is one hook with another only when both are
-    bound to the same object (``is``, else ``==``) and their functions
+    bound to the same object (``is``, else the same type-strictly) and their functions
     (``__func__``) are one: ``Guard("admin").check`` is not
     ``Guard("anyone").check``. A built-in method without ``__func__`` is
     compared with ``==``. A raw ``staticmethod`` or ``classmethod``
@@ -333,7 +362,7 @@ def _same_hook_values(old, new) -> bool:
         if old_self is not _EMPTY or new_self is not _EMPTY:
             if old_self is _EMPTY or new_self is _EMPTY:
                 return False
-            if old_self is not new_self and not bool(old_self == new_self):
+            if not _same_value(old_self, new_self):
                 return False
             old_func = getattr(old, "__func__", None)
             new_func = getattr(new, "__func__", None)
@@ -353,10 +382,14 @@ def _same_hook_values(old, new) -> bool:
             getattr(old, "__module__", None) == getattr(new, "__module__", None)
             and getattr(old, "__qualname__", None) == getattr(new, "__qualname__", None)
             and getattr(old, "__qualname__", None) is not None
-            and _cells(old) == _cells(new)
-            and getattr(old, "__defaults__", None) == getattr(new, "__defaults__", None)
-            and getattr(old, "__kwdefaults__", None)
-            == getattr(new, "__kwdefaults__", None)
+            and _same_value(_cells(old), _cells(new))
+            and _same_value(
+                getattr(old, "__defaults__", None), getattr(new, "__defaults__", None)
+            )
+            and _same_value(
+                getattr(old, "__kwdefaults__", None),
+                getattr(new, "__kwdefaults__", None),
+            )
         )
     except Exception:  # an exotic __eq__: not the same
         return False
