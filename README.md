@@ -553,6 +553,23 @@ def destroy_article(request, pk: str, obj):
   the saved row in one of its `contexts_for`, also for a model with no
   `rbac_context` of its own (its contexts read from a relation), which
   scoped-rbac's own post-save check skips (`AccessDenied`, rolled back).
+  A create never updates a stored row: Django's `save()` of an instance
+  whose primary key is stored updates that row, which would skip the
+  update's object check, its readability check and the transition from
+  its stored state. So a create whose `values` names the primary key
+  (`pk`, the field's name or its `attname`) of a stored row is refused
+  before `save`, with `scrud_django.exceptions.RequestFieldsInvalidError`
+  (400, code `invalid`, its `errors` keyed by the name `values` used),
+  the same answer whether or not the requester may read that row; the row
+  is looked up with `select_for_update`, so it is not deleted or moved
+  meanwhile. A key no row has, as a model whose primary key the client
+  chooses gives, is created. After `save`, the object it returns must be
+  a row it inserted (Django's `post_save` with `created`, sent in the
+  write, whatever your `save` does); otherwise the write is rolled back,
+  with the same `RequestFieldsInvalidError` when `values` names its key (a
+  concurrent write stored it after the lookup), else `CheckedBodyMismatch`
+  (your `save` updated a stored row, or wrote by a means that sends no
+  `post_save`, such as a queryset `update` or `bulk_create`).
   The transaction commits, and `scrud_post_save` and the `SCRUD_WORKFLOW_ACTIONS` for the IRI
   run on commit, with `sender` the model class, `instance`, `resource_type_uri`
   the IRI, `using` the write's database, `user` and `prior_content`, and
@@ -1303,7 +1320,13 @@ def legacy_posts(workflow):
     (`HiddenWorkflowTransitionError` for a requester who may not read the
     policy or the row, `WorkflowInvalidInitialStateError`,
     `WorkflowInvalidStateError`);
-  * a save that wrote something other than it checked:
+  * a create whose `values` names the primary key of a stored row (a
+    create never updates one; see `save_checked` in
+    [Your own models with workflow](#your-own-models-with-workflow-ninja)):
+    `scrud_django.exceptions.RequestFieldsInvalidError` (400, code
+    `invalid`, its `errors` keyed by the name `values` gave the key);
+  * a save that wrote something other than it checked (a create's save
+    that updated a stored row included):
     `scrud_django.exceptions.CheckedBodyMismatch` (500, code
     `checked_body_mismatch`), the route's error, not the client's (see
     [Your own models with workflow](#your-own-models-with-workflow-ninja)).

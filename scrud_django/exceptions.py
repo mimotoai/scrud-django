@@ -234,8 +234,10 @@ class ContentFilterError(QueryParameterError):
 
 
 class RequestFieldsInvalidError(ContentFilterError):
-    """A request's fields that the studio refuses (a missing name, a value of
-    the wrong type): 400, answered as DRF's ``ValidationError`` of ``errors``
+    """A request's fields that are refused: the studio's (a missing name, a
+    value of the wrong type), or a checked create
+    (``ModelWorkflow.save_checked``, ``.write``) naming the primary key of
+    a stored row, which a create never updates: 400, answered as DRF's ``ValidationError`` of ``errors``
     (each field to its messages, code ``invalid``) was, as
     `ContentFilterError` answers it."""
 
@@ -1068,8 +1070,9 @@ class CheckedBodyMismatch(ScrudException):
     """A checked save (``ModelWorkflow.save_checked``, ``.write``) whose
     `save` wrote other content than the workflow check authorized: a field
     the checked values name holds another value in the saved row (compared
-    as the field stores both), or the saved row takes other transitions
-    than the authorized ones. What a checked save guarantees is that the
+    as the field stores both), the saved row takes other transitions
+    than the authorized ones, or a create's save returned a row it did not
+    insert (it updated a stored row). What a checked save guarantees is that the
     checked values are saved, field by field as the field stores them, and
     that the transitions are the authorized ones. `checked` and `saved` are
     the workflow states (the check's proposed state, and the saved row's),

@@ -319,6 +319,23 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   that 0.18.0 accepted for want of that check is refused. It is listed
   here as a fix, and also under Breaking, as creates 0.18.0 accepted may now
   be refused. Follow-up `scoped-rbac-create-recheck-skips-contexts-for`.
+* **Security: a checked create never updates a stored row.** A create
+  through `ModelWorkflow.write` or `.save_checked` (`instance` `None`)
+  whose `values` named the primary key of a stored row, saved as routes
+  save a create (`Model(**values).save()`), updated that row: Django's
+  `save()` updates the row of a stored key. The update skipped the PUT
+  object check, the readability check and the transition from the row's
+  stored state, and `scrud_post_save` reported a CREATE, so a user who
+  may create in one context could overwrite a row in another and move it
+  into theirs. Such a create is now refused before `save`
+  (`RequestFieldsInvalidError`, 400, keyed by the name `values` gave the
+  key; the row looked up with `select_for_update`), and after `save` the
+  returned object must be a row the save inserted (Django's `post_save`
+  with `created`), else the write is rolled back: the same 400 when
+  `values` names its key (stored concurrently after the lookup), else
+  `CheckedBodyMismatch` (500, the route's save updated a stored row). A
+  create of a new key, for a model whose primary key the client chooses,
+  is unchanged.
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's

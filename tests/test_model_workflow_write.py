@@ -12,7 +12,9 @@ from scoped_rbac import access
 from scrud_django.core import transitions
 from scrud_django.core.versions import serving_as
 from scrud_django.exceptions import (
+    CheckedBodyMismatch,
     HiddenWorkflowTransitionError,
+    RequestFieldsInvalidError,
     WorkflowTransitionError,
 )
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
@@ -1076,3 +1078,305 @@ def test_a_create_whose_contexts_are_empty_is_refused(served, item_received):
         )
     assert not ChecklistItem.objects.exists()
     assert item_received == []
+
+
+#: May read and create posts in "a" only: not even read them in "b".
+POSTER_A = {"http.GET": [POST, f"{POST}/list"], "http.POST": [POST]}
+
+
+def _all_posts():
+    return list(
+        Post.objects.order_by("pk").values("pk", "title", "state", "rbac_context")
+    )
+
+
+def _overwriting_create(values):
+    """A route's usual create save, ``Model(**values).save()``: with a
+    primary key in `values`, Django's save updates the row of that key
+    when one is stored."""
+
+    def save():
+        obj = Post(**values)
+        obj.save()
+        return obj
+
+    return save
+
+
+#: Each name `values` may give the primary key by: its field name, its
+#: ``attname`` (``id`` for ``Post``) and ``pk``.
+KEY_NAMES = pytest.mark.parametrize("key", ["id", "pk"])
+#: The stored row named: in "b", where the creator may not read it, and in
+#: "a", where it may: the refusal is the same.
+VICTIM_CONTEXTS = pytest.mark.parametrize("victim_context", ["b", "a"])
+
+
+def _refused_as_a_stored_key(error, key):
+    """`error` is the 400 refusing a create naming a stored row's key,
+    under the name `values` gave it."""
+    assert error.status_code == 400
+    assert list(error.errors) == [key]
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+@VICTIM_CONTEXTS
+def test_a_create_naming_a_stored_rows_key_is_refused(
+    served, received, key, victim_context
+):
+    # The user may create posts in "a" only. A create whose values name a
+    # stored row's key, saved as routes save a create, would update that
+    # row (Django's save updates a row whose key is stored), unchecked by
+    # the PUT object check and reported as a CREATE. It is refused before
+    # the save: nothing written, nothing sent.
+    victim = _stored("secret", victim_context)
+    before = _all_posts()
+    values = {key: victim.pk, "title": "pwned", "state": "draft", "rbac_context": "a"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=_overwriting_create(values),
+        )
+    _refused_as_a_stored_key(refused.value, key)
+    assert _all_posts() == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+def test_save_checked_refuses_a_create_naming_a_stored_rows_key(served, received, key):
+    # The same create through save_checked, as an own-model route calls it
+    # after its own authorize_write.
+    victim = _stored("secret", "b")
+    before = _all_posts()
+    values = {key: victim.pk, "title": "pwned", "state": "draft", "rbac_context": "a"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _v0_workflow().save_checked(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=_overwriting_create(values),
+        )
+    _refused_as_a_stored_key(refused.value, key)
+    assert _all_posts() == before
+    assert received == []
+
+
+def _update_by_queryset(victim, values):
+    """A save that ignores the row `values` would create and updates
+    `victim`'s by a queryset (no signal), returning it."""
+
+    def save():
+        Post.objects.filter(pk=victim.pk).update(**values)
+        return Post.objects.get(pk=victim.pk)
+
+    return save
+
+
+def _update_by_model_save(victim, values):
+    """A save that ignores the row `values` would create and saves an
+    instance with `victim`'s key (an update), returning it."""
+
+    def save():
+        obj = Post(pk=victim.pk, **values)
+        obj.save()
+        return obj
+
+    return save
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("updating", [_update_by_queryset, _update_by_model_save])
+def test_a_create_whose_save_updates_a_stored_row_is_rolled_back(
+    served, received, updating, caplog
+):
+    # The values name no key, so nothing is refused before the save; the
+    # save updates a stored row instead of inserting one, writing exactly
+    # the checked values. The created object was not inserted: refused
+    # after the save, as a save that wrote what was not checked (the
+    # route's error, not the client's), rolled back, nothing sent.
+    victim = _stored("secret", "b")
+    before = _all_posts()
+    values = {"title": "pwned", "state": "draft", "rbac_context": "a"}
+    with pytest.raises(CheckedBodyMismatch):
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=updating(victim, values),
+        )
+    assert _all_posts() == before
+    assert received == []
+    assert "was not inserted" in caplog.text
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_key_stored_between_the_lookup_and_the_save_is_refused(served, received):
+    # The values name a key no row has when the create looks it up; a
+    # concurrent write stores it before the save (simulated in the save,
+    # by a write sending no signal, as another request's is not seen in
+    # this one), which then updates it. Refused after the save, rolled
+    # back, nothing sent: as for a key stored before.
+    before = _all_posts()
+    key = max([row["pk"] for row in before], default=0) + 100
+    values = {"id": key, "title": "pwned", "state": "draft", "rbac_context": "a"}
+
+    def save():
+        Post.objects.bulk_create(
+            [Post(id=key, title="theirs", state="draft", rbac_context="b")]
+        )
+        return _overwriting_create(values)()
+
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=save,
+        )
+    _refused_as_a_stored_key(refused.value, "id")
+    assert _all_posts() == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_save_updating_another_row_than_the_named_key_is_a_mismatch(
+    served, received, caplog
+):
+    # The values name a key no row has; the save ignores it and updates a
+    # stored row of another key. That key was not stored meanwhile: the
+    # route's save wrote another row than the one checked, the 500, not
+    # the client's 400. Rolled back, nothing sent.
+    victim = _stored("secret", "b")
+    before = _all_posts()
+    key = max(row["pk"] for row in before) + 100
+    values = {"id": key, "title": "pwned", "state": "draft", "rbac_context": "a"}
+    unkeyed = {name: value for name, value in values.items() if name != "id"}
+    with pytest.raises(CheckedBodyMismatch):
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=_update_by_model_save(victim, unkeyed),
+        )
+    assert _all_posts() == before
+    assert received == []
+    assert "was not inserted" in caplog.text
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_create_saving_its_new_row_twice_is_allowed(served, received):
+    # A save that inserts the row, then saves it again (an update of the
+    # row it inserted): the created object was inserted by this save.
+    values = {"title": "mine", "state": "draft", "rbac_context": "a"}
+
+    def save():
+        obj = Post(**values)
+        obj.save()
+        obj.save()
+        return obj
+
+    created = _v0_workflow().write(
+        _request(assign_role(POSTER_A, "a"), "post"),
+        instance=None,
+        values=values,
+        save=save,
+    )
+    assert list(_row(created)) == [{**values}]
+    assert [sent["action"] for sent in received] == ["CREATE"]
+
+
+TAG = "tests://Tag"
+
+
+def _tag_workflow():
+    """A workflow of ``tests.Tag``, whose key (`slug`) the client chooses."""
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    from .models import Tag
+
+    return ModelWorkflow(
+        iri=TAG,
+        model=Tag,
+        state_of=lambda tag: {"slug": tag.slug, "title": tag.title},
+        contexts_for=access.object_contexts,
+    )
+
+
+def _tag_creator():
+    return user_with(({"http.GET": [TAG], "http.POST": [TAG]}, "a"))
+
+
+@pytest.fixture
+def tag_received():
+    """Every ``scrud_post_save`` of a tag sent while the test runs."""
+    from scrud_django.core.signals import scrud_post_save
+
+    sent = []
+
+    def receiver(sender, **kwargs):
+        if kwargs.get("resource_type_uri") == TAG:
+            sent.append(kwargs)
+
+    scrud_post_save.connect(receiver, weak=False, dispatch_uid="test-tag-writes")
+    yield sent
+    scrud_post_save.disconnect(dispatch_uid="test-tag-writes")
+
+
+def _create_tag(values):
+    from .models import Tag
+
+    return _tag_workflow().write(
+        _request(_tag_creator(), "post"),
+        instance=None,
+        values=values,
+        save=lambda: Tag.objects.create(**values),
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_natural_key_create_of_a_new_key_creates(served, tag_received):
+    from .models import Tag
+
+    values = {"slug": "new", "title": "New", "rbac_context": "a"}
+    created = _create_tag(values)
+    assert created.pk == "new"
+    assert list(Tag.objects.values("slug", "title", "rbac_context")) == [values]
+    assert [sent["action"] for sent in tag_received] == ["CREATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("key", ["slug", "pk"])
+def test_a_natural_key_create_of_a_stored_key_is_refused(served, tag_received, key):
+    from .models import Tag
+
+    # A stored tag in "b", where the creator may not read it; the create
+    # names its key, saved as Model(**values).save(), which would update it.
+    Tag.objects.create(slug="taken", title="Theirs", rbac_context="b")
+    before = list(Tag.objects.values())
+
+    def save():
+        tag = Tag(slug="taken", title="Mine", rbac_context="a")
+        tag.save()
+        return tag
+
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _tag_workflow().write(
+            _request(_tag_creator(), "post"),
+            instance=None,
+            values={key: "taken", "title": "Mine", "rbac_context": "a"},
+            save=save,
+        )
+    _refused_as_a_stored_key(refused.value, key)
+    assert list(Tag.objects.values()) == before
+    assert tag_received == []

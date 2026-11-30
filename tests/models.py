@@ -76,3 +76,15 @@ class ChecklistItem(models.Model):
     checklist = models.ForeignKey(Checklist, on_delete=models.CASCADE)
     title = models.CharField(max_length=200, default="")
     state = models.CharField(max_length=20, default="draft")
+
+
+class Tag(models.Model):
+    """A model of an adopter's own whose primary key the client chooses (a
+    natural key, `slug`), governed by a workflow
+    (``tests.test_model_workflow_write``): a checked create of a new key
+    inserts it, one naming a stored key is refused."""
+
+    slug = models.CharField(max_length=50, primary_key=True)
+    title = models.CharField(max_length=200, default="")
+    state = models.CharField(max_length=20, default="draft")
+    rbac_context = models.CharField(max_length=255, default="")
