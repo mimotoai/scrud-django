@@ -330,8 +330,10 @@ workflow_check(iri, *, model, schema_out=None, state_of=None, contexts_for=None,
   iterable of `str` (`None` items allowed, as `object_contexts` gives a
   nullable `rbac_context`); anything else (`[ctx, 5]`, say) is a
   `TypeError` naming the model, on a checked save, on a save outside the
-  check (the admin, the shell) and on a delete, not a context no policy
-  names.
+  check (the admin, the shell) and on `ModelWorkflow.delete`, not a context
+  no policy names (`delete_checked` with a `stored_check` that reads the
+  contexts through `contexts_of`, as below, raises it too; a plain
+  `.delete()` does not).
 * Call it once per model, where the router is built (once per API version
   that serves the model, `label` its label: see
   [Versioned APIs](#versioned-apis)). It also governs the model (below).
@@ -358,6 +360,7 @@ from scoped_rbac.ninja import (
 from scoped_rbac.policy import Permission
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
+from scrud_django.core.transitions import contexts_of
 from scrud_django.ninja import workflow_check
 
 from .models import Article
@@ -421,7 +424,10 @@ def stored_check(request):
             raise access.ObjectNotFound()
         with ARTICLE_WORKFLOW.covering(request, item=True):
             access.check_object_access(
-                request, permission, stored, access.object_contexts(stored)
+                request,
+                permission,
+                stored,
+                contexts_of(ARTICLE_WORKFLOW.contexts_for, stored),
             )
 
     return check
@@ -960,8 +966,10 @@ writes to governed models go through the workflow (see
   `collections-json-schema/todo-lists/` answers 404, as v2 serves that type
   at `todo-items`. A slug only another version serves answers 404 too.
   A type the version does not serve has no hooks there: its routing
-  answers 404 first, and `core.types.type_options` raises `LookupError`,
-  never answering with none.
+  answers 404 first. `core.types.type_options` then falls back to the
+  unversioned registration, gives a built-in type `TypeOptions()`, and
+  raises `LookupError` only for another type IRI that neither the version
+  nor any unversioned API registered, never answering with none.
 * **An own model has one state machine.** Each version's own-model router
   has its own schemas, but the workflow check of a write reads one canonical
   state, whichever version carried it. A model served by several versions

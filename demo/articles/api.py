@@ -24,6 +24,7 @@ from scoped_rbac.ninja import (
 from scoped_rbac.policy import Permission
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
+from scrud_django.core.transitions import contexts_of
 from scrud_django.ninja import workflow_check
 
 from .models import Article
@@ -86,7 +87,10 @@ def stored_check(request):
             raise access.ObjectNotFound()
         with ARTICLE_WORKFLOW.covering(request, item=True):
             access.check_object_access(
-                request, permission, stored, access.object_contexts(stored)
+                request,
+                permission,
+                stored,
+                contexts_of(ARTICLE_WORKFLOW.contexts_for, stored),
             )
 
     return check
