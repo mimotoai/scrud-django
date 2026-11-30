@@ -404,8 +404,9 @@ def _same_registration(earlier: Governed, entry: Governed) -> bool:
     before as `earlier`, reads the same state, compared by value as a
     type's hooks are (``core.types._same_hook_code``: the same code,
     closed-over values and defaults, a bound method's object, all compared
-    type-strictly: ``1`` is not ``True``): its `contexts_for`, and its `source` when both are functions
-    (a ``schema_out`` class is compared with ``==``). A URLconf imported
+    type-strictly: ``1`` is not ``True``): its `contexts_for`, and its
+    `source` when both are functions (a ``schema_out`` class is compared
+    with ``==``). A URLconf imported
     again, or a second URLconf building the version alike, builds new,
     equal functions. (``scrud_django.E017``, across versions, compares
     `Governed.same_state`.)"""

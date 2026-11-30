@@ -321,12 +321,16 @@ def _same_value(old, new) -> bool:
             _same_value(x, y) for x, y in zip(old, new, strict=True)
         )
     if isinstance(old, frozenset | set):
-        return len(old) == len(new) and all(
-            any(_same_value(x, y) for y in new) for x in old
-        )
+        if old != new:
+            return False
+        partners = {x: x for x in new}
+        return all(_same_value(x, partners.get(x, _EMPTY)) for x in old)
     if isinstance(old, dict):
-        return len(old) == len(new) and all(
-            any(_same_value(k, other) and _same_value(v, new[other]) for other in new)
+        if old.keys() != new.keys():
+            return False
+        partners = {k: k for k in new}
+        return all(
+            _same_value(k, partners.get(k, _EMPTY)) and _same_value(v, new[k])
             for k, v in old.items()
         )
     if isinstance(old, float):
@@ -337,12 +341,12 @@ def _same_value(old, new) -> bool:
 def _same_hook_values(old, new) -> bool:
     """Whether two hooks are one by name and by the values they close over
     and default to, compared type-strictly (`_same_value`: ``1`` is not
-    ``True``) (a URLconf imported again builds new, equal closures).
+    ``True``); a URLconf imported again builds new, equal closures.
 
     A bound method (one with a ``__self__``, which proxies its function's
     name, code and closure) is one hook with another only when both are
-    bound to the same object (``is``, else the same type-strictly) and their functions
-    (``__func__``) are one: ``Guard("admin").check`` is not
+    bound to the same object (``is``, else the same type-strictly) and
+    their functions (``__func__``) are one: ``Guard("admin").check`` is not
     ``Guard("anyone").check``. A built-in method without ``__func__`` is
     compared with ``==``. A raw ``staticmethod`` or ``classmethod``
     descriptor is compared by its function (``__func__``), of the same

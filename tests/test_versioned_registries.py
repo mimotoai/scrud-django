@@ -1439,15 +1439,33 @@ def test_hooks_with_other_typed_defaults_are_not_the_same():
 
 
 @pytest.mark.parametrize(
-    "value",
-    [1, True, 0.0, "a", None, (1, (2, "b")), frozenset({1, "a"}), {"k": (1,)}],
-    ids=repr,
+    "build",
+    [
+        lambda: int("1000"),
+        lambda: "".join(["a", "bc"]),
+        lambda: float("1.5"),
+        lambda: tuple([1000, tuple([2000, "".join(["b", "c"])])]),
+        lambda: [int("1000"), [int("2000")]],
+        lambda: frozenset([int("1000"), "".join(["a", "b"])]),
+        lambda: {"".join(["k", "1"]): tuple([int("1000")])},
+    ],
+    ids=["int", "str", "float", "nested-tuple", "nested-list", "frozenset", "dict"],
 )
-def test_hooks_closing_over_equal_values_of_one_type_are_the_same(value):
-    import copy
+def test_hooks_closing_over_equal_values_of_one_type_are_the_same(build):
+    old, new = build(), build()
+    assert old is not new  # built afresh: not the `is` short-circuit
+    assert _same_hook_values(_closing_over(old), _closing_over(new))
+    assert _same_hook_values(_defaulting(old), _defaulting(new))
+    if isinstance(old, tuple):
+        assert old[1] is not new[1]  # the recursion compares the nested pair
 
-    assert _same_hook_values(_closing_over(value), _closing_over(copy.deepcopy(value)))
-    assert _same_hook_values(_defaulting(value), _defaulting(copy.deepcopy(value)))
+
+def test_sets_and_dicts_are_compared_type_strictly_by_their_elements():
+    assert not _same_hook_values(
+        _closing_over(frozenset({1, "a"})), _closing_over(frozenset({True, "a"}))
+    )
+    assert not _same_hook_values(_closing_over({1: "x"}), _closing_over({True: "x"}))
+    assert not _same_hook_values(_closing_over({"a"}), _closing_over({"b"}))
 
 
 def test_hooks_closing_over_nan_are_the_same():
