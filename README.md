@@ -562,8 +562,12 @@ def destroy_article(request, pk: str, obj):
   (400, code `invalid`, its `errors` keyed by the name `values` used),
   the same answer whether or not the requester may read that row; the row
   is looked up with `select_for_update`, so it is not deleted or moved
-  meanwhile. A key no row has, as a model whose primary key the client
-  chooses gives, is created. After `save`, the object it returns must be
+  meanwhile. For a multi-table child the same holds for an ancestor's
+  key (its primary key, `id`, or the parent link, `entry_ptr` or
+  `entry_ptr_id`): saving the child with it would update the ancestor's
+  row. A key value the field cannot take (`"abc"` for an integer key) is
+  the same 400. A key no row has (for a model whose primary key the
+  client chooses) is created. After `save`, the object it returns must be
   a row it inserted (Django's `post_save` with `created`, sent in the
   write, whatever your `save` does); otherwise the write is rolled back,
   with the same `RequestFieldsInvalidError` when `values` names its key (a

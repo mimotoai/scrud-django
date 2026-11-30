@@ -65,6 +65,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   grant exists in the context the row lands in; for a model with no
   `rbac_context`/`rbac_contexts`, a `contexts_for` giving `[]` lets only a
   superuser create. See the Fixed (Security) entry on the create recheck.
+* **A checked create never updates a stored row.** A
+  `ModelWorkflow.write` or `.save_checked` create (`instance` `None`)
+  whose `values` names the key of a stored row (or, for a multi-table
+  child, of a stored ancestor row), or a key value its field cannot take,
+  now gets `RequestFieldsInvalidError` (400) where 0.18.0 updated the row
+  or answered 500. A `save_checked` create whose `save` inserts through
+  `bulk_create` or raw SQL (no `post_save`), or returns a row it did not
+  insert (an existing one from `get_or_create`, say), now gets
+  `CheckedBodyMismatch` (500), rolled back. See the Fixed (Security) entry.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -333,9 +342,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   returned object must be a row the save inserted (Django's `post_save`
   with `created`), else the write is rolled back: the same 400 when
   `values` names its key (stored concurrently after the lookup), else
-  `CheckedBodyMismatch` (500, the route's save updated a stored row). A
-  create of a new key, for a model whose primary key the client chooses,
-  is unchanged.
+  `CheckedBodyMismatch` (500, the route's save updated a stored row). For
+  a multi-table child, naming an ancestor's key (its primary key or the
+  parent link), which would update the ancestor's row, is refused the same
+  way, and a key value the field cannot take is the same 400 rather than a
+  500. A create of a new key, for a model whose primary key the client
+  chooses, is unchanged. Also listed under Breaking. A parent row stored
+  concurrently between a child create's lookup and its save is not yet
+  refused (follow-up `checked-create-mti-parent-race`).
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's

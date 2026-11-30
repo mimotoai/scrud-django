@@ -2111,6 +2111,31 @@ paths). Test: build `n` fully cross-referencing models (as above, n=10),
 assert `check_rbac_context_versions` answers within a bound (say 1 s),
 and that a version moving one model's `rbac_context` is still an E018.
 
+<a id="checked-create-mti-parent-race"></a>
+## checked-create-mti-parent-race: a parent row stored between a child create's lookup and its save is updated
+
+A checked create (`ModelWorkflow.write` or `.save_checked`, `instance`
+`None`) of a multi-table child refuses `values` naming the key of a stored
+row of the child or of any ancestor (`_refuse_stored_key`, looked up with
+`select_for_update`), and after the save requires the returned object to
+be a row the save inserted (a `post_save` with `created`). Django sends
+`post_save` for the child's class only, never for its parents: when a
+concurrent write stores an ancestor row with the named key after the
+lookup (a lock on a missing row locks nothing on PostgreSQL), saving the
+child copies the key onto the parent link, updates that ancestor row
+and inserts the child, with `created` true, so the after-save check does
+not see the parent's update. Narrow (the client must name the key a
+concurrent write stores in that window) but not closed.
+
+Fix: after the save, read back each ancestor row of the key and require
+it to hold exactly what the save wrote for it, or detect the parent's
+update itself (a `pre_save` snapshot cannot: the parent is saved without
+a signal); or refuse a create of a multi-table child naming a parent key
+at all. Test: a `save` that inserts the parent row with the named key
+without a signal (`bulk_create`, standing for the concurrent write), then
+saves the child: the create must be refused, rolled back, and send no
+`scrud_post_save`.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

@@ -88,3 +88,21 @@ class Tag(models.Model):
     title = models.CharField(max_length=200, default="")
     state = models.CharField(max_length=20, default="draft")
     rbac_context = models.CharField(max_length=255, default="")
+
+
+class Entry(models.Model):
+    """The parent of `Story` (multi-table inheritance), holding the
+    ``rbac_context`` a story is in."""
+
+    title = models.CharField(max_length=200, default="")
+    state = models.CharField(max_length=20, default="draft")
+    rbac_context = models.CharField(max_length=255, default="")
+
+
+class Story(Entry):
+    """A model of an adopter's own inheriting `Entry` (multi-table): its
+    primary key is the parent link ``entry_ptr`` (``entry_ptr_id``), whose
+    value is the parent's ``id``. A checked create naming any of them for a
+    stored entry is refused: saving it would update that entry's row."""
+
+    summary = models.CharField(max_length=200, default="")

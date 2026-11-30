@@ -1380,3 +1380,150 @@ def test_a_natural_key_create_of_a_stored_key_is_refused(served, tag_received, k
     _refused_as_a_stored_key(refused.value, key)
     assert list(Tag.objects.values()) == before
     assert tag_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("key", ["id", "pk"])
+def test_a_create_naming_a_key_of_the_wrong_type_is_a_400(served, received, key):
+    # A key value the primary key field cannot take ("abc" for an integer
+    # key) is the client's error: 400 keyed by the name used, not the
+    # ValueError (a 500) of the lookup or the save.
+    before = _all_posts()
+    values = {key: "abc", "title": "t", "state": "draft", "rbac_context": "a"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=_overwriting_create(values),
+        )
+    assert refused.value.status_code == 400
+    assert list(refused.value.errors) == [key]
+    assert _all_posts() == before
+    assert received == []
+
+
+STORY = "tests://Story"
+
+
+def _story_workflow():
+    """A workflow of ``tests.Story``, which inherits ``tests.Entry``
+    (multi-table): its contexts are the entry's ``rbac_context``."""
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    from .models import Story
+
+    return ModelWorkflow(
+        iri=STORY,
+        model=Story,
+        state_of=lambda story: {"title": story.title, "state": story.state},
+        contexts_for=access.object_contexts,
+    )
+
+
+@pytest.fixture
+def story_received():
+    """Every ``scrud_post_save`` of a story sent while the test runs."""
+    from scrud_django.core.signals import scrud_post_save
+
+    sent = []
+
+    def receiver(sender, **kwargs):
+        if kwargs.get("resource_type_uri") == STORY:
+            sent.append(kwargs)
+
+    scrud_post_save.connect(receiver, weak=False, dispatch_uid="test-story-writes")
+    yield sent
+    scrud_post_save.disconnect(dispatch_uid="test-story-writes")
+
+
+def _create_story(values):
+    """A user who may create stories in "a" only creating one from
+    `values`, saved as routes save a create, ``Story(**values).save()``."""
+    from .models import Story
+
+    def save():
+        story = Story(**values)
+        story.save()
+        return story
+
+    creator = user_with(({"http.GET": [STORY], "http.POST": [STORY]}, "a"))
+    return _story_workflow().write(
+        _request(creator, "post"), instance=None, values=values, save=save
+    )
+
+
+def _entries():
+    from .models import Entry, Story
+
+    return (
+        list(Entry.objects.order_by("pk").values()),
+        list(Story.objects.order_by("pk").values("pk", "summary")),
+    )
+
+
+#: Each name a story's values may give an entry's key by: the parent's own
+#: primary key (``id``), ``pk`` and the parent link (the story's primary
+#: key) by its ``attname`` and by its name (an ``Entry``).
+STORY_KEYS = pytest.mark.parametrize("key", ["id", "pk", "entry_ptr_id", "entry_ptr"])
+
+
+def _story_key(key, entry):
+    return entry if key == "entry_ptr" else entry.pk
+
+
+@pytest.mark.django_db
+@VERSIONED
+@STORY_KEYS
+def test_a_child_create_naming_a_stored_parents_key_is_refused(
+    served, story_received, key
+):
+    # A stored entry in "b", where the creator may not read it, with no
+    # story: saving a story with its key updates the entry's row (Django
+    # copies the parent's key onto the link and updates the parent), then
+    # inserts the story, a post_save with created. Refused before the
+    # save: the entry unchanged, no story, nothing sent.
+    from .models import Entry
+
+    victim = Entry.objects.create(title="secret", rbac_context="b")
+    before = _entries()
+    values = {key: _story_key(key, victim), "title": "pwned", "rbac_context": "a"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_story(values)
+    _refused_as_a_stored_key(refused.value, key)
+    assert _entries() == before
+
+
+@pytest.mark.django_db
+@VERSIONED
+@STORY_KEYS
+def test_a_child_create_naming_a_stored_childs_key_is_refused(
+    served, story_received, key
+):
+    # The story is stored too: the same 400, not the 500 of a save that
+    # updated a row whose key was not named.
+    from .models import Story
+
+    victim = Story.objects.create(title="secret", rbac_context="b")
+    before = _entries()
+    entry = victim.entry_ptr
+    values = {key: _story_key(key, entry), "title": "pwned", "rbac_context": "a"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_story(values)
+    _refused_as_a_stored_key(refused.value, key)
+    assert _entries() == before
+    assert story_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_child_create_naming_no_key_creates(served, story_received):
+    from .models import Entry, Story
+
+    created = _create_story({"title": "mine", "rbac_context": "a"})
+    assert list(Story.objects.values_list("pk", flat=True)) == [created.pk]
+    assert list(Entry.objects.values("title", "rbac_context")) == [
+        {"title": "mine", "rbac_context": "a"}
+    ]
+    assert [sent["action"] for sent in story_received] == ["CREATE"]
