@@ -329,7 +329,7 @@ def _same_value(old, new) -> bool:
         partners = {x: x for x in new}
         return all(_same_value(x, partners.get(x, _EMPTY)) for x in old)
     if isinstance(old, dict):
-        if old.keys() != new.keys():
+        if old != new:
             return False
         partners = {k: k for k in new}
         return all(

@@ -1214,6 +1214,61 @@ def test_a_label_is_never_built_within_its_own_build(admin, monkeypatch):
 
 
 @pytest.mark.django_db
+def test_a_label_is_never_built_within_an_indirect_build_of_itself(admin, monkeypatch):
+    from types import ModuleType
+
+    import ninja
+    from django.urls import path
+
+    outer_label, middle_label = "nested-indirect-l", "nested-indirect-m"
+    iri = "tests://NestedIndirectOuter"
+    outer_spec = registration.json_resource_type_spec(
+        iri, "nested-indirect-outer", checks=(_allow,)
+    )
+    refused = []
+
+    def again(ctx):
+        # M's factory builds L, which is still being built (through M).
+        scrud_django.ninja.api(label=outer_label, types=[], routers={}, ui_types=False)
+        return ninja.Router()
+
+    def middle(ctx):
+        try:
+            scrud_django.ninja.api(
+                label=middle_label,
+                types=[],
+                routers={"again/": again},
+                ui_types=False,
+            )
+        except ImproperlyConfigured as error:
+            refused.append(str(error))
+        return ninja.Router()
+
+    try:
+        outer = scrud_django.ninja.api(
+            label=outer_label,
+            types=[outer_spec],
+            routers={"middle/": middle},
+            ui_types=False,
+        )
+        assert len(refused) == 1, refused
+        assert f"{outer_label!r}" in refused[0], refused[0]
+        # L's outer build is whole: its route answers, its options are kept.
+        urlconf = ModuleType("tests._nested_indirect_build_urls")
+        urlconf.urlpatterns = [path("nested-indirect/", outer.urls)]
+        monkeypatch.setitem(sys.modules, urlconf.__name__, urlconf)
+        with override_settings(ROOT_URLCONF=urlconf.__name__):
+            response = admin.get("/nested-indirect/nested-indirect-outer/")
+        assert response.status_code == 200, response.content
+        assert versions()[outer_label] is outer.scrud_version
+        assert type_options(iri, label=outer_label) is outer_spec.options
+        assert slug_for(iri, label=outer_label) == "nested-indirect-outer"
+    finally:
+        _reset_version(middle_label)
+        _reset_version(outer_label)
+
+
+@pytest.mark.django_db
 def test_another_thread_waits_for_a_build_of_the_label():
     import threading
 
@@ -1594,6 +1649,19 @@ def test_hooks_closing_over_equal_values_of_one_type_are_the_same(build):
     assert _same_hook_values(_defaulting(old), _defaulting(new))
     if isinstance(old, tuple):
         assert old[1] is not new[1]  # the recursion compares the nested pair
+
+
+def test_ordered_dicts_of_another_order_are_not_the_same():
+    from collections import OrderedDict
+
+    forward = OrderedDict([("x", 1), ("y", 2)])
+    backward = OrderedDict([("y", 2), ("x", 1)])
+    assert forward != backward  # equal by keys and values, unequal by ==
+    assert not _same_hook_values(_closing_over(forward), _closing_over(backward))
+    assert not _same_hook_values(_closing_over(backward), _closing_over(forward))
+    assert _same_hook_values(
+        _closing_over(OrderedDict([("x", 1), ("y", 2)])), _closing_over(forward)
+    )
 
 
 def test_sets_and_dicts_are_compared_type_strictly_by_their_elements():

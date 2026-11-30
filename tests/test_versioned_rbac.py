@@ -803,14 +803,19 @@ def test_another_error_inside_an_atomic_block_is_still_e018(served):  # noqa: F8
     from django.db import connection
 
     seen = []
+    before = []
 
     def broken():
         seen.append(connection.in_atomic_block)
+        # The savepoint is taken: one more than before the check began.
+        before.append(len(connection.savepoint_ids))
         raise TypeError("bad arguments")
 
+    outside = len(connection.savepoint_ids)
     with _v2_registers(input_schema=broken):
         messages = check_rbac_context_versions(None)
     assert seen and all(seen), seen
+    assert before and all(count > outside for count in before), (before, outside)
     assert [m.id for m in messages] == ["scrud_django.E018"], messages
 
 

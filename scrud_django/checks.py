@@ -1213,13 +1213,15 @@ def check_rbac_context_versions(app_configs, **kwargs):
     condition reads are not checked statically. Registered with Django's
     ``urls`` tag.
 
-    The check calls document callables. One that raises a database error
-    (``django.db.DatabaseError``: a callable querying a database ``migrate``
-    has not created yet) is a Warning (``scrud_django.W011``), not an
-    Error, naming the type, the version and the exception: that version is
-    left out of the comparison. One that raises anything else, and a
-    document that is (or a callable returns) something other than a
-    readable JSON Schema, is an E018."""
+    The check calls document callables, each under a savepoint when the
+    default connection is in an atomic block (`_savepoint`); a callable
+    querying another database alias is not wrapped. One that raises a
+    database error (``django.db.DatabaseError``: a callable querying a
+    database ``migrate`` has not created yet) is a Warning
+    (``scrud_django.W011``), not an Error, naming the type, the version and
+    the exception: that version is left out of the comparison. One that
+    raises anything else, and a document that is (or a callable returns)
+    something other than a readable JSON Schema, is an E018."""
     from django.urls import get_resolver
 
     from scrud_django.ninja.versions import built_versions

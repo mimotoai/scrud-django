@@ -317,8 +317,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   request's method is now required on the saved object in
   `contexts_for(obj)` (`AccessDenied` otherwise, rolled back): a create
   that 0.18.0 accepted for want of that check is refused. It is listed
-  here, not under Breaking, as it closes an authorization gap. Follow-up
-  `scoped-rbac-create-recheck-skips-contexts-for`.
+  here as a fix, and also under Breaking, as creates 0.18.0 accepted may now
+  be refused. Follow-up `scoped-rbac-create-recheck-skips-contexts-for`.
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's

@@ -1331,7 +1331,7 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
         sorted(
             name
             for name in set(mine) | set(theirs)
-            if not _same_value(mine.get(name, _ABSENT), theirs.get(name, _ABSENT))
+            if not _same_argument(mine.get(name, _ABSENT), theirs.get(name, _ABSENT))
         )
     )
     return names
@@ -1340,7 +1340,7 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
 _ABSENT = object()
 
 
-def _same_value(value, other) -> bool:
+def _same_argument(value, other) -> bool:
     if callable(value) and callable(other):
         return _same_hook_code(value, other)
     return value == other
