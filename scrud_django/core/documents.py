@@ -51,9 +51,10 @@ _lock = threading.Lock()
 
 
 def clear_documents(label: str) -> None:
-    """Forget the documents the version `label` registered: a test's
-    reset only (``scrud_django.ninja.api._reset_version``). A version built
-    again keeps them, registering again in place those it registers."""
+    """Forget the documents the version `label` registered
+    (``scrud_django.ninja.api._forget_version``: a test's reset, or the
+    label's first build failing). A version built again keeps them,
+    registering again in place those it registers."""
     with _lock:
         for key in [key for key in _DOCUMENTS if key[0] == label]:
             del _DOCUMENTS[key]

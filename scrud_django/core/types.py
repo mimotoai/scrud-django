@@ -743,9 +743,9 @@ def served_slug(resource_type, *, label=SERVING) -> str:
 
 def _forget_version(label: str) -> None:
     """Forget every registration of the API version `label` (its options
-    and slugs): a test's reset only
-    (``scrud_django.ninja.api._reset_version``). A version built again
-    keeps them, as its declaration is fixed for the process."""
+    and slugs), when ``scrud_django.ninja.api._forget_version`` resets it
+    (a test's reset, or the label's first build failing). A version built
+    again keeps them, as its declaration is fixed for the process."""
     with _OPTIONS_LOCK:
         for registry in (
             _VERSIONED_OPTIONS,

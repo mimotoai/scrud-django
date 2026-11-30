@@ -1145,6 +1145,141 @@ def test_one_build_of_a_label_at_a_time():
         _reset_version(label)
 
 
+@pytest.mark.django_db
+def test_a_label_is_never_built_within_its_own_build(admin, monkeypatch):
+    from types import ModuleType
+
+    import ninja
+    from django.urls import path
+
+    label = "nested-build"
+    iri = "tests://NestedOuter"
+    outer_spec = registration.json_resource_type_spec(
+        iri, "nested-outer", checks=(_allow,)
+    )
+    inner_called = []
+    refused = []
+
+    def inner(ctx):
+        inner_called.append(ctx)
+        raise ImproperlyConfigured("the inner factory")
+
+    def nesting(ctx):
+        # A factory building its own label again, catching the failure so
+        # that the outer build goes on: refused before anything of the
+        # inner build is checked or registered, nothing of the outer reset.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[tags_spec],
+                routers={"inner/": inner},
+                ui_types=False,
+            )
+        refused.append(str(raised.value))
+        # Nor is the label reset within its build.
+        with pytest.raises(ImproperlyConfigured):
+            _reset_version(label)
+        return ninja.Router()
+
+    try:
+        outer = scrud_django.ninja.api(
+            label=label,
+            types=[outer_spec],
+            routers={"nesting/": nesting},
+            ui_types=False,
+        )
+        # The outer build's registrations, whole: its routes answer.
+        urlconf = ModuleType("tests._nested_build_urls")
+        urlconf.urlpatterns = [path("nested/", outer.urls)]
+        monkeypatch.setitem(sys.modules, urlconf.__name__, urlconf)
+        with override_settings(ROOT_URLCONF=urlconf.__name__):
+            response = admin.get("/nested/nested-outer/")
+        assert response.status_code == 200, response.content
+        assert versions()[label] is outer.scrud_version
+        assert type_options(iri, label=label) is outer_spec.options
+        assert slug_for(iri, label=label) == "nested-outer"
+        assert (label, TAG) not in types._VERSIONED_OPTIONS
+        # The inner build was refused, naming the label, before its
+        # factory ran.
+        assert len(refused) == 1, refused
+        assert f"{label!r}" in refused[0], refused[0]
+        assert inner_called == []
+    finally:
+        _reset_version(label)
+    # Outside any build, the reset still takes the label's lock and forgets
+    # it.
+    assert label not in versions()
+    with pytest.raises(LookupError):
+        type_options(iri, label=label)
+
+
+@pytest.mark.django_db
+def test_another_thread_waits_for_a_build_of_the_label():
+    import threading
+
+    import ninja
+
+    from scrud_django.ninja.versions import building_version
+
+    label = "waits-build"
+    entered = threading.Event()
+    failed = []
+
+    def build_elsewhere():
+        try:
+            with building_version(label):
+                entered.set()
+        except BaseException as error:
+            failed.append(error)
+
+    thread = threading.Thread(target=build_elsewhere)
+
+    def probe(ctx):
+        # Mid-build, another thread's build of the label waits for it: it
+        # is not refused, as only a build within the label's own is.
+        thread.start()
+        assert not entered.wait(0.2)
+        assert failed == []
+        return ninja.Router()
+
+    try:
+        scrud_django.ninja.api(
+            label=label, types=[], routers={"probe/": probe}, ui_types=False
+        )
+        thread.join(5)
+        assert entered.is_set() and failed == []
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_failed_first_build_registers_the_earlier_version_again():
+    import datetime
+
+    label = "fails-restores"
+    earlier = ApiVersion(
+        label=label,
+        urls_namespace=f"scrud-{label}",
+        deprecated=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+    )
+
+    def boom(ctx):
+        # Mid-build, the build's own version is the registered one.
+        assert versions()[label] is not earlier
+        raise RuntimeError("boom")
+
+    try:
+        register_version(earlier)
+        with pytest.raises(RuntimeError, match="boom"):
+            scrud_django.ninja.api(
+                label=label, types=[], routers={"boom/": boom}, ui_types=False
+            )
+        assert versions()[label] is earlier
+    finally:
+        _reset_version(label)
+    assert label not in versions()
+
+
 def _one_context(post):
     return [post.rbac_context]
 

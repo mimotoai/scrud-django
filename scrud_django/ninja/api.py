@@ -333,7 +333,10 @@ def api(
     URLconf imported again, or a second URLconf building it), it is
     registered again in place, and nothing of it is forgotten at any
     moment. One build of a label runs at a time
-    (`scrud_django.ninja.versions.building_version`). Its OpenAPI
+    (`scrud_django.ninja.versions.building_version`), and none within
+    another (a router factory of the label building it again is
+    ``ImproperlyConfigured``, before anything is checked or registered).
+    Its OpenAPI
     ``info.version`` is the label unless ``version`` (ninja's keyword, passed
     on to ``NinjaAPI`` as for an unversioned API) names another; it is
     deprecated when `deprecated` (with `sunset`, `deprecation_link`,
@@ -453,8 +456,10 @@ def api(
         except BaseException:
             if declared is None:
                 # The label's first build failed: it declares nothing, and
-                # leaves nothing of it behind (no URLconf routes it).
-                _reset_version(label)
+                # leaves nothing of it behind (no URLconf routes it). This
+                # build is the label's only one (`building_version` refuses
+                # one within it), so nothing but its own is forgotten.
+                _forget_version(label)
                 if earlier_version is not None:
                     register_version(earlier_version)
             raise
@@ -607,18 +612,28 @@ def _build(
 
 
 def _reset_version(label: str) -> None:
+    """Forget everything of the API version `label` in this process (as
+    `_forget_version`), once no build of it is running (taking
+    `building_version`: within a build of it, ``ImproperlyConfigured``),
+    so that it may be declared afresh, with another served set. For tests
+    only (a test that declares one label differently from another): a
+    served label is never forgotten, as the routes of every URLconf
+    building it read its registrations."""
+    with building_version(label):
+        _forget_version(label)
+
+
+def _forget_version(label: str) -> None:
     """Forget everything of the API version `label` in this process: its
     registration and declaration (`register_version`,
     `scrud_django.ninja.versions.declare_served`), its types' options and
     slugs, its catalog entries, its documents and its governed-model
-    registrations, so that it may be declared afresh, with another served
-    set. For tests only (a test that declares one label differently from
-    another): a served label is never forgotten, as the routes of every
-    URLconf building it read its registrations."""
-    with building_version(label):
-        core_versions._forget_version(label)
-        ninja_versions._forget_version(label)
-        core_types._forget_version(label)
-        documents.clear_documents(label)
-        service_catalog.forget_version(label)
-        transitions._forget_version(label)
+    registrations. Run holding `building_version(label)`: by
+    `_reset_version` (a test's reset), and by `api` when the label's first
+    build fails, which leaves nothing of it behind."""
+    core_versions._forget_version(label)
+    ninja_versions._forget_version(label)
+    core_types._forget_version(label)
+    documents.clear_documents(label)
+    service_catalog.forget_version(label)
+    transitions._forget_version(label)

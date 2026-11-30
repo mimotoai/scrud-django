@@ -136,8 +136,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `contexts_for` and `state_of` compared by the same by-value rule as
   hooks), is `ImproperlyConfigured`, and a label's first build that fails
   declares
-  nothing. A version cannot take the unversioned API's namespace,
-  `scrud`.
+  nothing. Building a label within its own build (a router factory of
+  the version calling `api()` with its label) is `ImproperlyConfigured`
+  before anything is checked or registered, so only the outermost build
+  of a label ever resets it. A version cannot take the unversioned API's
+  namespace, `scrud`.
 * **Version-local documents.** A version serves the JSON Schema and JSON-LD
   context of its computed and own-model types as its own code generates
   them, at `type-documents/<slug>/json-schema/` and

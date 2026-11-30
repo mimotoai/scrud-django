@@ -197,8 +197,8 @@ def register_version(version: ApiVersion) -> None:
 
 
 def _forget_version(label: str) -> None:
-    """Forget the version `label` (a test's reset,
-    ``scrud_django.ninja.api._reset_version``)."""
+    """Forget the version `label` (``scrud_django.ninja.api._forget_version``:
+    a test's reset, or the label's first build failing)."""
     with _versions_lock:
         _versions.pop(label, None)
 

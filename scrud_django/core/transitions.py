@@ -293,7 +293,7 @@ _CONFLICTS: dict[type[Model], dict[str | None, Governed]] = {}
 
 # Held over a versioned registration's read-modify-write of the
 # registries (`_register_version`, which reads `_SERVED_BY` again under it)
-# and over a test's reset (`_forget_version`), so that URLconfs imported
+# and over a version's reset (`_forget_version`), so that URLconfs imported
 # concurrently lose none.
 _VERSIONED_LOCK = threading.Lock()
 
@@ -457,10 +457,11 @@ def _settle(model, served):
 
 def _forget_version(label: str) -> None:
     """Forget each registration of the API version `label` (`_SERVED_BY`,
-    `_CONFLICTS`; the governing one decided again, `_settle`): a test's
-    reset only (``scrud_django.ninja.api._reset_version``). A version
-    built again keeps them, as its declaration is fixed for the process,
-    and each registration it makes again replaces its own in place."""
+    `_CONFLICTS`; the governing one decided again, `_settle`), when
+    ``scrud_django.ninja.api._forget_version`` resets it (a test's reset,
+    or the label's first build failing). A version built again keeps them,
+    as its declaration is fixed for the process, and each registration it
+    makes again replaces its own in place."""
     with _VERSIONED_LOCK:
         for model, served in list(_SERVED_BY.items()):
             if label in served:

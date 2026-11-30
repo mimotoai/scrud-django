@@ -451,10 +451,11 @@ class ServedSet:
 
 
 # The served set each version was first declared with, by label
-# (`declare_served`), and the lock each version's build holds
-# (`building_version`).
+# (`declare_served`), the lock each version's build holds and the thread
+# holding it (`building_version`).
 _served: dict[str, ServedSet] = {}
-_build_locks: dict[str, threading.RLock] = {}
+_build_locks: dict[str, threading.Lock] = {}
+_build_owners: dict[str, int] = {}
 
 
 @contextmanager
@@ -462,11 +463,29 @@ def building_version(label: str) -> Iterator[None]:
     """Within, the version `label` is being built: one build of a label at
     a time, whole (its declaration checked and recorded, its registrations,
     its routers' factories), so that two URLconfs building it concurrently
-    cannot interleave. Re-entrant: a build may build it again."""
+    cannot interleave; another thread waits for it. Not re-entrant: within
+    a build of `label` (a router factory of its own), building it again is
+    ``ImproperlyConfigured``, before anything of it is checked or
+    registered, so that no build of a label but the outermost resets it
+    (``scrud_django.ninja.api``)."""
+    me = threading.get_ident()
     with _built_lock:
-        lock = _build_locks.setdefault(label, threading.RLock())
+        if _build_owners.get(label) == me:
+            raise ImproperlyConfigured(
+                f"The API version {label!r} is built again within its own "
+                "build (a router factory of it building it): a label is "
+                "built by one api() call at a time, whole. Build it once, "
+                "or give the other API a label of its own."
+            )
+        lock = _build_locks.setdefault(label, threading.Lock())
     with lock:
-        yield
+        with _built_lock:
+            _build_owners[label] = me
+        try:
+            yield
+        finally:
+            with _built_lock:
+                del _build_owners[label]
 
 
 def check_served(label: str, served: ServedSet) -> ServedSet | None:
@@ -529,8 +548,9 @@ def declare_served(label: str, served: ServedSet) -> None:
 
 
 def _forget_version(label: str) -> None:
-    """Forget the version `label`'s declaration and last build (a test's
-    reset, ``scrud_django.ninja.api._reset_version``)."""
+    """Forget the version `label`'s declaration and last build
+    (``scrud_django.ninja.api``'s reset: a test's, or a failed first
+    build's)."""
     with _built_lock:
         _served.pop(label, None)
         _built.pop(label, None)
