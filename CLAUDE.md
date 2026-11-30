@@ -339,6 +339,9 @@ See `tests/test_conditional.py` for the idiom.
 - A real bug you are not fixing now goes in `docs/follow-ups.md` as a section
   with an anchor (`<a id="short-slug"></a>` then `## short-slug: title`), and the
   test that would expose it is described there.
+- A test URLconf that declares an API version label differently from another
+  needs a label of its own, or a `_reset_version` of the label (a label's
+  declaration is fixed for the process; `README.md`, "Versioned APIs").
 
 ## Gotchas
 

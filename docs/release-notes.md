@@ -54,9 +54,18 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (`None` items allowed, as `object_contexts` gives a nullable
   `rbac_context`), such as `[ctx, 5]`, whose non-`str` items the workflow
   check read as contexts no policy names, is a `TypeError` naming the
-  model: on `ModelWorkflow`'s checked saves, and on a save outside the check (a plain
+  model: on `ModelWorkflow`'s checked saves, and on a save outside the
+  check (a plain
   `.save()`, the admin, a script), which used to save and log, as it fails
-  one whose `contexts_for` raises.
+  one whose `contexts_for` raises. What is new: a list holding a non-`str`
+  item (logged before, now raised), bytes (split into ints before) and a
+  bare `str` (split into characters before, now one context); a bare
+  `None`, an int or a model instance already raised in 0.18.0.
+* **A create through `ModelWorkflow.save_checked` is rechecked where the row
+  lands.** Own-model creates that succeeded in 0.18.0 return 403 until a
+  grant exists in the context the row lands in; for a model with no
+  `rbac_context`/`rbac_contexts`, a `contexts_for` giving `[]` lets only a
+  superuser create. See the Fixed (Security) entry on the create recheck.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -124,8 +133,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   an unversioned slug that the version uses for another type, or whose
   type it serves under another slug, is not used, and `served_slug` and
   `route_name` raise `LookupError` for a type the version does not serve.
-  `type_options` raises `LookupError` for a type the version does not
-  serve (its routing answers 404 first), never answering with no hooks.
+  `type_options` falls back to the unversioned registration, gives a
+  built-in type `TypeOptions()`, and raises `LookupError` only for another
+  type IRI that neither the version nor any unversioned API registered
+  (its routing answers 404 first), never answering with no hooks.
   A label's declaration is fixed for the process: building it again with
   another served set (its types' IRIs by slug, its routers' prefixes) is
   `ImproperlyConfigured` before anything is registered, and built again
@@ -241,7 +252,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   database error (a table `migrate` has not created yet) is the Warning
   `scrud_django.W011`, so `migrate` still runs (inside an atomic block the
   call runs under a savepoint, so a failed query does not abort an
-  enclosing PostgreSQL transaction); any other exception from the call is an `E018`.
+  enclosing PostgreSQL transaction); any other exception from the call is
+  an `E018`.
   It walks `properties` only (not `items` or `additionalProperties`), and
   reads the schema `false` as admitting nothing.
   `E019`: a routed version whose types' routes do not reverse within its

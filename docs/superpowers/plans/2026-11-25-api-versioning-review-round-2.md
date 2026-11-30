@@ -90,11 +90,11 @@ blocking item gets a test that fails before its fix.
 - **(test gap, `tests/test_versioned_rbac.py:298`)** With `_listed`'s list guard removed (`return value or ()`) all 28 tests in the module still pass: iterating `anyOf: True` raises, the backstop turns it into an E018 "reading it raised TypeError", and `all(e.id == "scrud_django.E018")` still holds. Also assert no message says "raised" or "cannot be read". No test has a boolean `rbac_context` itself (`"rbac_context": true`), so `_json_type`'s non-dict guard can be removed unnoticed.
 - **(smaller)** E018 reports `$ref`s such as `#/$defs/a%20b` (RFC 6901 §6 URI-fragment percent-encoding) as unresolvable. Percent-decode the fragment before splitting.
 
-**Rulings:** a document callable that raises while the checks run is reported as a **Warning** with a new id (the next free `scrud_django.W0NN`, currently `W010`), naming the IRI, the version and the exception type, with a hint that E018 could not compare that version — never an Error. A malformed schema that *was* produced (non-dict where a dict is required, unresolvable `$ref`) stays E018. Document beside `register_documents` and in the README's E018 text that the checks call document callables.
+**Rulings:** a document callable that raises while the checks run is reported as a **Warning** with a new id (the next free `scrud_django.W0NN`, currently `W011`), naming the IRI, the version and the exception type, with a hint that E018 could not compare that version — never an Error. A malformed schema that *was* produced (non-dict where a dict is required, unresolvable `$ref`) stays E018. Document beside `register_documents` and in the README's E018 text that the checks call document callables.
 
-**Files:** `scrud_django/checks.py`, `tests/test_versioned_rbac.py`, README E018/W010 text, `docs/release-notes.md` (checks entry).
+**Files:** `scrud_django/checks.py`, `tests/test_versioned_rbac.py`, README E018/W011 text, `docs/release-notes.md` (checks entry).
 
-- [ ] **Step 1: Failing tests** with real pydantic models: recursive vs plain (no error; and a recursive model whose `rbac_context` moved is still reported); `str` Enum vs `str` (no error); `Optional[Enum]` vs `Optional[str]` (no error); an int enum vs a str enum (E018); percent-encoded `$ref` resolves; a document callable raising `OperationalError` → W010, no E018; strengthen the guard tests as described and add a boolean `rbac_context` case.
+- [ ] **Step 1: Failing tests** with real pydantic models: recursive vs plain (no error; and a recursive model whose `rbac_context` moved is still reported); `str` Enum vs `str` (no error); `Optional[Enum]` vs `Optional[str]` (no error); an int enum vs a str enum (E018); percent-encoded `$ref` resolves; a document callable raising `OperationalError` → W011, no E018; strengthen the guard tests as described and add a boolean `rbac_context` case.
 - [ ] **Step 2:** Implement. **Step 3:** Suite green; commit `fix(checks): E018 reads recursive and enum schemas; a raising document callable is a warning`.
 
 ### Task 5: small fixes
@@ -110,6 +110,6 @@ blocking item gets a test that fails before its fix.
 ### Task 6: release notes and docs sweep
 
 - [ ] `docs/release-notes.md` `## Unreleased`: entries for every behaviour change in Tasks 1–5, in the right category (Breaking only for what a 0.18.0 app can hit: Task 1's create check applies to `save_checked`, a 0.18 API — decide Breaking vs Fixed (security) and say why in the report; Task 3's fixed-declaration rule and DEFAULT_NAMESPACE refusal concern new features → Added text; W010 under the checks entry).
-- [ ] README: the "Versioned APIs" rebuild text (an identical rebuild only; a different one is refused), the E018/W010 text, `check_stored=` in the own-model router section, the `write()` create authorization sentence.
+- [ ] README: the "Versioned APIs" rebuild text (an identical rebuild only; a different one is refused), the E018/W011 text, `check_stored=` in the own-model router section, the `write()` create authorization sentence.
 - [ ] `docs/follow-ups.md`: any new entries from Tasks 1–5 present and in the right section.
 - [ ] Sphinx `-W` build clean; commit `docs: review round 2`.

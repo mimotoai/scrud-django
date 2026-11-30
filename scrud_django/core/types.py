@@ -311,7 +311,10 @@ def _same_value(old, new) -> bool:
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
     is not a ``set`` (``==`` says they are equal), at any depth of a tuple,
     list, set or dict (whose keys are compared type-strictly too). Equal
-    NaNs are the same. Any other value is compared with ``==``."""
+    NaNs are the same directly or inside a tuple or list, but not as a set
+    element or a dict key (those are looked up by ``==``, and distinct NaN
+    objects are unequal), so a hook holding such a set or dict is refused
+    (fail closed). Any other value is compared with ``==``."""
     if old is new:
         return True
     if type(old) is not type(new):

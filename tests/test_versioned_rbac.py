@@ -802,12 +802,15 @@ def test_a_database_error_in_a_document_callable_leaves_the_connection_usable(  
 def test_another_error_inside_an_atomic_block_is_still_e018(served):  # noqa: F811
     from django.db import connection
 
+    seen = []
+
     def broken():
-        assert connection.in_atomic_block
+        seen.append(connection.in_atomic_block)
         raise TypeError("bad arguments")
 
     with _v2_registers(input_schema=broken):
         messages = check_rbac_context_versions(None)
+    assert seen and all(seen), seen
     assert [m.id for m in messages] == ["scrud_django.E018"], messages
 
 

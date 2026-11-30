@@ -406,9 +406,8 @@ def _same_registration(earlier: Governed, entry: Governed) -> bool:
     closed-over values and defaults, a bound method's object, all compared
     type-strictly: ``1`` is not ``True``): its `contexts_for`, and its
     `source` when both are functions (a ``schema_out`` class is compared
-    with ``==``). A URLconf imported
-    again, or a second URLconf building the version alike, builds new,
-    equal functions. (``scrud_django.E017``, across versions, compares
+    with ``==``). A URLconf imported again, or a second URLconf building the
+    version alike, builds new, equal functions. (``scrud_django.E017``, across versions, compares
     `Governed.same_state`.)"""
     # Imported here: core.types imports what imports this module
     # (scrud_django.mixins.resource_mixin).

@@ -1,6 +1,36 @@
 # Follow-ups
 
-Open follow-ups come first; the entries under `# Decided` are limitations
+Open follow-ups come first; the entries under `<a id="e018-cross-reference-walk"></a>
+## e018-cross-reference-walk: E018's schema walk grows factorially with cross-referencing models
+
+`scrud_django.E018` reads each version's input schema with
+`checks._rbac_contexts`, which follows each local `$ref` (through
+`_subschemas`) once per property path, not once per schema: a `$ref`
+already followed on the current path is skipped, but the same `$defs`
+entry is walked again under every other path that reaches it. For models
+that each reference all the others (`M0.to1 -> M1`, `M1.to0 -> M0`,
+`M1.to2 -> M2`, ...) the number of paths is roughly factorial in the
+number of models. Measured on a root `$ref` to `M0` with `n` models,
+each with an `rbac_context` and a `$ref` property to every other:
+n=5 65 paths, n=6 326, n=7 1,957, n=8 13,700 (about 96,000 walk calls,
+0.06-0.12 s), about seven times more per added model, so a dozen such
+models would make `manage.py check` (and so `runserver` and `migrate`)
+take minutes. A plain DAG does the same, with no cycle: one submodel used through two
+fields per level doubles the paths per level (width 2, depth 18: 1.2 s), so
+models that merely share a submodel are not unaffected. Trees and one
+self-reference are. Not fixed: the result is correct, only slow.
+
+Fix: memoise the `rbac_context` placements found under a `$defs` entry,
+keyed by the ref (and the refs that make it a cycle on the current path),
+and prefix them with the path that reaches it; or report a path that
+passes through a `$defs` entry already walked once, under its first
+path, so that each definition is read once. Either must keep reporting an
+`rbac_context` reached only through a cross-reference (E018 compares the
+paths). Test: build `n` fully cross-referencing models (as above, n=10),
+assert `check_rbac_context_versions` answers within a bound (say 1 s),
+and that a version moving one model's `rbac_context` is still an E018.
+
+# Decided` are limitations
 kept by a decision, each saying what was decided and why, and those under
 `# Done` were fixed, each citing its commit. Record a new known
 issue or deferred bug here, above `# Decided`, as a section with an anchor
@@ -2934,32 +2964,3 @@ reverses its links (a list with no arguments, an item with its key alone),
 as under a prefix that captures a path parameter
 (`tests/test_versioned_api.py::test_a_version_whose_type_routes_do_not_reverse_is_an_error`).
 An own-model router's route names are the app's and are not reversed.
-
-
-<a id="e018-cross-reference-walk"></a>
-## e018-cross-reference-walk: E018's schema walk grows factorially with cross-referencing models
-
-`scrud_django.E018` reads each version's input schema with
-`checks._rbac_contexts`, which follows each local `$ref` (through
-`_subschemas`) once per property path, not once per schema: a `$ref`
-already followed on the current path is skipped, but the same `$defs`
-entry is walked again under every other path that reaches it. For models
-that each reference all the others (`M0.to1 -> M1`, `M1.to0 -> M0`,
-`M1.to2 -> M2`, ...) the number of paths is roughly factorial in the
-number of models. Measured on a root `$ref` to `M0` with `n` models,
-each with an `rbac_context` and a `$ref` property to every other:
-n=5 65 paths, n=6 326, n=7 1,957, n=8 13,700 (about 96,000 walk calls,
-0.06-0.12 s), about seven times more per added model, so a dozen such
-models would make `manage.py check` (and so `runserver` and `migrate`)
-take minutes. Ordinary models (trees, one self-reference, a few nested
-models) are unaffected. Not fixed: the result is correct, only slow.
-
-Fix: memoise the `rbac_context` placements found under a `$defs` entry,
-keyed by the ref (and the refs that make it a cycle on the current path),
-and prefix them with the path that reaches it; or report a path that
-passes through a `$defs` entry already walked once, under its first
-path, so that each definition is read once. Either must keep reporting an
-`rbac_context` reached only through a cross-reference (E018 compares the
-paths). Test: build `n` fully cross-referencing models (as above, n=10),
-assert `check_rbac_context_versions` answers within a bound (say 1 s),
-and that a version moving one model's `rbac_context` is still an E018.
