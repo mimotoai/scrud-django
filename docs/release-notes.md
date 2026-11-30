@@ -53,13 +53,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   default) giving anything but a `str` (one context) or an iterable of `str`
   (`None` items allowed, as `object_contexts` gives a nullable
   `rbac_context`), such as `[ctx, 5]`, whose non-`str` items the workflow
-  check read as contexts no policy names, is a `TypeError` naming the
-  model: on `ModelWorkflow`'s checked saves, and on a save outside the
-  check (a plain
-  `.save()`, the admin, a script), which used to save and log, as it fails
-  one whose `contexts_for` raises. What is new: a list holding a non-`str`
-  item (logged before, now raised), bytes (split into ints before) and a
-  bare `str` (split into characters before, now one context); a bare
+  check read as contexts no policy names, is a `TypeError` naming the model:
+  on `ModelWorkflow`'s checked saves, and on a save outside the check (a
+  plain `.save()`, the admin, a script), which used to save and log, as it
+  fails one whose `contexts_for` raises. What is new: a list holding a
+  non-`str` item (logged before, now raised), bytes (split into ints before)
+  and a bare `str` (split into characters before, now one context); a bare
   `None`, an int or a model instance already raised in 0.18.0.
 * **A create through `ModelWorkflow.save_checked` is rechecked where the row
   lands.** Own-model creates that succeeded in 0.18.0 return 403 until a
@@ -251,9 +250,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   its JSON type. The check calls document callables: one that raises a
   database error (a table `migrate` has not created yet) is the Warning
   `scrud_django.W011`, so `migrate` still runs (inside an atomic block the
-  call runs under a savepoint, so a failed query does not abort an
-  enclosing PostgreSQL transaction); any other exception from the call is
-  an `E018`.
+  call runs under a savepoint, so a failed query does not abort an enclosing
+  PostgreSQL transaction); any other exception from the call is an `E018`.
   It walks `properties` only (not `items` or `additionalProperties`), and
   reads the schema `false` as admitting nothing.
   `E019`: a routed version whose types' routes do not reverse within its
