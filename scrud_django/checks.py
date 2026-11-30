@@ -1,10 +1,11 @@
 """Django system checks for scrud-django (registered in ``ScrudConfig.ready``)."""
 
+import contextlib
 import re
 from urllib.parse import unquote
 
 from django.core import checks
-from django.db import DatabaseError, transaction
+from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections, transaction
 
 from scrud_django.conf import DefaultWorkflowPolicies
 from scrud_django.core.urls import _namespace_counts
@@ -1115,13 +1116,23 @@ def _describe_placement(found):
     )
 
 
+def _savepoint():
+    """A savepoint for a document callable's database error, taken only when
+    the default database's connection is already in an atomic block (a
+    failed statement on PostgreSQL leaves that block aborted for the next
+    query, and a savepoint rolls back to before it); else no wrapper, so a
+    callable that touches no database opens no connection. A callable that
+    queries another database alias is not wrapped."""
+    connection = connections[DEFAULT_DB_ALIAS]
+    if connection.in_atomic_block:
+        return transaction.atomic(using=connection.alias)
+    return contextlib.nullcontext()
+
+
 def _placement(document):
     """The ``rbac_context`` placements of `document`; raises
     `_UncalledDocument` when it is a callable that raises a database error
-    (called inside ``transaction.atomic(using="default")``, a savepoint under an enclosing
-    transaction, so a failed statement on PostgreSQL does not leave that
-    transaction aborted for the next query; a callable that queries another
-    database alias is not wrapped),
+    (inside an atomic block it is called under a savepoint, `_savepoint`),
     `_UnreadableSchema` when it is a callable that raises anything else, or
     when what it is (or returns) cannot be read as a JSON Schema."""
     from scrud_django.core import documents
@@ -1133,7 +1144,7 @@ def _placement(document):
         )
     if callable(document):
         try:
-            with transaction.atomic(using="default"):
+            with _savepoint():
                 document = document()
         except DatabaseError as error:
             raise _UncalledDocument(f"{type(error).__name__}: {error}") from error

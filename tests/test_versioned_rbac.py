@@ -795,3 +795,42 @@ def test_a_database_error_in_a_document_callable_leaves_the_connection_usable(  
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
             assert cursor.fetchone() == (1,)
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_another_error_inside_an_atomic_block_is_still_e018(served):  # noqa: F811
+    from django.db import connection
+
+    def broken():
+        assert connection.in_atomic_block
+        raise TypeError("bad arguments")
+
+    with _v2_registers(input_schema=broken):
+        messages = check_rbac_context_versions(None)
+    assert [m.id for m in messages] == ["scrud_django.E018"], messages
+
+
+@pytest.mark.django_db(transaction=True)
+@VERSIONED
+def test_a_callable_outside_an_atomic_block_is_not_wrapped(served, monkeypatch):  # noqa: F811
+    # A transactional test runs in autocommit: in_atomic_block is False.
+    from django.db import connection
+
+    from scrud_django import checks as scrud_checks
+
+    assert not connection.in_atomic_block
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("atomic() called outside an atomic block")
+
+    monkeypatch.setattr(scrud_checks.transaction, "atomic", refuse)
+    seen = []
+
+    def plain():
+        seen.append(connection.in_atomic_block)
+        return {"type": "object", "properties": {"rbac_context": {"type": "string"}}}
+
+    with _v2_registers(input_schema=plain):
+        assert check_rbac_context_versions(None) == []
+    assert seen and not any(seen), seen

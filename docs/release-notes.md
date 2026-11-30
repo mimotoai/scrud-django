@@ -239,9 +239,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `$ref` and a percent-encoded pointer are followed, and an Enum's type is
   its JSON type. The check calls document callables: one that raises a
   database error (a table `migrate` has not created yet) is the Warning
-  `scrud_django.W011`, so `migrate` still runs (the call is inside
-  `transaction.atomic()`, so a failed query does not abort an enclosing
-  PostgreSQL transaction); any other exception from the call is an `E018`.
+  `scrud_django.W011`, so `migrate` still runs (inside an atomic block the
+  call runs under a savepoint, so a failed query does not abort an
+  enclosing PostgreSQL transaction); any other exception from the call is an `E018`.
   It walks `properties` only (not `items` or `additionalProperties`), and
   reads the schema `false` as admitting nothing.
   `E019`: a routed version whose types' routes do not reverse within its
