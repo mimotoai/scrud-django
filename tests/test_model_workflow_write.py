@@ -2354,3 +2354,130 @@ def test_an_update_naming_a_key_of_the_wrong_type_is_a_400(
     _refused(refused.value, key, _INVALID_KEY_MESSAGE)
     assert list(model.objects.values()) == before
     assert any_received == []
+
+
+def _create_as(iri, model, values):
+    """A user who may create `iri` in "a" only creating a `model` from
+    `values`, saved as ``model(**values).save()``."""
+    return _own_workflow(iri, model).write(
+        _request(_creator_in_a(iri), "post"),
+        instance=None,
+        values=values,
+        save=_overwriting_create(values, model),
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@VICTIM_CONTEXTS
+@pytest.mark.parametrize("given", ["int", "str"])
+def test_a_child_create_naming_pk_with_a_stored_parents_key_is_refused(
+    served, clip_received, victim_context, given
+):
+    # The reproduction. ``pk`` on a clip sets its code and its entry's id
+    # (Django's Model.pk setter), so Clip(pk=<an entry's id>).save() saved
+    # that entry's row: an entry the creator may not read (in "b"),
+    # overwritten and moved to "a", the create accepted. ``pk`` names the
+    # entry's key too, which the database assigns: refused before any
+    # lookup, nothing written, nothing sent.
+    from .models import Clip, Entry
+
+    victim = Entry.objects.create(title="secret", rbac_context=victim_context)
+    before = _clips()
+    key = victim.pk if given == "int" else str(victim.pk)
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_as(CLIP, Clip, {"pk": key, "title": "pwned", "rbac_context": "a"})
+    _refused_as_an_assigned_key(refused.value, "pk")
+    assert _clips() == before
+    assert clip_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_multiple_inheritance_create_naming_pk_is_refused(served, digest_received):
+    # ``pk`` on a digest sets the entry's link (its primary key) and the
+    # memo's key: both assigned by the database, refused before any
+    # lookup, the stored memo of that key unchanged.
+    from .models import Digest, Memo
+
+    victim = Memo.objects.create(memo_id=42, note="secret")
+    before = _digests()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_as(
+            DIGEST, Digest, {"pk": victim.pk, "note": "pwned", "rbac_context": "a"}
+        )
+    _refused_as_an_assigned_key(refused.value, "pk")
+    assert _digests() == before
+    assert digest_received == []
+
+
+BOOKLET = "tests://Booklet"
+
+
+@pytest.fixture
+def booklet_received():
+    """Every ``scrud_post_save`` of a booklet sent while the test runs."""
+    yield from _receiving(BOOKLET, "test-booklet-writes")
+
+
+def _booklets():
+    from .models import Booklet, Catalog
+
+    return (
+        list(Catalog.objects.order_by("pk").values()),
+        list(Booklet.objects.order_by("pk").values("pk", "catalog_ptr_id")),
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@VICTIM_CONTEXTS
+def test_a_child_create_naming_pk_with_a_stored_natural_parent_key_is_refused(
+    served, booklet_received, victim_context
+):
+    # ``pk`` 7 on a booklet sets its code "7" and its catalog's number 7: no
+    # booklet has that code, but catalog 7 is stored (in "b", where the
+    # creator may not read it, or in "a"). Looked up on the catalog too and
+    # refused before the save: the catalog unchanged, nothing sent.
+    from .models import Booklet, Catalog
+
+    Catalog.objects.create(number=7, title="secret", rbac_context=victim_context)
+    before = _booklets()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_as(BOOKLET, Booklet, {"pk": 7, "title": "pwned", "rbac_context": "a"})
+    _refused_as_a_stored_key(refused.value, "pk")
+    assert _booklets() == before
+    assert booklet_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_child_create_naming_pk_with_free_keys_creates(served, booklet_received):
+    from .models import Booklet, Catalog
+
+    created = _create_as(
+        BOOKLET, Booklet, {"pk": 7, "title": "mine", "rbac_context": "a"}
+    )
+    assert created.pk == "7"
+    assert list(Booklet.objects.values("code", "catalog_ptr_id")) == [
+        {"code": "7", "catalog_ptr_id": 7}
+    ]
+    assert list(Catalog.objects.values("number", "title")) == [
+        {"number": 7, "title": "mine"}
+    ]
+    assert [sent["action"] for sent in booklet_received] == ["CREATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_child_create_naming_pk_its_parents_key_cannot_take_is_a_400(
+    served, booklet_received
+):
+    # "x" is a booklet code but no catalog number: pk would set both.
+    from .models import Booklet
+
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_as(BOOKLET, Booklet, {"pk": "x", "title": "t", "rbac_context": "a"})
+    _refused(refused.value, "pk", _INVALID_KEY_MESSAGE)
+    assert _booklets() == ([], [])
+    assert booklet_received == []

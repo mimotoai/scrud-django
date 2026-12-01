@@ -560,7 +560,10 @@ def destroy_article(request, pk: str, obj):
   `pk`, by the field's name or by its `attname`; for a multi-table child
   also by an ancestor's primary key (`id`) or the parent link
   (`<parent>_ptr` or `<parent>_ptr_id`), as saving the child with it
-  would update the ancestor's row. A key the database assigns (the
+  would update the ancestor's row. Naming `pk` also names each parent's
+  key Django's `Model.pk` setter sets (a parent whose link is not the
+  primary key: a child with a primary key of its own, or a second
+  parent), each refused or looked up on its own model. A key the database assigns (the
   model's primary key, or its multi-table root ancestor's, is an
   `AutoField`, `BigAutoField` or `SmallAutoField`) is refused, stored or
   free, before any lookup and before the workflow check reads the

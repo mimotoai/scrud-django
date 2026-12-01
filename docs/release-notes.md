@@ -71,7 +71,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `BigAutoField` or `SmallAutoField` primary key, or an ancestor's key or
   parent link, when the root's primary key is one), stored or free, the
   natural key of a stored row (or, for a multi-table child, of a stored
-  ancestor row), or a key value its field cannot take, now gets
+  ancestor row), or a key value its field cannot take (`pk` naming also
+  each parent's key Django's `Model.pk` setter sets: for a child with a
+  primary key of its own, or a second parent), now gets
   `RequestFieldsInvalidError` (400) from `save_checked` (and the new
   `write`), where 0.18.0's `save_checked` updated the row, inserted it or
   answered 500. A `write` or `save_checked` create whose `save` inserts
@@ -401,8 +403,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   update naming any key of the row with another value than the stored
   one is now refused before the save (`RequestFieldsInvalidError`, 400,
   keyed by the name used), nothing written or sent; a key echoed back is
-  accepted. Also listed under Breaking. A create naming `pk` for such a
-  child is not yet covered (follow-up `checked-create-pk-sets-parent-keys`).
+  accepted. Also listed under Breaking. A checked create had the same
+  hole through `pk`: Django's `Model.pk` setter also sets each parent's
+  key whose link is not the primary key, so a create of such a child
+  naming `pk` with a stored parent's key passed the create's key refusal
+  (which read `pk` as the child's own key only) and its save overwrote
+  that parent's row and moved it into the creator's context. `pk` now
+  names each of those keys too: one the database assigns is refused
+  before any lookup, a natural one is looked up on its own model, the
+  same 400 as any other key named.
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's

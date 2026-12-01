@@ -300,8 +300,10 @@ class ModelWorkflow:
            root ancestor's, is an ``AutoField``, ``BigAutoField`` or
            ``SmallAutoField``; for a multi-table child, also an ancestor's
            primary key or a parent link, which a save copies onto the
-           link, updating that ancestor's row), stored or free, or a key
-           value the field cannot take (``"abc"`` for an integer key), is
+           link, updating that ancestor's row; ``pk`` also names each
+           parent's key Django's ``Model.pk`` setter sets, for a child with
+           a primary key of its own or a second parent), stored or free, or
+           a key value the field cannot take (``"abc"`` for an integer key), is
            refused before any lookup and before step 1 reads the proposed
            state (which a `schema_out` state could not read):
            ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, its
@@ -558,7 +560,11 @@ class ModelWorkflow:
         PostgreSQL, take an id its sequence gives later) and for a value
         the key field cannot take (``"abc"`` for an integer key). A key
         the client chooses (a natural key, or a primary key with a
-        ``default`` the client may supply) is named."""
+        ``default`` the client may supply) is named. ``pk`` names the
+        primary key and each key Django's ``Model.pk`` setter also sets
+        (`_pk_parent_keys`), each refused or named on its own: a child with
+        a primary key of its own, created with ``pk`` set to a stored
+        parent's key, would otherwise save that parent's row."""
         named = []
         for name, (field, models) in self._key_names().items():
             value = values.get(name)
@@ -566,10 +572,32 @@ class ModelWorkflow:
                 value = value.pk
             if value is None:
                 continue
-            if isinstance(models[-1]._meta.pk, AutoFieldMixin):
-                raise RequestFieldsInvalidError({name: [_ASSIGNED_KEY_MESSAGE]})
-            named.append((name, _key_value(name, field, value), field, models))
+            # ``pk`` also sets each parent's key whose link is not the
+            # primary key (Django's ``Model.pk`` setter): each is a key
+            # named, refused or looked up on its own model's chain.
+            keys = [(field, models)]
+            if name == "pk":
+                keys += self._pk_parent_keys()
+            for key_field, key_models in keys:
+                if isinstance(key_models[-1]._meta.pk, AutoFieldMixin):
+                    raise RequestFieldsInvalidError({name: [_ASSIGNED_KEY_MESSAGE]})
+                named.append(
+                    (name, _key_value(name, key_field, value), key_field, key_models)
+                )
         return named
+
+    def _pk_parent_keys(self) -> list[tuple[Any, list[type[Model]]]]:
+        """The keys setting ``pk`` sets besides the primary key (Django's
+        ``Model.pk`` setter, ``_set_pk_val``): for each direct multi-table
+        parent whose link is not the primary key (a child with a primary
+        key of its own, or a second parent), that parent's primary key
+        field, with the models whose rows it names (`_key_chain`)."""
+        model = self.model
+        return [
+            (link.target_field, _key_chain(parent))
+            for parent, link in model._meta.parents.items()
+            if link is not None and link != model._meta.pk
+        ]
 
     def _refuse_changed_keys(self, values: Mapping[str, Any], current: Model) -> None:
         """Before an update's workflow check (and before `state_of` reads
@@ -586,17 +614,12 @@ class ModelWorkflow:
         ``Model.pk`` setter), so ``pk`` must hold each of those too. A key
         echoed back with its stored value (compared as the field stores
         both) is accepted."""
-        model = self.model
         for name, (field, _) in self._key_names().items():
             if name not in values:
                 continue
             fields = [field]
             if name == "pk":
-                fields += [
-                    link.target_field
-                    for link in model._meta.parents.values()
-                    if link is not None and link != model._meta.pk
-                ]
+                fields += [key_field for key_field, _ in self._pk_parent_keys()]
             value = values[name]
             for each in fields:
                 stored = _prepared(each, getattr(current, each.attname))

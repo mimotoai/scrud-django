@@ -157,3 +157,14 @@ class Digest(Entry, Memo):
     the link ``memo_ptr`` (``memo_ptr_id``). A checked update naming
     either with another memo's key is refused: saving it would update that
     memo's row."""
+
+
+class Booklet(Catalog):
+    """A model of an adopter's own inheriting `Catalog` (multi-table) with a
+    primary key of its own (a natural key, `code`): ``pk`` sets the
+    catalog's natural `number` too (Django's ``Model.pk`` setter), so a
+    checked create naming ``pk`` is looked up on the booklet and on the
+    catalog."""
+
+    code = models.CharField(max_length=20, primary_key=True)
+    summary = models.CharField(max_length=200, default="")
