@@ -109,10 +109,14 @@ _STORED_KEY_MESSAGE = (
     "A create cannot name the primary key of a stored row: leave it out, or "
     "choose a key no row has."
 )
-#: The message refusing a checked create naming a key its field cannot take.
+#: The message refusing a checked create or update naming a key its field
+#: cannot take.
 _INVALID_KEY_MESSAGE = "Not a valid primary key."
 #: The message refusing a checked create naming a key the database assigns.
 _ASSIGNED_KEY_MESSAGE = "The database assigns this key: leave it out."
+#: The message refusing a checked update naming a key with another value
+#: than the stored row's.
+_CHANGED_KEY_MESSAGE = "A key cannot be changed."
 
 #: A key a create's values name (`ModelWorkflow._named_keys`): the name
 #: used, the value as the key field stores it, that field, and the models
@@ -262,7 +266,21 @@ class ModelWorkflow:
         (`instance` ``None``) has no stored row to run it on: passing
         `check_stored` with one is a ``TypeError``, before anything is
         checked or saved, never a check silently skipped. `write` makes
-        that check itself. Then:
+        that check itself. An update never writes another row through a
+        key: after `check_stored`, before step 1, `values` naming a key
+        (``pk``, the primary key's name or ``attname``, and for a
+        multi-table child each ancestor's primary key and parent link, by
+        name and ``attname``) with another value than the stored row's
+        (``None`` included; compared as the field stores both, so a key
+        echoed back is accepted) is refused with
+        ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, keyed by
+        the name used), as is a key value the field cannot take: saving a
+        child with another parent's key saves that parent's row at it, which
+        scoped-rbac's ``PrimaryKeyChanged`` (the model's own primary key
+        only) does not see for a child with a primary key of its own or a
+        second parent. ``pk`` must hold each key Django's ``Model.pk``
+        setter sets (the primary key and each parent's key whose link is
+        not it). Then:
 
         1. the workflow check (``core.workflow.workflow_check``) of a
            `Create`, or an `Update` from ``state(stored)``, of
@@ -400,6 +418,11 @@ class ModelWorkflow:
                     current = self._lock_current(instance, db)
                     if check_stored is not None:
                         check_stored(current)
+                    # An update never writes another row through a key (a
+                    # parent's, saved at the key named): refused, as is a
+                    # key its field cannot take, before `state_of` reads
+                    # the proposed instance.
+                    self._refuse_changed_keys(values, current)
                 else:
                     # A key the database assigns, or one its field cannot
                     # take, is refused before `state_of` reads the proposed
@@ -498,7 +521,7 @@ class ModelWorkflow:
             _consume_workflow_mark(request)
 
     def _key_names(self) -> dict[str, tuple[Any, list[type[Model]]]]:
-        """Each name a create's `values` may give a stored row's key by,
+        """Each name a write's `values` may give a stored row's key by,
         to the field the value is a key of and the models whose rows it
         names: ``pk`` and the primary key's name and ``attname``, and, for a
         model with multi-table parents, each ancestor's primary key and
@@ -545,15 +568,40 @@ class ModelWorkflow:
                 continue
             if isinstance(models[-1]._meta.pk, AutoFieldMixin):
                 raise RequestFieldsInvalidError({name: [_ASSIGNED_KEY_MESSAGE]})
-            target = field.target_field if field.is_relation else field
-            try:
-                value = target.get_prep_value(target.to_python(value))
-            except (DjangoValidationError, TypeError, ValueError):
-                raise RequestFieldsInvalidError(
-                    {name: [_INVALID_KEY_MESSAGE]}
-                ) from None
-            named.append((name, value, field, models))
+            named.append((name, _key_value(name, field, value), field, models))
         return named
+
+    def _refuse_changed_keys(self, values: Mapping[str, Any], current: Model) -> None:
+        """Before an update's workflow check (and before `state_of` reads
+        the proposed instance): ``RequestFieldsInvalidError`` (400, keyed by
+        the name used) when `values` names a key (`_key_names`) with a value
+        its field cannot take, or with another value than `current`, the
+        stored row as locked, holds: ``None`` included. Saving a
+        multi-table child whose parent key is not its own primary key (a
+        child with a primary key of its own, or a second parent's) with
+        another parent key saves that parent's row at it, overwriting
+        another row, which scoped-rbac's ``PrimaryKeyChanged`` (the model's
+        own primary key only) does not see. Setting ``pk`` also sets each
+        parent's key whose link is not the primary key (Django's
+        ``Model.pk`` setter), so ``pk`` must hold each of those too. A key
+        echoed back with its stored value (compared as the field stores
+        both) is accepted."""
+        model = self.model
+        for name, (field, _) in self._key_names().items():
+            if name not in values:
+                continue
+            fields = [field]
+            if name == "pk":
+                fields += [
+                    link.target_field
+                    for link in model._meta.parents.values()
+                    if link is not None and link != model._meta.pk
+                ]
+            value = values[name]
+            for each in fields:
+                stored = _prepared(each, getattr(current, each.attname))
+                if _key_value(name, each, value) != stored:
+                    raise RequestFieldsInvalidError({name: [_CHANGED_KEY_MESSAGE]})
 
     def _refuse_stored_key(self, named: list[_NamedKey], db: str) -> None:
         """Before a create's save: ``RequestFieldsInvalidError`` (400,
@@ -1041,6 +1089,20 @@ def _prepared(field, value):
         return field.get_prep_value(field.to_python(value))
     except (DjangoValidationError, TypeError, ValueError):
         return value
+
+
+def _key_value(name: str, field, value):
+    """`value`, given in `values` under `name` as a key of `field`, as the
+    field stores it (a model instance as its key; a related field's value
+    as its target's): ``RequestFieldsInvalidError`` (400, keyed by `name`)
+    when the field cannot take it (``"abc"`` for an integer key)."""
+    if isinstance(value, Model):
+        value = value.pk
+    target = field.target_field if field.is_relation else field
+    try:
+        return target.get_prep_value(target.to_python(value))
+    except (DjangoValidationError, TypeError, ValueError):
+        raise RequestFieldsInvalidError({name: [_INVALID_KEY_MESSAGE]}) from None
 
 
 def _same_field_value(model: type[Model], obj: Model, name: str, value) -> bool:

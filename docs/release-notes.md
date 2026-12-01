@@ -82,6 +82,24 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `Story`) now gets `CheckedBodyMismatch` (500), rolled back: a create's
   `save` must insert an instance of the workflow's own concrete model.
   See the Fixed (Security) entry.
+* **A checked update naming a key with another value is refused before
+  the save.** A `ModelWorkflow.write` or `.save_checked` update
+  (`instance` given) whose `values` names a key of the row (`pk`, the
+  primary key's name or `attname`, or for a multi-table child an
+  ancestor's primary key or a parent link, by name or `attname`) with
+  another value than the stored row's (`None` included) now gets
+  `RequestFieldsInvalidError` (400, its `errors` keyed by the name used,
+  "A key cannot be changed."), and one naming a key value the field
+  cannot take the same 400 as a create (`"Not a valid primary key."`),
+  where 0.18.0's `save_checked` saved another parent's row (see Fixed
+  (Security)), refused after the save with scoped-rbac's
+  `PrimaryKeyChanged` (also a 400, for the model's own primary key: now
+  the scrud 400 before the save), or failed with a 500. A key echoed
+  back with its stored value is accepted. Naming `pk` sets each parent's
+  key whose link is not the primary key too (Django's `Model.pk`
+  setter), so `pk` must hold those as well: for a child with a primary
+  key of its own an update naming `pk` is refused (it was a 500); name
+  the child's key by its field's name.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -370,6 +388,21 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   composite primary key before its save, nor a free key of a primary key
   the database fills by other means than an `AutoField`-family field
   (follow-up `checked-create-db-filled-keys`).
+* **Security: a checked update never writes another row through a parent
+  key.** An update through `ModelWorkflow.write` or `.save_checked` relied
+  on scoped-rbac's `PrimaryKeyChanged`, which compares the model's own
+  primary key only. For a multi-table child whose parent key is not its
+  own primary key (a child declaring a primary key of its own, or the
+  second parent of multiple inheritance), `values` naming that parent's
+  key (its primary key, or the parent link by name or `attname`) with
+  another row's key made Django's save write the parent's row at that
+  key: a user who may update the child in one context overwrote a parent
+  row in another and moved it into theirs, and every check passed. An
+  update naming any key of the row with another value than the stored
+  one is now refused before the save (`RequestFieldsInvalidError`, 400,
+  keyed by the name used), nothing written or sent; a key echoed back is
+  accepted. Also listed under Breaking. A create naming `pk` for such a
+  child is not yet covered (follow-up `checked-create-pk-sets-parent-keys`).
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's

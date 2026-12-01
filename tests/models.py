@@ -127,3 +127,33 @@ class Volume(Catalog):
     new number."""
 
     summary = models.CharField(max_length=200, default="")
+
+
+class Clip(Entry):
+    """A model of an adopter's own inheriting `Entry` (multi-table) with a
+    primary key of its own (a natural key, `code`): the parent link
+    ``entry_ptr`` (``entry_ptr_id``) is not its primary key, so changing
+    the entry's key (``id``, or the link) changes no primary key of the
+    clip. A checked update naming any of them with another entry's key is
+    refused: saving it would update that entry's row."""
+
+    code = models.CharField(max_length=20, primary_key=True)
+    summary = models.CharField(max_length=200, default="")
+
+
+class Memo(models.Model):
+    """The second parent of `Digest` (multiple multi-table inheritance),
+    its primary key named `memo_id` so as not to clash with `Entry`'s
+    ``id``."""
+
+    memo_id = models.AutoField(primary_key=True)
+    note = models.CharField(max_length=200, default="")
+
+
+class Digest(Entry, Memo):
+    """A model of an adopter's own inheriting `Entry` and `Memo`
+    (multi-table): its primary key is the first parent's link
+    ``entry_ptr``; the second parent's row is named by ``memo_id`` and by
+    the link ``memo_ptr`` (``memo_ptr_id``). A checked update naming
+    either with another memo's key is refused: saving it would update that
+    memo's row."""

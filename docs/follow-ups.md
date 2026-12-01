@@ -2191,6 +2191,30 @@ tuple) to the key names and look the tuple up. Test: a model with a
 `CompositePrimaryKey` and a create naming a stored row's key fields: the
 400 under each name, nothing written (Django 5.2 or later only).
 
+<a id="checked-create-pk-sets-parent-keys"></a>
+## checked-create-pk-sets-parent-keys: a create's `pk` also sets parent keys
+
+Django's `Model.pk` setter (`_set_pk_val`) sets the primary key and, for
+each multi-table parent whose link is not the primary key, that parent's
+key too (`link.target_field.attname`). A checked create checks `pk` as
+the model's own primary key only (`ModelWorkflow._key_names` maps it to
+the primary key and its `_key_chain`), so for a child with a primary key
+of its own (`tests.models.Clip`, whose key is `code`, inheriting
+`Entry`), a create naming `pk` with a stored entry's id passes the
+refusal (no clip has that code) and `Clip(pk=...)` saves the entry's row
+at that id: the entry, in a context the creator may not read, is
+overwritten and moved into theirs (reproduced: `{"pk": "<entry id>",
+"title": "pwned", "rbac_context": "a"}` by a user who may create clips
+in "a" only; accepted, the entry rewritten). The same holds for the
+second parent of multiple inheritance (`tests.models.Digest`'s `Memo`).
+An update is not affected: its key check (`_refuse_changed_keys`) holds
+`pk` to every key the setter sets. Fix: in `_named_keys`, name `pk` also
+as each non-primary-key parent link's target field, with that parent's
+chain (so an `AutoField` parent refuses it as assigned, a natural-key
+one is looked up). Test: a `Clip` create naming `pk` with a stored
+entry's id: `RequestFieldsInvalidError` keyed `pk`, the entry unchanged,
+nothing sent.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

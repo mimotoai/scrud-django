@@ -594,6 +594,22 @@ def destroy_article(request, pk: str, obj):
   seen. Never let a create's `save` set a parent link (`<parent>_ptr` or
   `<parent>_ptr_id`) itself: build the instance from `values`, which the
   refusal above has checked (follow-up `checked-create-mti-parent-race`).
+  An update never writes another row through a key: its `values` may name
+  the row's keys (`pk`, the primary key's name or `attname`, and for a
+  multi-table child each ancestor's primary key and parent link,
+  `<parent>_ptr` or `<parent>_ptr_id`) only with the values the stored
+  row holds, compared as the field stores them, so a client echoing a key
+  back is accepted. Another value (`None` included) is refused after
+  `check_stored` and before the workflow check, with the same
+  `RequestFieldsInvalidError` (400, keyed by the name used, "A key cannot
+  be changed."), and a value the field cannot take is the create's 400.
+  Saving a multi-table child with another parent's key saves that
+  parent's row at it, overwriting another row, which scoped-rbac's
+  `PrimaryKeyChanged` (the model's own primary key only) does not see for
+  a child with a primary key of its own or for a second parent. Naming
+  `pk` sets each parent's key whose link is not the primary key too
+  (Django's `Model.pk` setter), so `pk` must hold each of those as well:
+  name a child's own key by its field's name instead.
   The transaction commits, and `scrud_post_save` and the `SCRUD_WORKFLOW_ACTIONS` for the IRI
   run on commit, with `sender` the model class, `instance`, `resource_type_uri`
   the IRI, `using` the write's database, `user` and `prior_content`, and

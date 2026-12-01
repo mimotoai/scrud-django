@@ -21,6 +21,7 @@ from scrud_django.exceptions import (
 )
 from scrud_django.ninja.workflow import (
     _ASSIGNED_KEY_MESSAGE,
+    _CHANGED_KEY_MESSAGE,
     _INVALID_KEY_MESSAGE,
     _STORED_KEY_MESSAGE,
     workflow_check,
@@ -1966,3 +1967,390 @@ def test_a_parent_create_whose_save_inserts_a_subclass_is_a_mismatch(
     assert _entries() == ([], [])
     assert entry_received == []
     assert "was not inserted" in caplog.text
+
+
+CLIP = "tests://Clip"
+DIGEST = "tests://Digest"
+
+
+@pytest.fixture
+def clip_received():
+    """Every ``scrud_post_save`` of a clip sent while the test runs."""
+    yield from _receiving(CLIP, "test-clip-writes")
+
+
+@pytest.fixture
+def digest_received():
+    """Every ``scrud_post_save`` of a digest sent while the test runs."""
+    yield from _receiving(DIGEST, "test-digest-writes")
+
+
+def _updater_in_a(iri):
+    """A user who may read and update `iri` in "a" only."""
+    return user_with(({"http.GET": [iri], "http.PUT": [iri]}, "a"))
+
+
+def _update(iri, model, pk, values, entry="write"):
+    """A user who may update `iri` in "a" only updating the stored row
+    `pk` of `model` with `values`, through `entry` (``write`` or
+    ``save_checked``), saved as a hand-written route saves an update
+    (`_updater`: `values` set on the instance it loaded, then
+    ``save()``)."""
+    obj = model.objects.get(pk=pk)
+    return getattr(_own_workflow(iri, model), entry)(
+        _request(_updater_in_a(iri), "put"),
+        instance=obj,
+        values=values,
+        save=_updater(obj, values),
+    )
+
+
+def _clips():
+    from .models import Clip, Entry
+
+    return (
+        list(Entry.objects.order_by("pk").values()),
+        list(Clip.objects.order_by("pk").values("pk", "entry_ptr_id", "summary")),
+    )
+
+
+def _digests():
+    from .models import Digest, Entry, Memo
+
+    return (
+        list(Entry.objects.order_by("pk").values()),
+        list(Memo.objects.order_by("pk").values()),
+        list(Digest.objects.order_by("pk").values("pk", "entry_ptr_id", "memo_ptr_id")),
+    )
+
+
+def _key_of(key, row):
+    """The value naming `row` under the name `key`: a parent link by its
+    name (``entry_ptr``, ``memo_ptr``) takes the parent instance, every
+    other name its key."""
+    return row if key.endswith("_ptr") else row.pk
+
+
+def _mine_clip():
+    """A clip in "a", where the updater may write it."""
+    from .models import Clip
+
+    return Clip.objects.create(code="mine", title="mine", rbac_context="a")
+
+
+#: Each name a clip's values may give its entry's key by: the entry's own
+#: primary key (``id``) and the parent link, which is not the clip's
+#: primary key (``code`` is), by its ``attname`` and by its name.
+CLIP_ENTRY_KEYS = pytest.mark.parametrize("key", ["id", "entry_ptr_id", "entry_ptr"])
+
+
+@pytest.mark.django_db
+@VERSIONED
+@CLIP_ENTRY_KEYS
+@VICTIM_CONTEXTS
+@pytest.mark.parametrize("entry", ["write", "save_checked"])
+def test_a_child_update_naming_another_parents_key_is_refused(
+    served, clip_received, key, victim_context, entry
+):
+    # The review's reproduction. The user may update clips in "a" only. An
+    # update of its clip naming another entry's key (in "b", where it may
+    # not read it, or in "a"), saved as routes save an update, would save
+    # the entry's row at that key (Django's _save_parents), overwriting it
+    # and moving it to "a", while the clip's own primary key (code) is
+    # unchanged, so scoped-rbac's PrimaryKeyChanged never fires. Refused
+    # before the save under each name, through write and save_checked:
+    # both entries and the clip unchanged, nothing sent.
+    from .models import Entry
+
+    mine = _mine_clip()
+    victim = Entry.objects.create(title="secret", rbac_context=victim_context)
+    before = _clips()
+    values = {key: _key_of(key, victim), "title": "pwned", "rbac_context": "a"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(CLIP, type(mine), mine.pk, values, entry)
+    _refused(refused.value, key, _CHANGED_KEY_MESSAGE)
+    assert _clips() == before
+    assert clip_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("key", ["code", "pk"])
+@pytest.mark.parametrize("other", ["stored", "free"])
+def test_a_child_update_naming_another_primary_key_is_refused(
+    served, clip_received, key, other
+):
+    # The clip's own natural key, another clip's or one no row has: the
+    # save would update that clip or insert one. Refused before the save.
+    from .models import Clip
+
+    mine = _mine_clip()
+    if other == "stored":
+        Clip.objects.create(code="other", title="secret", rbac_context="b")
+    before = _clips()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(CLIP, Clip, mine.pk, {key: "other", "title": "pwned"})
+    _refused(refused.value, key, _CHANGED_KEY_MESSAGE)
+    assert _clips() == before
+    assert clip_received == []
+
+
+#: Each name a digest's values may give a parent's key by, and the parent
+#: it names: the first parent's (``Entry``: its ``id``, ``pk`` and the
+#: link that is the digest's primary key) and the second parent's
+#: (``Memo``: its ``memo_id`` and its link, which is no primary key of the
+#: digest's).
+DIGEST_KEYS = pytest.mark.parametrize(
+    "key, parent",
+    [
+        ("id", "entry"),
+        ("pk", "entry"),
+        ("entry_ptr_id", "entry"),
+        ("entry_ptr", "entry"),
+        ("memo_id", "memo"),
+        ("memo_ptr_id", "memo"),
+        ("memo_ptr", "memo"),
+    ],
+)
+
+
+def _mine_digest():
+    """A digest in "a", where the updater may write it."""
+    from .models import Digest
+
+    return Digest.objects.create(title="mine", rbac_context="a", note="mine")
+
+
+@pytest.mark.django_db
+@VERSIONED
+@DIGEST_KEYS
+def test_a_multiple_inheritance_update_naming_another_parents_key_is_refused(
+    served, digest_received, key, parent
+):
+    # The second reproduction: an update of a digest naming another memo's
+    # key (the second parent, whose link is not the digest's primary key)
+    # would save the memo's row at that key, overwriting it. The same for
+    # the first parent's key, which a save would refuse only afterwards
+    # (scoped-rbac's PrimaryKeyChanged). Refused before the save under each
+    # name: every row unchanged, nothing sent.
+    from .models import Digest, Entry, Memo
+
+    mine = _mine_digest()
+    if parent == "memo":
+        victim = Memo.objects.create(note="secret")
+    else:
+        victim = Entry.objects.create(title="secret", rbac_context="b")
+    before = _digests()
+    values = {key: _key_of(key, victim), "title": "pwned", "note": "pwned"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(DIGEST, Digest, mine.pk, values)
+    _refused(refused.value, key, _CHANGED_KEY_MESSAGE)
+    assert _digests() == before
+    assert digest_received == []
+
+
+def _parent_named(key, row):
+    """The parent instance of `row` that the link `key` names (``entry_ptr``
+    or ``memo_ptr``)."""
+    return getattr(row, key)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("key", ["code", "id", "entry_ptr_id", "entry_ptr"])
+def test_a_child_update_echoing_its_stored_keys_is_accepted(served, clip_received, key):
+    # A client echoing the stored key back under any name changes nothing:
+    # the update is written and sent. (Not ``pk``: below.)
+    from .models import Clip
+
+    mine = _mine_clip()
+    value = _parent_named(key, mine) if key == "entry_ptr" else getattr(mine, key)
+    updated = _update(CLIP, Clip, mine.pk, {key: value, "title": "edited"})
+    assert updated.pk == "mine"
+    assert list(Clip.objects.values("code", "entry_ptr_id", "title")) == [
+        {"code": "mine", "entry_ptr_id": mine.entry_ptr_id, "title": "edited"}
+    ]
+    assert [sent["action"] for sent in clip_received] == ["UPDATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_child_update_naming_pk_is_refused_as_it_sets_the_parents_key(
+    served, clip_received
+):
+    # Django's Model.pk setter also sets each parent's key whose link is not
+    # the primary key: ``pk`` "mine" on a clip sets its entry's integer
+    # ``id`` to "mine" too (a ValueError, a 500, in the save). Refused
+    # before the save as a key the field cannot take, even echoing the
+    # clip's own code: nothing written, nothing sent.
+    from .models import Clip
+
+    mine = _mine_clip()
+    before = _clips()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(CLIP, Clip, mine.pk, {"pk": "mine", "title": "edited"})
+    _refused(refused.value, "pk", _INVALID_KEY_MESSAGE)
+    assert _clips() == before
+    assert clip_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("memo_key", [500, 600], ids=["same-keys", "other-keys"])
+def test_a_multiple_inheritance_update_echoing_pk_must_hold_every_parents_key(
+    served, digest_received, memo_key
+):
+    # ``pk`` on a digest sets its primary key (the entry's link) and the
+    # second parent's key (Django's Model.pk setter). Echoing the stored pk
+    # is accepted only when it is the memo's key too; otherwise the save
+    # would write the memo of that key (here a stored one, overwriting it):
+    # refused before the save, every row unchanged, nothing sent.
+    from .models import Digest, Memo
+
+    Memo.objects.create(memo_id=500 if memo_key != 500 else 700, note="secret")
+    mine = Digest.objects.create(
+        id=500, memo_id=memo_key, title="mine", rbac_context="a", note="mine"
+    )
+    before = _digests()
+    values = {"pk": 500, "note": "edited"}
+    if memo_key == 500:
+        _update(DIGEST, Digest, mine.pk, values)
+        assert Digest.objects.get(pk=500).note == "edited"
+        assert [sent["action"] for sent in digest_received] == ["UPDATE"]
+        return
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(DIGEST, Digest, mine.pk, values)
+    _refused(refused.value, "pk", _CHANGED_KEY_MESSAGE)
+    assert _digests() == before
+    assert digest_received == []
+
+
+#: The names of `DIGEST_KEYS` but ``pk`` (above).
+DIGEST_ECHOED_KEYS = pytest.mark.parametrize(
+    "key", ["id", "entry_ptr_id", "entry_ptr", "memo_id", "memo_ptr_id", "memo_ptr"]
+)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@DIGEST_ECHOED_KEYS
+def test_a_multiple_inheritance_update_echoing_its_stored_keys_is_accepted(
+    served, digest_received, key
+):
+    from .models import Digest
+
+    # The memo's key is not the entry's: each is echoed as stored.
+    mine = Digest.objects.create(
+        id=800, memo_id=900, title="mine", rbac_context="a", note="mine"
+    )
+    value = _parent_named(key, mine) if key.endswith("_ptr") else getattr(mine, key)
+    _update(DIGEST, Digest, mine.pk, {key: value, "note": "edited"})
+    assert list(Digest.objects.values("pk", "memo_ptr_id", "note")) == [
+        {"pk": mine.pk, "memo_ptr_id": mine.memo_ptr_id, "note": "edited"}
+    ]
+    assert [sent["action"] for sent in digest_received] == ["UPDATE"]
+
+
+def _write_post(mine, values):
+    """The updater in "a" updating the post `mine` with `values` through
+    the legacy API's workflow, saved by `_updater`."""
+    obj = Post.objects.get(pk=mine.pk)
+    return _v0_workflow().write(
+        _request(_put_in_a(False), "put"),
+        instance=obj,
+        values=values,
+        save=_updater(obj, values),
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+@pytest.mark.parametrize("other", ["stored", "free", "none"])
+def test_a_plain_update_naming_another_key_is_refused_before_the_save(
+    served, post_policy, received, key, other
+):
+    # A plain model's update naming its own primary key with another value
+    # (a stored post's, in "b"; one no row has; None, which a save would
+    # insert as a new row) is refused before the save with the 400 keyed
+    # by the name used. 0.18.0 refused it only after the save, with
+    # scoped-rbac's PrimaryKeyChanged (also a 400), rolled back.
+    mine = _stored("mine", "a")
+    victim = _stored("secret", "b")
+    value = {"stored": victim.pk, "free": victim.pk + 1000, "none": None}[other]
+    before = _all_posts()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _write_post(mine, {key: value, "title": "edited"})
+    _refused(refused.value, key, _CHANGED_KEY_MESSAGE)
+    assert _all_posts() == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+def test_a_plain_update_echoing_its_stored_key_is_accepted(
+    served, post_policy, received, key
+):
+    mine = _stored("mine", "a")
+    _write_post(mine, {key: mine.pk, "title": "edited"})
+    assert _row(mine).get()["title"] == "edited"
+    assert [sent["action"] for sent in received] == ["UPDATE"]
+
+
+@pytest.fixture
+def any_received():
+    """Every ``scrud_post_save`` of a post, clip or digest sent while the
+    test runs."""
+    from scrud_django.core.signals import scrud_post_save
+
+    sent = []
+
+    def receiver(sender, **kwargs):
+        if kwargs.get("resource_type_uri") in (POST, CLIP, DIGEST):
+            sent.append(kwargs)
+
+    scrud_post_save.connect(receiver, weak=False, dispatch_uid="test-any-writes")
+    yield sent
+    scrud_post_save.disconnect(dispatch_uid="test-any-writes")
+
+
+def _stored_of(model_name):
+    """A stored row of the test model `model_name` in "a"."""
+    from . import models
+
+    if model_name == "Post":
+        return _stored("mine", "a")
+    extra = {"code": "mine"} if model_name == "Clip" else {}
+    return getattr(models, model_name).objects.create(
+        title="mine", rbac_context="a", **extra
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "iri, model_name, key",
+    [
+        (POST, "Post", "id"),
+        (POST, "Post", "pk"),
+        (CLIP, "Clip", "id"),
+        (CLIP, "Clip", "entry_ptr_id"),
+        (DIGEST, "Digest", "memo_id"),
+        (DIGEST, "Digest", "memo_ptr_id"),
+    ],
+)
+def test_an_update_naming_a_key_of_the_wrong_type_is_a_400(
+    served, post_policy, any_received, iri, model_name, key
+):
+    # A key value the field cannot take ("abc" for an integer key) is the
+    # client's error, the same 400 as a create's, keyed by the name used,
+    # refused before the save: not the ValueError (a 500) of the save.
+    mine = _stored_of(model_name)
+    model = type(mine)
+    before = list(model.objects.values())
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(iri, model, mine.pk, {key: "abc", "title": "edited"})
+    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
+    assert list(model.objects.values()) == before
+    assert any_received == []
