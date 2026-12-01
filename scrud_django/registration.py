@@ -284,6 +284,12 @@ class ResourceTypeRegistration:
         serve the type under a slug of its own), a stored row keeps its slug
         under ``DEBUG`` too: the row keeps the slug of its first
         registration.
+
+        Constructed directly, it claims nothing of the type's IRI and is
+        not checked against the process's other registrations of it (one
+        representation per stored type, one kind per IRI): register
+        through a `TypeSpec` (or `json_resource_type`,
+        `computed_resource_type`) to have that check.
         """
         if not build_urls and viewset_class is not None:
             raise TypeError(
@@ -1319,11 +1325,19 @@ class TypeSpec:
             )
 
 
+# The arguments a spec may hold that are no part of the type's
+# representation: ``register_service`` adds the type to the service catalog
+# (each API version's its own) and touches no ResourceType field, and an
+# unversioned registration adds it there whatever an earlier one left out.
+_UNCOMPARED_ARGUMENTS = frozenset({"register_service"})
+
+
 def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     """What of `spec` and `other` (two specs of one stored type) differs but
     their slug: ``"options"`` (their hooks), ``"document_media_type"``, and
     each argument they store the type with (``"schema_func"``,
-    ``"context_func"``, ``"revision"``, ...), sorted after them. Empty when
+    ``"context_func"``, ``"revision"``, ...) but ``register_service`` (which
+    touches no ResourceType field), sorted after them. Empty when
     they are one representation, served under any slugs. Functions (hooks,
     document functions) are the same when they are one by name, by the
     values they close over and default to (each call of a spec helper
@@ -1342,7 +1356,7 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     names.extend(
         sorted(
             name
-            for name in set(mine) | set(theirs)
+            for name in (set(mine) | set(theirs)) - _UNCOMPARED_ARGUMENTS
             if not _same_argument(mine.get(name, _ABSENT), theirs.get(name, _ABSENT))
         )
     )
@@ -1355,9 +1369,11 @@ _ABSENT = object()
 def _same_argument(value, other) -> bool:
     """Whether two arguments a type is stored with are one. Functions are
     one by `_same_hook_code`; two ``functools.partial`` objects, when their
-    functions are one that way and their arguments and keywords are the
+    functions are one by these rules (``functools.partial(SCHEMA.copy)``
+    built again is the same) and their arguments and keywords are the
     same type-strictly (`_same_value`: a URLconf imported again builds
-    equal partials); any other callable object, a built-in method
+    equal partials; arguments referring to themselves are not the same);
+    any other callable object, a built-in method
     (``SCHEMA.copy``: the same method of the same object, by Python's
     ``==``) included, when it is of the same type and equal by its own
     ``__eq__`` (an object with none, built again, is another
@@ -1365,12 +1381,16 @@ def _same_argument(value, other) -> bool:
     if not (callable(value) and callable(other)):
         return value == other
     if isinstance(value, functools.partial) or isinstance(other, functools.partial):
-        return (
-            type(value) is type(other)
-            and _same_hook_code(value.func, other.func)
-            and _same_value(value.args, other.args)
-            and _same_value(value.keywords, other.keywords)
-        )
+        if type(value) is not type(other):
+            return False
+        try:
+            return (
+                _same_argument(value.func, other.func)
+                and _same_value(value.args, other.args)
+                and _same_value(value.keywords, other.keywords)
+            )
+        except RecursionError:  # arguments referring to themselves
+            return False
     if _same_hook_code(value, other):
         return True
     if type(value) is not type(other) or getattr(value, "__code__", None) is not None:
@@ -1558,14 +1578,7 @@ def _claiming(iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str 
         yield
     except BaseException:
         with _REPRESENTATIONS_LOCK:
-            standing = entry.claims.get(label, 0) - 1
-            if standing > 0:
-                entry.claims[label] = standing
-            else:
-                entry.claims.pop(label, None)
-                entry.registrants.pop(label, None)
-                if not entry.registrants and _REPRESENTATIONS.get(iri) is entry:
-                    del _REPRESENTATIONS[iri]
+            _withdraw_claim(entry, iri, label)
         raise
     if kind == "json":
         with _REPRESENTATIONS_LOCK:
@@ -1574,6 +1587,36 @@ def _claiming(iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str 
                 # with (its documents are the same): the ones a version
                 # must bring.
                 entry.spec = spec
+
+
+def _withdraw_claim(entry: _Representation, iri: str, label: str | None) -> None:
+    """Withdraw one claim of `label` on the type `iri` (`entry`): `label`
+    stays a registrant while another claim of its stands, and the type
+    is forgotten once none does. Run holding `_REPRESENTATIONS_LOCK`."""
+    standing = entry.claims.get(label, 0) - 1
+    if standing > 0:
+        entry.claims[label] = standing
+    else:
+        entry.claims.pop(label, None)
+        entry.registrants.pop(label, None)
+        if not entry.registrants and _REPRESENTATIONS.get(iri) is entry:
+            del _REPRESENTATIONS[iri]
+
+
+def _withdraw_claims(specs, *, label: str | None = None) -> None:
+    """Withdraw the claim each of `specs` registered (`TypeSpec.register`,
+    for the API version `label`, ``None`` unversioned) on its type IRI, and
+    no other: ``api()`` withdraws those of a build that fails after
+    registering them, so that a corrected one may register another
+    representation, while the claims of an earlier build of the type (or a
+    concurrent one) stand. A built-in type's spec claims none."""
+    with _REPRESENTATIONS_LOCK:
+        for spec in specs:
+            if spec._built_in:
+                continue
+            entry = _REPRESENTATIONS.get(spec.resource_type_uri)
+            if entry is not None and label in entry.claims:
+                _withdraw_claim(entry, spec.resource_type_uri, label)
 
 
 def _forget_representations(label: str) -> None:

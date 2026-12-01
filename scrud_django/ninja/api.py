@@ -359,7 +359,10 @@ def api(
     one ``ResourceType`` row holds one schema and context, which every API
     serving it checks writes against. Between unversioned registrations
     alone, hooks keep `scrud_django.core.types.register_type_options`'
-    rules.
+    rules. An unversioned build that fails after registering its types
+    withdraws their claims (a version's failed first build forgets the
+    label whole), so that a corrected one may register another
+    representation; an earlier build's claims stand.
     `based_on` (an API this function built; ``TypeError`` without a
     `label`) declares it as that API's declaration
     (`VersionDeclaration`: its specs and router factories, not its built
@@ -434,14 +437,23 @@ def api(
         # in the process, unversioned or by a version: another is refused
         # before anything is registered.
         registration.check_representations(specs)
-        return _build(
-            label=None,
-            api_version=None,
-            urls_namespace=urls_namespace,
-            declaration=declaration,
-            specs=specs,
-            ninja_kwargs=ninja_kwargs,
-        )
+        # The specs the build registers, whose claims a failed build
+        # withdraws (an earlier build's claims stand): a corrected api() may
+        # then register another representation.
+        claimed = []
+        try:
+            return _build(
+                label=None,
+                api_version=None,
+                urls_namespace=urls_namespace,
+                declaration=declaration,
+                specs=specs,
+                ninja_kwargs=ninja_kwargs,
+                claimed=claimed,
+            )
+        except BaseException:
+            registration._withdraw_claims(claimed)
+            raise
     served = ServedSet(
         types={spec.slug: spec.resource_type_uri for spec in specs},
         routers=declaration.routers,
@@ -488,10 +500,19 @@ def api(
 
 
 def _build(
-    *, label, api_version, urls_namespace, declaration, specs, ninja_kwargs
+    *,
+    label,
+    api_version,
+    urls_namespace,
+    declaration,
+    specs,
+    ninja_kwargs,
+    claimed=None,
 ) -> ScrudNinjaAPI:
     """`api`'s API, once its specs are checked (and a version's
-    declaration): its types registered, its routers built and mounted."""
+    declaration): its types registered, its routers built and mounted.
+    Each spec registered (its claim standing) is appended to `claimed`,
+    when given."""
     scrud_api = ScrudNinjaAPI(
         urls_namespace=urls_namespace, default_router=ScrudfulRouter(), **ninja_kwargs
     )
@@ -518,6 +539,8 @@ def _build(
     # catalog entries); an unversioned API's as before (`label` None).
     for spec in specs:
         spec.register(label=label)
+        if claimed is not None:
+            claimed.append(spec)
     # Each router is built afresh for each API, a version's for it: ninja
     # 1.7.3 binds a router to each API it is mounted on (cloning its
     # operations), but a router's link closures are its API's (`ctx`), so

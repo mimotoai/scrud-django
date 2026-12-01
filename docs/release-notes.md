@@ -137,10 +137,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `TypeSpec.register()`) is kept for the process, and a later one whose
   representation differs (`registration.representation_differences`: its
   schema, context or indexing policy function, revision, `schema_uri`,
-  `uses_reversion`, `register_service`, media type, ...; and its hooks,
+  `uses_reversion`, media type, ...; not `register_service`, which
+  touches no column of the row; and its hooks,
   except between unversioned registrations alone, below) is
   `ImproperlyConfigured`, naming both registrations and what differs;
-  `api()` refuses it before it registers anything. In 0.18.0 two
+  `api()` refuses it before it registers anything, and an `api()` build
+  that fails after registering its types withdraws their claims (an
+  earlier build's claims stand). In 0.18.0 two
   unversioned registrations of one IRI with different documents (two
   `api()`s, or `api()` beside `json_resource_type`) both built, and the one
   `ResourceType` row held whichever schema registered last: the other API
@@ -162,7 +165,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `versioned-computed-row-churn`).
   Functions are compared by value, as hooks are: the same function, or one
   built again alike (a URLconf imported again), is the same, and so is a
-  `functools.partial` whose function is one by value and whose arguments
+  `functools.partial` whose function is the same by these rules
+  (`functools.partial(SCHEMA.copy)` built again) and whose arguments
   and keywords are the same type-strictly, a built-in method that is the
   same method of the same object (`SCHEMA.copy`), or a callable object of the
   same type that is equal by its own `__eq__` (one without an `__eq__`,

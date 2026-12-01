@@ -1033,10 +1033,13 @@ writes to governed models go through the workflow (see
   stored type's IRI (by an unversioned `api()`, a version, `json_resource_type`
   or `TypeSpec.register()`), and a later one that differs from it
   (`registration.representation_differences`: its hooks, schema or
-  context function, revision, or any other argument it is stored with;
+  context function, revision, or any other argument it is stored with but
+  `register_service`, which touches no column of the row: an API may
+  leave the type out of its service catalog;
   functions compared by value, as hooks are, below, but a document
   function may also be a `functools.partial`, the same when its function
-  is one by value and its arguments and keywords are the same
+  is the same by these rules (`functools.partial(SCHEMA.copy)` built again
+  is) and its arguments and keywords are the same
   type-strictly, or a callable object of one type and equal by its own
   `__eq__`: one without an `__eq__`, built again, is another
   representation, so give it one, or define it once at module level; a
@@ -1059,7 +1062,14 @@ writes to governed models go through the workflow (see
   (Two computed registrations of one IRI are each one's own, follow-up
   `versioned-computed-row-churn`.) `api()` refuses either before it
   registers anything; the same spec built again (a URLconf imported
-  again, or one spec served by several APIs) is accepted. Otherwise each
+  again, or one spec served by several APIs) is accepted. A registration
+  that fails withdraws its claim, and so does an `api()` build that fails
+  after registering its types (a router factory raising, say), so that a
+  corrected one may register another representation; an earlier
+  registration's claim stands. A `ResourceTypeRegistration` constructed
+  directly claims nothing and is not checked: register through a spec
+  (or `json_resource_type` / `computed_resource_type`) to have the
+  check. Otherwise each
   registration would rewrite the one row, and every API would check
   writes against whichever schema came last (a computed type's, which
   also stops the stored type's revision history). `scrud_django.E016`

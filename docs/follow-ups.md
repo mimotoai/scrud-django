@@ -2225,6 +2225,27 @@ a `ValidationError` with the same 400. Test: a model with a
 a key of N+1 characters: the 400 keyed by the name used, nothing
 written, on every backend (SQLite included, where it is stored today).
 
+<a id="versioned-options-direct-register"></a>
+## versioned-options-direct-register: a version's hooks registered directly are not compared with another version's
+
+`core.types.register_type_options(iri, opts, slug=..., label="b")`,
+called directly (not through a `TypeSpec`, which claims the type's
+representation first: `registration.TypeSpec.register`), compares the
+hooks of a stored type with its unversioned registration and with the
+label's own earlier one (`_register_versioned`), but not with another
+label's: after label `"a"` registered other hooks for the same stored IRI,
+label `"b"`'s are recorded without complaint, and a write through `"b"`
+skips `"a"`'s checks. `scrud_django.E016` reports it once both versions
+are routed. Fix: in `_register_versioned`, compare a stored type's hooks
+against the other labels' `_VERSIONED_OPTIONS` for the same IRI (as
+against the unversioned registration), refusing any that differ. Test (in
+`tests/test_versioned_registries.py`, with `_empty_registries`):
+`register_type_options("tests://Direct", TypeOptions(checks=(_deny,)),
+slug="direct", label="a")`, then `register_type_options("tests://Direct",
+TypeOptions(), slug="direct", label="b")`: no error today; it should raise
+`ImproperlyConfigured` naming the IRI and both labels, and leave `("b",
+"tests://Direct")` out of `_VERSIONED_OPTIONS`.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

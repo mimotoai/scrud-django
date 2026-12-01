@@ -2575,3 +2575,387 @@ def test_a_built_in_method_schema_func_built_again_is_the_same(isolated_registri
     finally:
         _reset_version(label)
         _reset_version("built-in-method-other")
+
+
+_PARTIAL_SCHEMA = _schema_named("tests://PartialBuiltInSchema", "name")
+
+
+@pytest.mark.django_db
+def test_a_partial_of_a_built_in_method_built_again_is_the_same(isolated_registries):
+    iri, label = "tests://PartialBuiltInSchema", "partial-built-in"
+
+    def spec():
+        # A URLconf imported again builds its partial again.
+        return registration.json_resource_type_spec(
+            iri,
+            "partial-built-ins",
+            schema_func=functools.partial(_PARTIAL_SCHEMA.copy),
+        )
+
+    for _ in range(2):
+        scrud_django.ninja.api(
+            types=[spec()], ui_types=False, urls_namespace="partial-built-in-u"
+        )
+    try:
+        scrud_django.ninja.api(label=label, types=[spec()], ui_types=False)
+        assert label in versions()
+        # A partial of the same method of another (equal) dict is another
+        # function.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label="partial-built-in-other",
+                types=[
+                    registration.json_resource_type_spec(
+                        iri,
+                        "partial-built-ins",
+                        schema_func=functools.partial(dict(_PARTIAL_SCHEMA).copy),
+                    )
+                ],
+                ui_types=False,
+            )
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+        _reset_version("partial-built-in-other")
+
+
+def _schema_whatever(iri, marker):
+    """A schema that requires ``name``, whatever `marker` is."""
+    return _schema_named(iri, "name")
+
+
+def _self_referring():
+    loop = []
+    loop.append(loop)
+    return loop
+
+
+@pytest.mark.django_db
+def test_a_partial_referring_to_itself_is_another_representation(
+    isolated_registries,
+):
+    iri, label = "tests://SelfReferringPartial", "self-referring-partial"
+
+    def spec():
+        return _hooked_spec(
+            iri,
+            "self-referring",
+            functools.partial(_schema_whatever, iri, _self_referring()),
+        )
+
+    scrud_django.ninja.api(label=label, types=[spec()], ui_types=False)
+    try:
+        # Not the same (fails closed), rather than a RecursionError escaping
+        # the URLconf's import.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(label=label, types=[spec()], ui_types=False)
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_partial_with_an_equal_but_other_typed_argument_is_refused(
+    isolated_registries,
+):
+    iri, label = "tests://PartialOtherTypedArgument", "partial-other-typed"
+    scrud_django.ninja.api(
+        label=label,
+        types=[_hooked_spec(iri, "typed", functools.partial(_schema_whatever, iri, 1))],
+        ui_types=False,
+    )
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[
+                    _hooked_spec(
+                        iri, "typed", functools.partial(_schema_whatever, iri, True)
+                    )
+                ],
+                ui_types=False,
+            )
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+
+
+def _plain_schema():
+    return _schema_named("tests://PartialAgainstFunction", "name")
+
+
+@pytest.mark.django_db
+def test_a_partial_and_a_plain_function_are_two_representations(
+    isolated_registries,
+):
+    iri = "tests://PartialAgainstFunction"
+    for label, first, second in (
+        ("partial-first", functools.partial(_plain_schema), _plain_schema),
+        ("function-first", _plain_schema, functools.partial(_plain_schema)),
+    ):
+        scrud_django.ninja.api(
+            label=label, types=[_hooked_spec(iri, "mixed", first)], ui_types=False
+        )
+        try:
+            with pytest.raises(ImproperlyConfigured) as raised:
+                scrud_django.ninja.api(
+                    label=label,
+                    types=[_hooked_spec(iri, "mixed", second)],
+                    ui_types=False,
+                )
+            assert "schema_func" in str(raised.value)
+        finally:
+            _reset_version(label)
+
+
+class _AgreeableSchema:
+    """A callable schema_func object equal to any agreeable object, of
+    either class."""
+
+    def __call__(self):
+        return _schema_named("tests://AgreeableSchemas", "name")
+
+    def __eq__(self, other):
+        return isinstance(other, _AgreeableSchema | _OtherAgreeableSchema)
+
+    __hash__ = None
+
+
+class _OtherAgreeableSchema:
+    """Another class of `_AgreeableSchema`'s behaviour (not a subclass)."""
+
+    __call__ = _AgreeableSchema.__call__
+    __eq__ = _AgreeableSchema.__eq__
+    __hash__ = None
+
+
+@pytest.mark.django_db
+def test_equal_callable_objects_of_two_classes_are_two_representations(
+    isolated_registries,
+):
+    iri, label = "tests://AgreeableSchemas", "agreeable-schemas"
+    assert _AgreeableSchema() == _OtherAgreeableSchema()
+    assert _OtherAgreeableSchema() == _AgreeableSchema()
+    scrud_django.ninja.api(
+        label=label,
+        types=[_hooked_spec(iri, "agreeable", _AgreeableSchema())],
+        ui_types=False,
+    )
+    try:
+        # Of its own class, equal: the same.
+        scrud_django.ninja.api(
+            label=label,
+            types=[_hooked_spec(iri, "agreeable", _AgreeableSchema())],
+            ui_types=False,
+        )
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[_hooked_spec(iri, "agreeable", _OtherAgreeableSchema())],
+                ui_types=False,
+            )
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+
+
+def _register_service_schema():
+    return _schema_named("tests://RegisterService", "name")
+
+
+def _register_service_spec(iri, slug, **arguments):
+    return registration.json_resource_type_spec(
+        iri, slug, schema_func=_register_service_schema, **arguments
+    )
+
+
+@pytest.mark.django_db
+def test_a_version_may_leave_a_type_out_of_its_catalog(isolated_registries):
+    iri, label = "tests://RegisterService", "register-service-off"
+    scrud_django.ninja.api(
+        types=[_register_service_spec(iri, "in-catalog")],
+        ui_types=False,
+        urls_namespace="register-service-u",
+    )
+    try:
+        # `register_service` touches no ResourceType field: it is no part
+        # of the type's representation.
+        scrud_django.ninja.api(
+            label=label,
+            types=[_register_service_spec(iri, "in-catalog", register_service=False)],
+            ui_types=False,
+        )
+        assert label in versions()
+        assert iri not in services.versioned.get(label, {})
+        # And the other way round, unversioned after a version.
+        other_iri = "tests://RegisterServiceOtherWay"
+        scrud_django.ninja.api(
+            label="register-service-on",
+            types=[_register_service_spec(other_iri, "other-way")],
+            ui_types=False,
+        )
+        scrud_django.ninja.api(
+            types=[
+                _register_service_spec(other_iri, "other-way", register_service=False)
+            ],
+            ui_types=False,
+            urls_namespace="register-service-other-u",
+        )
+    finally:
+        _reset_version(label)
+        _reset_version("register-service-on")
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_a_drf_type_left_out_of_the_catalog_beside_a_ninja_spec(isolated_registries):
+    iri, label = "tests://DrfRegisterService", "drf-register-service"
+    registration.json_resource_type(
+        iri,
+        "drf-out-of-catalog",
+        schema_func=_register_service_schema,
+        register_service=False,
+    )
+    try:
+        scrud_django.ninja.api(
+            types=[_register_service_spec(iri, "drf-out-of-catalog")],
+            ui_types=False,
+            urls_namespace="drf-register-service-u",
+        )
+        scrud_django.ninja.api(
+            label=label,
+            types=[_register_service_spec(iri, "drf-out-of-catalog")],
+            ui_types=False,
+        )
+        assert label in versions()
+    finally:
+        _reset_version(label)
+
+
+def _failing_factory(ctx):
+    raise RuntimeError("the router factory fails")
+
+
+@pytest.mark.django_db
+def test_a_failed_unversioned_build_leaves_no_claim(isolated_registries):
+    iri = "tests://FailedUnversionedBuild"
+    with pytest.raises(RuntimeError, match="the router factory fails"):
+        scrud_django.ninja.api(
+            types=[_named_spec(iri, "failed-builds", "name")],
+            routers={"boom/": _failing_factory},
+            ui_types=False,
+            urls_namespace="failed-unversioned-a",
+        )
+    assert iri not in registration._REPRESENTATIONS
+    # Corrected, with another schema: built.
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "failed-builds", "title")],
+        ui_types=False,
+        urls_namespace="failed-unversioned-b",
+    )
+    assert _stored_required(iri) == ["title"]
+
+
+@pytest.mark.django_db
+def test_a_failed_unversioned_build_keeps_an_earlier_builds_claim(
+    isolated_registries,
+):
+    iri, label = "tests://FailedAfterBuilt", "failed-after-built"
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "built-first", "name")],
+        ui_types=False,
+        urls_namespace="failed-after-built-a",
+    )
+    with pytest.raises(RuntimeError, match="the router factory fails"):
+        scrud_django.ninja.api(
+            types=[_named_spec(iri, "built-first", "name")],
+            routers={"boom/": _failing_factory},
+            ui_types=False,
+            urls_namespace="failed-after-built-b",
+        )
+    entry = registration._REPRESENTATIONS[iri]
+    assert list(entry.registrants) == [None]
+    assert entry.claims[None] == 1
+    # The earlier build's claim stands: another schema is refused.
+    try:
+        with pytest.raises(ImproperlyConfigured):
+            scrud_django.ninja.api(
+                label=label,
+                types=[_named_spec(iri, "built-first", "title")],
+                ui_types=False,
+            )
+    finally:
+        _reset_version(label)
+    assert _stored_required(iri) == ["name"]
+
+
+def _failing_urls(slug):
+    raise RuntimeError("its routes fail")
+
+
+@pytest.mark.django_db
+def test_a_failed_registration_withdraws_its_claim(isolated_registries):
+    for iri, label in (
+        ("tests://FailedRegistration", None),
+        ("tests://FailedVersionedRegistration", "failed-registration"),
+    ):
+        try:
+            with pytest.raises(RuntimeError, match="its routes fail"):
+                _named_spec(iri, "failing", "name").register(
+                    urls_func=_failing_urls, label=label
+                )
+            assert iri not in registration._REPRESENTATIONS
+            # Another representation registers.
+            _named_spec(iri, "failing", "title").register(label=label)
+            assert _stored_required(iri) == ["title"]
+            assert list(registration._REPRESENTATIONS[iri].registrants) == [label]
+        finally:
+            if label is not None:
+                _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_an_unversioned_api_refused_registers_none_of_its_types(
+    isolated_registries,
+):
+    ok_iri = "tests://RefusedBesideOk"
+    conflicting_iri = "tests://RefusedConflicting"
+    scrud_django.ninja.api(
+        types=[_named_spec(conflicting_iri, "conflicting", "name")],
+        ui_types=False,
+        urls_namespace="refused-beside-ok-a",
+    )
+    with pytest.raises(ImproperlyConfigured):
+        scrud_django.ninja.api(
+            types=[
+                _named_spec(ok_iri, "ok", "name"),
+                _named_spec(conflicting_iri, "conflicting", "title"),
+            ],
+            ui_types=False,
+            urls_namespace="refused-beside-ok-b",
+        )
+    assert ok_iri not in types._OPTIONS
+    assert ok_iri not in registration._REPRESENTATIONS
+    assert not ResourceType.objects.filter(type_uri=ok_iri).exists()
+    assert _stored_required(conflicting_iri) == ["name"]
+
+
+@pytest.mark.django_db
+def test_a_failed_build_forgets_its_documents():
+    iri, label = "tests://FailedBuildDocuments", "failed-build-documents"
+
+    def documenting(ctx):
+        ctx.register_documents(iri, schema={"type": "object"})
+        raise RuntimeError("after its documents")
+
+    try:
+        with pytest.raises(RuntimeError, match="after its documents"):
+            scrud_django.ninja.api(
+                label=label,
+                types=[],
+                routers={"documented/": documenting},
+                ui_types=False,
+            )
+        assert label not in documents.versions_documents(iri)
+    finally:
+        _reset_version(label)
