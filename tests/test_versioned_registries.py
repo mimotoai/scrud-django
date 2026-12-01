@@ -1967,6 +1967,143 @@ def test_a_label_declared_again_cannot_store_another_representation(
         _reset_version(label)
 
 
+def _schema_named(iri, required):
+    return {
+        "$id": iri,
+        "type": "object",
+        "properties": {required: {"type": "string"}},
+        "required": [required],
+    }
+
+
+class _EqualSchema:
+    """A callable schema_func object that compares by its arguments."""
+
+    def __init__(self, iri, required):
+        self.args = (iri, required)
+
+    def __call__(self):
+        return _schema_named(*self.args)
+
+    def __eq__(self, other):
+        return type(other) is type(self) and other.args == self.args
+
+    __hash__ = None
+
+
+class _IdentitySchema:
+    """A callable schema_func object with no __eq__ of its own."""
+
+    def __init__(self, iri, required):
+        self.args = (iri, required)
+
+    def __call__(self):
+        return _schema_named(*self.args)
+
+
+def _hooked_spec(iri, slug, schema_func):
+    return registration.json_resource_type_spec(iri, slug, schema_func=schema_func)
+
+
+@pytest.mark.django_db
+def test_a_partial_schema_func_built_again_is_the_same_representation(
+    isolated_registries,
+):
+    iri, label = "tests://PartialRepresentation", "partial-rep"
+    scrud_django.ninja.api(
+        label=label,
+        types=[
+            _hooked_spec(iri, "partials", functools.partial(_schema_named, iri, "name"))
+        ],
+        ui_types=False,
+    )
+    try:
+        # A URLconf imported again builds its partials again.
+        scrud_django.ninja.api(
+            label=label,
+            types=[
+                _hooked_spec(
+                    iri, "partials", functools.partial(_schema_named, iri, "name")
+                )
+            ],
+            ui_types=False,
+        )
+        assert _stored_required(iri) == ["name"]
+        # Another argument is another representation.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[
+                    _hooked_spec(
+                        iri, "partials", functools.partial(_schema_named, iri, "title")
+                    )
+                ],
+                ui_types=False,
+            )
+        assert "schema_func" in str(raised.value)
+        # Another keyword, another function, and a type-different argument
+        # too.
+        for other in (
+            functools.partial(_schema_named, iri, required="name"),
+            functools.partial(_schema_named, iri, 1),
+            functools.partial(lambda *a: _schema_named(*a), iri, "name"),
+        ):
+            with pytest.raises(ImproperlyConfigured):
+                scrud_django.ninja.api(
+                    label=label,
+                    types=[_hooked_spec(iri, "partials", other)],
+                    ui_types=False,
+                )
+        assert _stored_required(iri) == ["name"]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_callable_object_schema_func_is_the_same_only_when_equal(
+    isolated_registries,
+):
+    iri, label = "tests://CallableObjectRepresentation", "callable-rep"
+    scrud_django.ninja.api(
+        label=label,
+        types=[_hooked_spec(iri, "objects", _EqualSchema(iri, "name"))],
+        ui_types=False,
+    )
+    try:
+        scrud_django.ninja.api(
+            label=label,
+            types=[_hooked_spec(iri, "objects", _EqualSchema(iri, "name"))],
+            ui_types=False,
+        )
+        with pytest.raises(ImproperlyConfigured):
+            scrud_django.ninja.api(
+                label=label,
+                types=[_hooked_spec(iri, "objects", _EqualSchema(iri, "title"))],
+                ui_types=False,
+            )
+        assert _stored_required(iri) == ["name"]
+    finally:
+        _reset_version(label)
+
+    # Without an __eq__, an object built again is another representation.
+    iri, label = "tests://CallableIdentityRepresentation", "callable-id-rep"
+    scrud_django.ninja.api(
+        label=label,
+        types=[_hooked_spec(iri, "objects", _IdentitySchema(iri, "name"))],
+        ui_types=False,
+    )
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[_hooked_spec(iri, "objects", _IdentitySchema(iri, "name"))],
+                ui_types=False,
+            )
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+
+
 @pytest.mark.django_db
 def test_two_versions_cannot_store_two_representations(isolated_registries):
     iri = "tests://OneVersionsRepresentation"

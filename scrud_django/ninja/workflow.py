@@ -339,7 +339,8 @@ class ModelWorkflow:
            stored row of another key, inserted an instance of another
            model, a subclass included, or wrote without sending
            ``post_save``, as a queryset ``update`` or ``bulk_create`` does,
-           even at the key `values` names). That check sees the workflow model's own
+           even at the key `values` names). That check sees the workflow
+           model's own
            row only, not an ancestor row a multi-table save updates (Django
            sends no signal for it): a route's `save` must not set a parent
            link itself (follow-up ``checked-create-mti-parent-race``). A

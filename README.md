@@ -563,7 +563,8 @@ def destroy_article(request, pk: str, obj):
   would update the ancestor's row. Naming `pk` also names each parent's
   key Django's `Model.pk` setter sets (a parent whose link is not the
   primary key: a child with a primary key of its own, or a second
-  parent), each refused or looked up on its own model. A key the database assigns (the
+  parent), each refused or looked up on its own model. A key the
+  database assigns (the
   model's primary key, or its multi-table root ancestor's, is an
   `AutoField`, `BigAutoField` or `SmallAutoField`) is refused, stored or
   free, before any lookup and before the workflow check reads the
@@ -1012,7 +1013,12 @@ writes to governed models go through the workflow (see
   or `TypeSpec.register()`), and a later one that differs from it
   (`registration.representation_differences`: its hooks, schema or
   context function, revision, or any other argument it is stored with;
-  functions compared by value, as hooks are, below) is
+  functions compared by value, as hooks are, below, but a document
+  function may also be a `functools.partial`, the same when its function
+  is one by value and its arguments and keywords are the same
+  type-strictly, or a callable object of one type and equal by its own
+  `__eq__`: one without an `__eq__`, built again, is another
+  representation, so give it one, or define it once at module level) is
   `ImproperlyConfigured`, naming both registrations and what differs, in
   either order and whoever registers it: an unversioned API and a
   version, two versions, a label declared again, or two unversioned APIs

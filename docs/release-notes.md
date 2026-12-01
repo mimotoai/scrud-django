@@ -94,7 +94,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   another value than the stored row's (`None` included) now gets
   `RequestFieldsInvalidError` (400, its `errors` keyed by the name used,
   "A key cannot be changed."), and one naming a key value the field
-  cannot take the same 400 as a create (`"Not a valid primary key."`),
+  cannot take the same 400 as a create (`"Not a valid primary key."`; an
+  own-primary-key child's update echoing `pk` gets that message or "A key
+  cannot be changed.", depending on whether its value parses as the
+  parent key's type),
   where 0.18.0's `save_checked` saved another parent's row (see Fixed
   (Security)), refused after the save with scoped-rbac's
   `PrimaryKeyChanged` (also a 400, for the model's own primary key: now
@@ -126,8 +129,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   checked writes against it (valid bodies got 400), and each process start
   rewrote the row. Such an app is now refused at its URLconf's import.
   Functions are compared by value, as hooks are: the same function, or one
-  built again alike (a URLconf imported again), is the same; two separately
-  written functions returning the same document (two lambdas) are not. So
+  built again alike (a URLconf imported again), is the same, and so is a
+  `functools.partial` whose function is one by value and whose arguments
+  and keywords are the same type-strictly, or a callable object of the
+  same type that is equal by its own `__eq__` (one without an `__eq__`,
+  built again, is another representation); two separately written
+  functions returning the same document (two lambdas) are not. Hooks keep
+  their own rule, which accepts neither a partial nor a callable object. So
   build every registration of a type from one spec, or from the same
   module-level functions, or give the other representation a type IRI of
   its own. Between unversioned registrations alone, hooks keep their

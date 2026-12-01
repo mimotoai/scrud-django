@@ -2193,6 +2193,14 @@ with a `CompositePrimaryKey` and a create naming a stored row's key as
 `pk` and by its fields: the 400 under each, nothing written (Django 5.2
 or later only).
 
+On update, a composite `pk` echoed back as a JSON list (JSON has no
+tuple) compares unequal to the stored tuple, so an update echoing the
+row's own key likely gets a false 400 ("A key cannot be changed."); and
+a member field changed on update is caught only after the save, by
+scoped-rbac's `PrimaryKeyChanged`, not before it. Test: an update of a
+composite-key row echoing its `pk` as a list (expected: accepted), and
+one changing a member field (expected: the 400 before the save).
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

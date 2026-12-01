@@ -26,6 +26,7 @@ from scrud_django.core.types import (
     TypeOptions,
     _same_hook_code,
     _same_hooks,
+    _same_value,
     mark_route,
     note_type_slug,
     register_type_options,
@@ -1349,9 +1350,34 @@ _ABSENT = object()
 
 
 def _same_argument(value, other) -> bool:
-    if callable(value) and callable(other):
-        return _same_hook_code(value, other)
-    return value == other
+    """Whether two arguments a type is stored with are one. Functions are
+    one by `_same_hook_code`; two ``functools.partial`` objects, when their
+    functions are one that way and their arguments and keywords are the
+    same type-strictly (`_same_value`: a URLconf imported again builds
+    equal partials); any other callable object, when it is of the same type
+    and equal by its own ``__eq__`` (an object with none, built again, is
+    another representation). Fails closed: anything unsure is different."""
+    if not (callable(value) and callable(other)):
+        return value == other
+    if isinstance(value, functools.partial) or isinstance(other, functools.partial):
+        return (
+            type(value) is type(other)
+            and _same_hook_code(value.func, other.func)
+            and _same_value(value.args, other.args)
+            and _same_value(value.keywords, other.keywords)
+        )
+    if _same_hook_code(value, other):
+        return True
+    if (
+        type(value) is not type(other)
+        or getattr(value, "__code__", None) is not None
+        or getattr(value, "__self__", None) is not None
+    ):
+        return False
+    try:
+        return bool(value == other)
+    except Exception:  # an exotic __eq__: not the same
+        return False
 
 
 @dataclass
