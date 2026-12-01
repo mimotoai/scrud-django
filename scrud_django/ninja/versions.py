@@ -381,7 +381,11 @@ def representation_conflicts(served: Mapping[str, Iterable[TypeSpec]]) -> list[s
     whose kind differs from the first version's: every version's
     registration writes its documents into the one ``ResourceType`` row of
     the IRI, so the stored type's writes would be checked against the
-    computed type's schema."""
+    computed type's schema. (A stored type's spec differing between
+    versions is refused when it is registered,
+    ``scrud_django.registration.TypeSpec.register``: this sees it only
+    should that check have been bypassed. The kind is not compared
+    there.)"""
     first_kind: dict[str, tuple[str, str]] = {}
     first: dict[str, tuple[str, TypeSpec]] = {}
     problems = []

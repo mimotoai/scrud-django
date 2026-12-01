@@ -5,9 +5,10 @@ a computed type's ``compute`` included), its slug and route names
 several versions, even under different slugs (v1's ``todo-lists`` is v2's
 ``todo-items``), while its ``ResourceType`` row keeps the first slug it was
 registered with. A versioned registration leaves the unversioned registries
-untouched. A stored type served by several versions with different specs
-is ``scrud_django.E016``; served by a version and an unversioned API with
-different hooks, it is ``ImproperlyConfigured``. Inside a version, a
+untouched. A stored type has one representation in the process: a spec
+differing from the first registered for its IRI (unversioned, by a
+version, or by a label declared again) is ``ImproperlyConfigured``, and
+``scrud_django.E016`` reports versions built with that check bypassed. Inside a version, a
 lookup reads that version's registrations, then the unversioned ones,
 never another version's, and never answers with no hooks. A label's
 declaration is fixed for the process: declared again otherwise (a second
@@ -355,18 +356,53 @@ def test_a_stored_type_served_with_different_specs_is_a_conflict():
     )
 
 
+def _forget_drift():
+    """`tests.version_drift_urls` and its versions forgotten, so that it is
+    imported, and its versions built, afresh."""
+    for label in ("drift-a", "drift-b"):
+        _reset_version(label)
+    sys.modules.pop("tests.version_drift_urls", None)
+
+
+@pytest.mark.django_db
+def test_versions_whose_stored_spec_drifts_are_refused_when_registered():
+    # The registration refuses the drifting version (`TypeSpec.register`,
+    # ``api()``) before E016 could see it: drift-b's first build declares
+    # nothing.
+    _forget_drift()
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            importlib.import_module("tests.version_drift_urls")
+        message = str(raised.value)
+        assert FOLDER in message and "'drift-b'" in message, message
+        assert "options" in message, message
+        assert "drift-b" not in versions()
+    finally:
+        _forget_drift()
+
+
 @pytest.mark.django_db
 @pytest.mark.urls("tests.version_drift_urls")
-def test_a_stored_type_whose_spec_drifts_between_versions_is_an_error():
-    errors = check_stored_type_versions(None)
-    assert [e.id for e in errors] == ["scrud_django.E016"], errors
-    (error,) = errors
-    assert error.is_serious(), error
-    assert FOLDER in error.msg, error.msg
-    assert "'drift-a'" in error.msg and "'drift-b'" in error.msg, error.msg
-    assert "options" in error.msg, error.msg
-    ran = checks.run_checks(tags=[checks.Tags.urls])
-    assert "scrud_django.E016" in {message.id for message in ran}, ran
+def test_a_stored_type_whose_spec_drifts_between_versions_is_an_error(monkeypatch):
+    # The registration refuses these versions (above); E016 still reports
+    # versions served so, as they would be were the registration's check
+    # bypassed.
+    _forget_drift()
+    monkeypatch.setattr(
+        registration, "_refuse_other_representation", lambda spec, label: None
+    )
+    try:
+        errors = check_stored_type_versions(None)
+        assert [e.id for e in errors] == ["scrud_django.E016"], errors
+        (error,) = errors
+        assert error.is_serious(), error
+        assert FOLDER in error.msg, error.msg
+        assert "'drift-a'" in error.msg and "'drift-b'" in error.msg, error.msg
+        assert "options" in error.msg, error.msg
+        ran = checks.run_checks(tags=[checks.Tags.urls])
+        assert "scrud_django.E016" in {message.id for message in ran}, ran
+    finally:
+        _forget_drift()
 
 
 def test_a_type_served_stored_by_one_version_and_computed_by_another_is_a_conflict():
@@ -415,6 +451,7 @@ def test_with_slug_copies_the_spec_under_another_slug():
 
 def _empty_registries(monkeypatch):
     """`scrud_django.core.types`' registries, unversioned and versioned,
+    and the stored types' representations (`registration._REPRESENTATIONS`)
     empty for the test and restored after it."""
     for name in (
         "_OPTIONS",
@@ -425,6 +462,7 @@ def _empty_registries(monkeypatch):
         "_VERSIONED_IRI_SLUGS",
     ):
         monkeypatch.setattr(types, name, {})
+    monkeypatch.setattr(registration, "_REPRESENTATIONS", {})
 
 
 def _deny(request, resource_type, body, context):
@@ -1718,3 +1756,235 @@ def test_a_version_built_again_with_an_equal_but_other_typed_guard_is_refused():
         build(1)
     finally:
         _reset_version(label)
+
+
+def _named_spec(iri, slug, required, **hooks):
+    """A stored type's spec whose schema requires the field `required`,
+    with `hooks` (``checks``, ...): each call builds a new, equal
+    ``schema_func`` (as a URLconf imported again builds its spec again)."""
+    schema = {
+        "$id": iri,
+        "type": "object",
+        "properties": {required: {"type": "string"}},
+        "required": [required],
+    }
+    return registration.json_resource_type_spec(
+        iri, slug, schema_func=lambda: schema, **hooks
+    )
+
+
+def _stored_required(iri):
+    """The fields the stored schema of the type `iri` requires."""
+    return ResourceType.objects.get(type_uri=iri).schema.content["required"]
+
+
+@pytest.fixture
+def isolated_registries(monkeypatch):
+    """The type registries (`_empty_registries`) and the unversioned
+    service catalog, restored after the test, so that its unversioned
+    registrations are its own."""
+    _empty_registries(monkeypatch)
+    monkeypatch.setattr(services, "services", dict(services.services))
+
+
+@pytest.mark.django_db
+def test_a_version_cannot_store_another_representation_of_an_unversioned_type(
+    isolated_registries,
+):
+    iri, label = "tests://OneRepresentation", "one-rep"
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "reps", "name")],
+        ui_types=False,
+        urls_namespace="one-rep-unversioned",
+    )
+    try:
+        # The version's spec requires another field: the one row would hold
+        # whichever schema registered last, and the other API would check
+        # writes against it.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[_named_spec(iri, "reps", "title")],
+                ui_types=False,
+            )
+        message = str(raised.value)
+        assert iri in message and "'one-rep'" in message, message
+        assert "unversioned" in message and "'reps'" in message, message
+        assert "schema_func" in message, message
+        # Refused before anything of it was registered.
+        assert label not in versions()
+        assert (label, iri) not in types._VERSIONED_OPTIONS
+        assert label not in services.versioned
+        assert _stored_required(iri) == ["name"]
+        # The same representation (built again, under a slug of its own)
+        # builds.
+        scrud_django.ninja.api(
+            label=label,
+            types=[_named_spec(iri, "reprs", "name")],
+            ui_types=False,
+        )
+        assert slug_for(iri, label=label) == "reprs"
+        assert _stored_required(iri) == ["name"]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_an_unversioned_api_cannot_store_another_representation_of_a_version(
+    isolated_registries,
+):
+    iri, label = "tests://OneRepresentationFirst", "one-rep-first"
+    scrud_django.ninja.api(
+        label=label, types=[_named_spec(iri, "reps", "name")], ui_types=False
+    )
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                types=[_named_spec(iri, "reps", "title")],
+                ui_types=False,
+                urls_namespace="one-rep-first-unversioned",
+            )
+        message = str(raised.value)
+        assert iri in message and "'one-rep-first'" in message, message
+        assert "unversioned" in message and "schema_func" in message, message
+        assert iri not in types._OPTIONS
+        assert iri not in services.services
+        assert _stored_required(iri) == ["name"]
+        # Through `TypeSpec.register` too, and nothing of it recorded.
+        with pytest.raises(ImproperlyConfigured):
+            _named_spec(iri, "reps", "title").register()
+        assert iri not in types._OPTIONS
+        assert _stored_required(iri) == ["name"]
+        # The same spec served unversioned too builds.
+        scrud_django.ninja.api(
+            types=[_named_spec(iri, "reps", "name")],
+            ui_types=False,
+            urls_namespace="one-rep-first-unversioned",
+        )
+        assert iri in types._OPTIONS
+        assert _stored_required(iri) == ["name"]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_two_unversioned_apis_cannot_store_two_representations(
+    isolated_registries,
+):
+    iri = "tests://OneUnversionedRepresentation"
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "reps", "name")],
+        ui_types=False,
+        urls_namespace="one-rep-a",
+    )
+    options = types._OPTIONS[iri]
+    for slug in ("reps", "others"):
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                types=[_named_spec(iri, slug, "title")],
+                ui_types=False,
+                urls_namespace="one-rep-b",
+            )
+        message = str(raised.value)
+        assert iri in message and "schema_func" in message, message
+        assert types._OPTIONS[iri] is options
+        assert _stored_required(iri) == ["name"]
+    # Built again alike (a URLconf imported again), it builds.
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "reps", "name")],
+        ui_types=False,
+        urls_namespace="one-rep-a",
+    )
+    assert _stored_required(iri) == ["name"]
+    # Among unversioned registrations alone, hooks keep their own rules:
+    # the same slug replaces them (`register_type_options`, with a
+    # warning), and a version then brings the hooks in force.
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "reps", "name", checks=(_deny,))],
+        ui_types=False,
+        urls_namespace="one-rep-a",
+    )
+    assert type_options(iri, label=None).checks == (_deny,)
+    label = "one-rep-hooks"
+    try:
+        with pytest.raises(ImproperlyConfigured):
+            scrud_django.ninja.api(
+                label=label, types=[_named_spec(iri, "reps", "name")], ui_types=False
+            )
+        scrud_django.ninja.api(
+            label=label,
+            types=[_named_spec(iri, "reps", "name", checks=(_deny,))],
+            ui_types=False,
+        )
+        # Once a version serves it, the unversioned hooks are fixed too.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                types=[_named_spec(iri, "reps", "name")],
+                ui_types=False,
+                urls_namespace="one-rep-a",
+            )
+        assert f"'{label}'" in str(raised.value), raised.value
+        assert type_options(iri, label=None).checks == (_deny,)
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_label_declared_again_cannot_store_another_representation(
+    isolated_registries,
+):
+    iri, label = "tests://OneLabelRepresentation", "one-rep-label"
+    scrud_django.ninja.api(
+        label=label, types=[_named_spec(iri, "reps", "name")], ui_types=False
+    )
+    try:
+        options = types._VERSIONED_OPTIONS[(label, iri)]
+        catalog = dict(services.versioned[label])
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label, types=[_named_spec(iri, "reps", "title")], ui_types=False
+            )
+        message = str(raised.value)
+        assert iri in message and f"'{label}'" in message, message
+        assert "schema_func" in message, message
+        # The label's first declaration stands, whole.
+        assert label in versions()
+        assert types._VERSIONED_OPTIONS[(label, iri)] is options
+        assert services.versioned[label] == catalog
+        assert _stored_required(iri) == ["name"]
+        # Declared again alike (its URLconf imported again), it builds.
+        scrud_django.ninja.api(
+            label=label, types=[_named_spec(iri, "reps", "name")], ui_types=False
+        )
+        assert _stored_required(iri) == ["name"]
+        # A test's reset forgets the label's representation with it.
+        _reset_version(label)
+        scrud_django.ninja.api(
+            label=label, types=[_named_spec(iri, "reps", "title")], ui_types=False
+        )
+        assert _stored_required(iri) == ["title"]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_two_versions_cannot_store_two_representations(isolated_registries):
+    iri = "tests://OneVersionsRepresentation"
+    try:
+        scrud_django.ninja.api(
+            label="one-rep-v1", types=[_named_spec(iri, "reps", "name")], ui_types=False
+        )
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label="one-rep-v2",
+                types=[_named_spec(iri, "items", "title")],
+                ui_types=False,
+            )
+        message = str(raised.value)
+        assert "'one-rep-v1'" in message and "'one-rep-v2'" in message, message
+        assert "schema_func" in message, message
+        assert "one-rep-v2" not in versions()
+        assert _stored_required(iri) == ["name"]
+    finally:
+        _reset_version("one-rep-v1")
+        _reset_version("one-rep-v2")

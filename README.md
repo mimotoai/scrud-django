@@ -790,8 +790,9 @@ urlpatterns = [
   (the same types under the same slugs, the same router prefixes and the
   same namespace: a URLconf imported twice, or a second URLconf routing
   the same version) registers it again in place; with another served set,
-  another namespace, deprecation or OpenAPI `version`, or other hooks or
-  workflow state for a type or model it serves (a governed model's
+  another namespace, deprecation or OpenAPI `version`, or another spec
+  (hooks, schema or context function, ...) or workflow state for a type or
+  model it serves (a governed model's
   `contexts_for` and `state_of` compared by the same by-value rule as
   hooks, below, so an inline lambda built again alike is the same), it is
   `ImproperlyConfigured`. A first build that fails declares nothing. A
@@ -923,8 +924,10 @@ serve wrongly (each an Error, except the Warning `W011`; all with Django's
   (`ImproperlyConfigured` from `api()`), so E015 reports only what involves
   an own-model router's prefix; an IRI a router serves is not seen (follow-up
   `versioned-e015-own-model-iris`);
-* `scrud_django.E016`: a stored type served by versions with different specs,
-  or its IRI served as a computed type by another version;
+* `scrud_django.E016`: a stored type served by versions with different specs
+  (which the registration already refuses, `ImproperlyConfigured`: see
+  "Same resource, same rules"), or its IRI served as a computed type by
+  another version;
 * `scrud_django.E017`: an own model governed by versions with different
   states (below);
 * `scrud_django.E018`: a type whose versions place `rbac_context`
@@ -987,10 +990,28 @@ writes to governed models go through the workflow (see
 ### Same resource, same rules
 
 * **A stored type has one representation.** Its row stores one schema and
-  one JSON-LD context, so every version that serves it uses the same spec:
-  a version may include it, omit it, or serve it under a slug of its own
-  (`spec.with_slug("todo-items")`), nothing else (`scrud_django.E016`, which
-  also refuses a computed type under its IRI in another version). Its
+  one JSON-LD context, so every API that serves it, unversioned or a
+  version, uses the same spec: a version may include it, omit it, or
+  serve it under a slug of its own (`spec.with_slug("todo-items")`),
+  nothing else. The process keeps the first spec registered for each
+  stored type's IRI (by an unversioned `api()`, a version, `json_resource_type`
+  or `TypeSpec.register()`), and a later one that differs from it
+  (`registration.representation_differences`: its hooks, schema or
+  context function, revision, or any other argument it is stored with;
+  functions compared by value, as hooks are, below) is
+  `ImproperlyConfigured`, naming both registrations and what differs, in
+  either order and whoever registers it: an unversioned API and a
+  version, two versions, a label declared again, or two unversioned APIs
+  (whose hooks alone keep their own rules: under the same slug, a second
+  unversioned registration replaces them, with a warning, while no
+  version serves the type). `api()` refuses it before it registers
+  anything; the same spec built again (a URLconf imported again, or one
+  spec served by several APIs) is accepted. Otherwise each registration
+  would rewrite the one row, and every API would check writes against
+  whichever schema came last. `scrud_django.E016` reports the same
+  between the versions a URLconf routes, should the registration have
+  been bypassed, and a computed type under the IRI in another version,
+  which the registration does not compare. Its
   `ResourceType` row keeps the slug of the first version that registered
   it; a version's routing never reads the row's `ResourceType.slug`
   column (a built-in type's slug aside): it finds the row by the type's
@@ -1002,7 +1023,7 @@ writes to governed models go through the workflow (see
   brings the very same hooks (its `TypeOptions`): otherwise the later of
   the two registrations, in either order, is `ImproperlyConfigured` naming
   both, and nothing of it is recorded. The versions of a stored type agree
-  with each other in the same way (`scrud_django.E016`). Hooks are
+  with each other in the same way (its representation, above). Hooks are
   compared by value, so a URLconf imported again, which builds new
   closures, is accepted: the same code, the same closed-over values and
   defaults, and for a hook bound to an object (a bound method) the same

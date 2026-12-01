@@ -152,9 +152,13 @@ differing across versions), `E018` (`rbac_context` placed differently in
 the schemas versions generate for a type; a document callable raising a
 database error when it calls it is the Warning `W011`) and `E019` (a version's type
 routes that do not reverse in its namespace) cover versions, all with
-`Tags.urls`; a stored type registered both unversioned and by a version
-must carry the same hooks in both (`ImproperlyConfigured`), and inside a
-version no lookup answers from another version's registries. The UI
+`Tags.urls`; a stored type has one representation (spec) in the process,
+unversioned or by any version: one differing from the first registered
+for its IRI is `ImproperlyConfigured` (`registration.TypeSpec.register`,
+`check_representations`, before `api()` registers anything; between
+unversioned registrations alone hooks keep `register_type_options`'
+rules), and inside a version no lookup answers from another version's
+registries. The UI
 binds to one version, `SCRUD_UI["API_VERSION"]`
 (`scrud_django/ui/conf.py`), and `scrud_django_ui.E003` reports when it
 cannot (a label naming no version routed once, a `SCRUD_UI` that is not a

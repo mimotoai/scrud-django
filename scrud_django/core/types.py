@@ -476,9 +476,11 @@ def register_type_options(
     (`_same_hook_code`: the same by name, by the values they close over and
     default to, and by their code; ``ImproperlyConfigured`` naming both
     otherwise, and nothing recorded): a write through one would skip the
-    other's checks, as through two slugs above. Versions are compared with
-    each other by ``scrud_django.E016``. A computed type is each version's
-    own."""
+    other's checks, as through two slugs above. The rest of a stored type's
+    spec, and its hooks between versions, are compared by
+    ``scrud_django.registration.TypeSpec.register`` (one representation per
+    stored type in the process) before it records them here. A computed
+    type is each version's own."""
     if label is not None:
         _register_versioned(type_iri, options, slug=slug, label=label)
         return

@@ -1275,9 +1275,16 @@ class TypeSpec:
         urls_func: Callable[[str], list] | None = None,
         label: str | None = None,
     ) -> list:
-        """Register the type: record its hooks (`register_type_options`,
-        replacing any registered for its IRI before; a different set logs a
-        warning; not for a built-in type), then store its row and add it to
+        """Register the type: a stored type's representation first (the
+        process keeps the first spec registered for its IRI, unversioned or
+        by any version: a spec whose representation differs from it,
+        `representation_differences`, is ``ImproperlyConfigured``, naming
+        both registrations and what differs, and nothing of it is
+        registered; between unversioned registrations alone, hooks follow
+        `register_type_options`' rules), then record its hooks
+        (`register_type_options`, replacing any registered for its IRI
+        before; a different set logs a warning; not for a built-in type),
+        then store its row and add it to
         the service catalog (unless `register_service` is false),
         in a transaction on `type_db` (`register_or_defer`: on a database
         error the registration is left pending, and retried when the type
@@ -1294,17 +1301,18 @@ class TypeSpec:
         register_row = self._register_row
         if label is not None:
             register_row = functools.partial(self._register_row, versioned=True)
-        return _register_type(
-            self.resource_type_uri,
-            self.slug,
-            None if self._built_in else self.options,
-            register_row,
-            register_service=self._registration_arguments().get(
-                "register_service", True
-            ),
-            urls_func=urls_func,
-            label=label,
-        )
+        with _claiming_representation(self, label):
+            return _register_type(
+                self.resource_type_uri,
+                self.slug,
+                None if self._built_in else self.options,
+                register_row,
+                register_service=self._registration_arguments().get(
+                    "register_service", True
+                ),
+                urls_func=urls_func,
+                label=label,
+            )
 
 
 def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
@@ -1344,6 +1352,147 @@ def _same_argument(value, other) -> bool:
     if callable(value) and callable(other):
         return _same_hook_code(value, other)
     return value == other
+
+
+@dataclass
+class _Representation:
+    """The representation of a stored type registered first in the process
+    (`spec`), and who registers it (`registrants`: each API version's
+    label, ``None`` for the unversioned registrations, with the slug it
+    first registered it under), in order."""
+
+    spec: TypeSpec
+    registrants: dict[str | None, str]
+
+
+# The representation of each stored type (by IRI) registered in the
+# process, unversioned and by API versions alike (`_claiming_representation`).
+_REPRESENTATIONS: dict[str, _Representation] = {}
+_REPRESENTATIONS_LOCK = threading.Lock()
+
+
+def _stored_representation(spec: TypeSpec) -> bool:
+    """Whether `spec` registers a stored type's representation: a json
+    type's, not a built-in type's (registered as it is, by every API)."""
+    return spec.kind == "json" and not spec._built_in
+
+
+def _registrant(label: str | None, slug: str) -> str:
+    if label is None:
+        return f"an unversioned API (slug {slug!r})"
+    return f"the API version {label!r} (slug {slug!r})"
+
+
+def _refuse_other_representation(spec: TypeSpec, label: str | None) -> None:
+    """``ImproperlyConfigured`` when the stored type of `spec` was
+    registered with another representation than `spec`'s (registering it
+    for the API version `label`, ``None`` unversioned). Run holding
+    `_REPRESENTATIONS_LOCK`."""
+    if not _stored_representation(spec):
+        return
+    first = _REPRESENTATIONS.get(spec.resource_type_uri)
+    if first is None:
+        return
+    differing = representation_differences(first.spec, spec)
+    if _unversioned_alone(first, label):
+        # Among unversioned registrations alone, hooks follow
+        # `register_type_options`' rules, as before versions: under another
+        # slug the very same ones, under the same slug replaced (with a
+        # warning).
+        differing = [name for name in differing if name != "options"]
+    if not differing:
+        return
+    name = _registrant(label, spec.slug)
+    others = " and ".join(
+        _registrant(other, slug)
+        for other, slug in first.registrants.items()
+        if other != label
+    )
+    if label not in first.registrants:
+        registered = f"with another representation than {others} registered first"
+    elif others:
+        registered = (
+            f"again with another representation than it and {others} registered before"
+        )
+    else:
+        registered = "again with another representation than it registered before"
+    raise ImproperlyConfigured(
+        f"{name[:1].upper()}{name[1:]} registers the stored type "
+        f"{spec.resource_type_uri!r} {registered} (different "
+        f"{', '.join(differing)}): a stored type has one ResourceType row, "
+        "whose schema, context and indexing policy every registration "
+        "writes, and one set of hooks guarding its writes, wherever it is "
+        "served, so every API serving the type would check its writes "
+        "against the later one. Serve one spec of the type wherever it is "
+        "served (spec.with_slug(...) serves it under another slug; a hook "
+        "bound to an object needs the same object, or one equal to it by "
+        "an __eq__ of its own), or give the other representation a type IRI "
+        "of its own."
+    )
+
+
+def _unversioned_alone(entry: _Representation, label: str | None) -> bool:
+    """Whether `entry` is registered unversioned alone, and registered
+    again unversioned (`label` ``None``)."""
+    return label is None and set(entry.registrants) <= {None}
+
+
+def check_representations(specs, *, label: str | None = None) -> None:
+    """``ImproperlyConfigured`` for the first of `specs` (registered for the
+    API version `label`, ``None`` unversioned) whose stored type was
+    registered in the process with another representation
+    (`representation_differences`; `TypeSpec.register`), before any of
+    them is registered: ``api()`` asks it of its specs before it builds
+    anything."""
+    with _REPRESENTATIONS_LOCK:
+        for spec in specs:
+            _refuse_other_representation(spec, label)
+
+
+@contextmanager
+def _claiming_representation(spec: TypeSpec, label: str | None):
+    """Record `spec`'s representation of its stored type, registered for
+    the API version `label` (``None``: unversioned), for the duration of
+    the registration the block runs: ``ImproperlyConfigured`` first, when
+    the type was registered with another (`_refuse_other_representation`),
+    and the claim withdrawn when the block raises, unless `label` had
+    registered it before."""
+    if not _stored_representation(spec):
+        yield
+        return
+    iri = spec.resource_type_uri
+    with _REPRESENTATIONS_LOCK:
+        _refuse_other_representation(spec, label)
+        entry = _REPRESENTATIONS.setdefault(iri, _Representation(spec, {}))
+        replaced = entry.spec
+        if _unversioned_alone(entry, label):
+            # The hooks the unversioned registration replaces its own with
+            # (its documents are the same): the ones a version must bring.
+            entry.spec = spec
+        added = label not in entry.registrants
+        if added:
+            entry.registrants[label] = spec.slug
+    try:
+        yield
+    except BaseException:
+        with _REPRESENTATIONS_LOCK:
+            entry.spec = replaced
+            if added:
+                entry.registrants.pop(label, None)
+                if not entry.registrants and _REPRESENTATIONS.get(iri) is entry:
+                    del _REPRESENTATIONS[iri]
+        raise
+
+
+def _forget_representations(label: str) -> None:
+    """Forget that the API version `label` registers the stored types it
+    registers (``scrud_django.ninja.api._forget_version``): a type no other
+    API registers may then be registered with another representation."""
+    with _REPRESENTATIONS_LOCK:
+        for iri, entry in list(_REPRESENTATIONS.items()):
+            entry.registrants.pop(label, None)
+            if not entry.registrants:
+                del _REPRESENTATIONS[iri]
 
 
 @dataclass(frozen=True, kw_only=True)

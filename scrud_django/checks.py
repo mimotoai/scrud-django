@@ -1303,7 +1303,13 @@ def check_stored_type_versions(app_configs, **kwargs):
     type's representation is its stored document, one row whichever version
     writes it, so a version may serve it under a slug of its own, include
     it or omit it, nothing else; nor may another version serve its IRI as a
-    computed type. Registered with Django's ``urls`` tag."""
+    computed type. The registration already refuses a stored type's spec
+    differing from the one the process registered first, unversioned or
+    by any version (``ImproperlyConfigured``,
+    `scrud_django.registration.TypeSpec.register`): this reports the
+    differing specs only of versions built with that check bypassed, and
+    the computed type under a stored type's IRI, which the registration
+    does not compare. Registered with Django's ``urls`` tag."""
     from django.urls import get_resolver
 
     from scrud_django.ninja.versions import built_versions, representation_conflicts

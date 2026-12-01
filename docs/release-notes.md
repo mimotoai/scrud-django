@@ -108,6 +108,30 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   now holds `type-documents` for every API: a `TypeSpec` with that slug is
   `ImproperlyConfigured` when any `api()` is built, where an unversioned
   API served it in 0.18.0.
+* **A stored type has one representation in the process, unversioned
+  registrations included.** The first stored spec registered for a type
+  IRI (by an unversioned `api()`, a version, `json_resource_type` or
+  `TypeSpec.register()`) is kept for the process, and a later one whose
+  representation differs (`registration.representation_differences`: its
+  schema, context or indexing policy function, revision, `schema_uri`,
+  `uses_reversion`, `register_service`, media type, ...; and its hooks,
+  except between unversioned registrations alone, below) is
+  `ImproperlyConfigured`, naming both registrations and what differs;
+  `api()` refuses it before it registers anything. In 0.18.0 two
+  unversioned registrations of one IRI with different documents (two
+  `api()`s, or `api()` beside `json_resource_type`) both built, and the one
+  `ResourceType` row held whichever schema registered last: the other API
+  checked writes against it (valid bodies got 400), and each process start
+  rewrote the row. Such an app is now refused at its URLconf's import.
+  Functions are compared by value, as hooks are: the same function, or one
+  built again alike (a URLconf imported again), is the same; two separately
+  written functions returning the same document (two lambdas) are not. So
+  build every registration of a type from one spec, or from the same
+  module-level functions, or give the other representation a type IRI of
+  its own. Between unversioned registrations alone, hooks keep their
+  0.18.0 rules (under the same slug a second registration replaces them,
+  with a warning; under another slug they must be the same objects); once
+  a version serves the type, they are fixed too.
 
 ### Added
 
@@ -161,6 +185,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   closed-over values and defaults; a bound method's object the same or
   equal by an `__eq__` of its own), so a URLconf imported again is
   accepted; computed types are registered per version and are exempt.
+  Beyond its hooks, a stored type's whole spec is one wherever it is
+  served, two versions and a label declared again included (see
+  Breaking changes: "A stored type has one representation in the
+  process").
   Inside a version, a type's hooks (`core.types.type_options`), a slug's
   type (`type_options_for_slug`, `registration.get_resource_type_for`)
   and a type's slug (`slug_for`, `served_slug`, `route_name`) are looked
@@ -179,7 +207,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   alike (a second URLconf routing it) it is registered again in place,
   nothing of it forgotten meanwhile; building it again with another
   version (namespace, deprecation, OpenAPI `version`), or re-registering
-  a type with other hooks or a governed model with another state (its
+  a type with another spec (hooks, schema or context function, ...) or a
+  governed model with another state (its
   `contexts_for` and `state_of` compared by the same by-value rule as
   hooks), is `ImproperlyConfigured`, and a label's first build that fails
   declares
@@ -273,8 +302,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `scrud_django_ui.E003`.** `E014`: a version routed under several
   namespaces, or declared by the URLconf and not routed. `E015`: within a
   version, a slug served twice or a type IRI under two slugs. `E016`: a
-  stored type served by versions with different specs, or as a computed
-  type by another version under its IRI. `E017`: an own
+  stored type served by versions with different specs (which their
+  registration already refuses), or as a computed type by another version
+  under its IRI. `E017`: an own
   model governed by versions with different states (`state_of`,
   `schema_out` or `contexts_for`). `E018`: a type whose versions place
   `rbac_context` differently in the schemas they generate for it (an

@@ -34,7 +34,7 @@ from scrud_django import registration, services
 from scrud_django.models import Resource, ResourceType
 
 from .factories import UserFactory
-from .fixtures import unapply_a_scrud_migration
+from .fixtures import isolate_representations, unapply_a_scrud_migration
 
 TYPE_URI = "tests://Deferred"
 SLUG = "deferred-things"
@@ -82,6 +82,13 @@ def resource_types_denied(execute, sql, params, many, context):
     if ResourceType._meta.db_table in sql:
         raise ProgrammingError("permission denied for table resourcetype")
     return execute(sql, params, many, context)
+
+
+@pytest.fixture(autouse=True)
+def own_representations(monkeypatch):
+    """The tests register `TYPE_URI` with schema functions of their own
+    (one representation per test): each test's are forgotten after it."""
+    isolate_representations(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

@@ -1,7 +1,10 @@
 """Two API versions (``drift-a``, ``drift-b``) serving one stored type,
 ``folders``, with different hooks: ``drift-b`` filters its list on its
-content (``scrud_django.E016``: a stored type's representation is its
-stored document, the same in every version)."""
+content. Its import is refused (``ImproperlyConfigured``: a stored type has
+one representation in the process, `scrud_django.registration`'s
+``check_representations``); built with that check bypassed, it is
+``scrud_django.E016`` (a stored type's representation is its stored
+document, the same in every version)."""
 
 import dataclasses
 

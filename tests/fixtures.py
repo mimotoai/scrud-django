@@ -74,6 +74,23 @@ RESOURCE_ENDPOINT_DETAIL_NAME = f"{RESOURCE_ENDPOINT_PREFIX}-detail"
 RESOURCE_ENDPOINT_LIST_NAME = f"{RESOURCE_ENDPOINT_PREFIX}-list"
 
 
+def isolate_representations(monkeypatch):
+    """The stored types' representations registered in the process
+    (`scrud_django.registration._REPRESENTATIONS`, one per type IRI) as
+    they are, for a test registering its own type IRIs with representations
+    of its own, test by test: what it registers is forgotten after it."""
+    from scrud_django import registration
+
+    monkeypatch.setattr(
+        registration,
+        "_REPRESENTATIONS",
+        {
+            iri: registration._Representation(entry.spec, dict(entry.registrants))
+            for iri, entry in registration._REPRESENTATIONS.items()
+        },
+    )
+
+
 def unapply_a_scrud_migration(alias="default"):
     """Record scrud_django's latest migration as not applied on database
     `alias`, inside the test's transaction (rolled back after it): the

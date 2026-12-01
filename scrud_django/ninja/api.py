@@ -349,6 +349,16 @@ def api(
     (``ApiContext.register_documents``), at ``type-documents/<slug>/``
     (`routers.type_documents_router`, `scrud_django.core.documents`); a
     stored type's are its stored row's, under the version's mount.
+    Versioned or not, a stored type whose spec differs from the one the
+    process registered first for its IRI (unversioned, by any version, or
+    by this label's earlier declaration;
+    `scrud_django.registration.representation_differences`) is
+    ``ImproperlyConfigured`` before anything is registered
+    (`scrud_django.registration.check_representations`): its one
+    ``ResourceType`` row holds one schema and context, which every API
+    serving it checks writes against. Between unversioned registrations
+    alone, hooks keep `scrud_django.core.types.register_type_options`'
+    rules.
     `based_on` (an API this function built; ``TypeError`` without a
     `label`) declares it as that API's declaration
     (`VersionDeclaration`: its specs and router factories, not its built
@@ -419,6 +429,10 @@ def api(
     # Before any side effect: nothing is registered, nor any API built.
     _check_specs(specs)
     if api_version is None:
+        # A stored type has one representation in the process, unversioned
+        # or by a version: another is refused before anything is
+        # registered.
+        registration.check_representations(specs)
         return _build(
             label=None,
             api_version=None,
@@ -442,6 +456,10 @@ def api(
         # a second URLconf), it is registered again in place: nothing of it
         # is forgotten, at any moment.
         declared = check_served(label, served)
+        # As is a stored type's representation other than the process
+        # registered (unversioned, by another version, or by this label's
+        # declaration before).
+        registration.check_representations(specs, label=label)
         earlier_version = core_versions.versions().get(label)
         register_version(api_version)
         try:
@@ -637,3 +655,4 @@ def _forget_version(label: str) -> None:
     documents.clear_documents(label)
     service_catalog.forget_version(label)
     transitions._forget_version(label)
+    registration._forget_representations(label)

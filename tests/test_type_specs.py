@@ -47,9 +47,11 @@ BUILT_IN_CACHES = [
 
 @pytest.fixture(autouse=True)
 def forgotten_spec_things():
-    """The test type's hooks, service catalog entry and pending registration
-    are forgotten after the test."""
+    """The test type's hooks, representation, service catalog entry and
+    pending registration are forgotten after the test."""
     yield
+    with registration._REPRESENTATIONS_LOCK:
+        registration._REPRESENTATIONS.pop(TYPE_URI, None)
     with core_types._OPTIONS_LOCK:
         core_types._OPTIONS.pop(TYPE_URI, None)
         core_types._IRI_SLUGS.pop(TYPE_URI, None)
