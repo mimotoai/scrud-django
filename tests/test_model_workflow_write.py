@@ -2712,6 +2712,43 @@ def test_an_update_naming_another_uuid_key_as_text_is_refused(
     assert ticket_received == []
 
 
+def _create_ticket(values):
+    """A user who may create tickets in "a" only creating one from
+    `values`, saved as ``Ticket(**values).save()``."""
+    from .models import Ticket
+
+    return _own_workflow(TICKET, Ticket).write(
+        _request(_creator_in_a(TICKET), "post"),
+        instance=None,
+        values=values,
+        save=_overwriting_create(values, Ticket),
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+def test_a_create_naming_a_defaulted_key_none_is_a_400(
+    served, ticket_received, caplog, key
+):
+    # A primary key with a default the client may supply (a UUID) is not
+    # one the database assigns: None for it is a value the field cannot
+    # take, the 400 before any lookup or save. By pk it used to create
+    # (Django's save filled the default), by the field's name it was a
+    # logged CheckedBodyMismatch. Leaving the key out creates.
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_ticket({key: None, "title": "t", "rbac_context": "a"})
+    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
+    assert _tickets() == []
+    assert ticket_received == []
+    _no_error_logged(caplog)
+    created = _create_ticket({"title": "t", "rbac_context": "a"})
+    assert _tickets() == [
+        {"id": created.pk, "title": "t", "state": "draft", "rbac_context": "a"}
+    ]
+    assert [sent["action"] for sent in ticket_received] == ["CREATE"]
+
+
 @pytest.mark.django_db
 @VERSIONED
 def test_a_save_changing_an_echoed_key_itself_is_still_refused(served, ticket_received):

@@ -112,6 +112,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   setter), so `pk` must hold those as well: for a child with a primary
   key of its own an update naming `pk` is refused (it was a 500); name
   the child's key by its field's name.
+* **A checked create giving a defaulted primary key `None` is refused.**
+  A `write` or `save_checked` create whose `values` give `None` for a
+  primary key with a `default` the client may supply (a `UUIDField`
+  with `default=uuid.uuid4`, say) now gets `RequestFieldsInvalidError`
+  (400, "Not a valid primary key.", keyed by the name used) before any
+  lookup or save. As `pk` (`{"pk": None}`) it used to create, the save
+  filling the default; by the field's name or `attname` (`{"id": None}`)
+  it was a `CheckedBodyMismatch` (500, logged). Leave the key out to have
+  its default. A primary key with a `db_default` is treated the same
+  (follow-up `checked-create-db-filled-keys`). See the Fixed entry on a
+  natural key as `None`.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -540,10 +551,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   400.** A `write` or `save_checked` create whose `values` give a key the
   database does not assign `None` (`{"slug": None}` for a natural key, or
   `{"slug": "x", "pk": None}`, as Django sets `pk` after the fields) was
-  taken as a key the database assigns, passed every check before the
-  save and was refused after it as `CheckedBodyMismatch` (500, logged).
-  It is now `RequestFieldsInvalidError` (400, "Not a valid primary key.",
-  keyed by the name given `None`) before any lookup or save. `None` for a
+  taken as a key the database assigns and passed every check before the
+  save. What followed depended on the name: by the field's name, or
+  beside a key, the save was refused after it as `CheckedBodyMismatch`
+  (500, logged); by `pk` alone, the save inserted the row with a `NULL`
+  key on SQLite (a `NOT NULL` violation, a 500, on the other backends);
+  for a multi-table child naming its natural parent key (`{"number":
+  None}` on a child of a natural-key parent), the unsaved object the
+  save returned was refused as a `TypeError` (500). It is now
+  `RequestFieldsInvalidError` (400, "Not a valid primary key.", keyed by
+  the name given `None`) before any lookup or save, as is `None` for a
+  primary key with a `default` (see Breaking). `None` for a
   key the database assigns (an `AutoField`-family primary key, or a
   multi-table root ancestor's) still names no key, and such a create
   given it by the key's field name or `attname` (`{"id": None}`) now

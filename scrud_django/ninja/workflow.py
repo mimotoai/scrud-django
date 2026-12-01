@@ -351,8 +351,8 @@ class ModelWorkflow:
            a key value the field cannot take (``"abc"`` for an integer key,
            infinity, an integer outside the write database's column range
            for the field, or ``None`` for a key the database does not
-           assign, such as a natural key; ``None`` for one it assigns
-           names no key), is
+           assign, a natural key or a primary key with a ``default``;
+           ``None`` for one it assigns names no key), is
            refused before any lookup and before step 1 reads the proposed
            state (which a `schema_out` state could not read):
            ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, its

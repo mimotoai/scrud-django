@@ -576,8 +576,9 @@ def destroy_article(request, pk: str, obj):
   key, infinity, an integer outside the range the write database's
   column holds for the field, `integer_field_range`: 32 bits for an
   `IntegerField` on PostgreSQL, MySQL and MariaDB, 64 on SQLite, or
-  `None` for a key the database does not assign, such as a natural key)
-  is the same 400, also refused before the proposed state is read (a
+  `None` for a key the database does not assign: a natural key, or a
+  primary key with a `default` the client may supply, such as a UUID,
+  which you leave out to have its default) is the same 400, also refused before the proposed state is read (a
   `schema_out` state could not read it). A key given as a model instance
   (a parent link by its name, `<parent>_ptr`) is read as Django's
   descriptor sets it: the instance's value of the field the link
