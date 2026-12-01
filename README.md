@@ -571,11 +571,13 @@ def destroy_article(request, pk: str, obj):
   proposed state, with `scrud_django.exceptions.RequestFieldsInvalidError`
   (400, code `invalid`, its `errors` keyed by the name `values` used):
   leave it out (a free one would also take an id a PostgreSQL sequence
-  gives later). A key value the field cannot take (`"abc"` for an integer
-  key, infinity, or an integer outside the range the write database's
+  gives later), or give it `None`, which names no key: the database
+  assigns it. A key value the field cannot take (`"abc"` for an integer
+  key, infinity, an integer outside the range the write database's
   column holds for the field, `integer_field_range`: 32 bits for an
-  `IntegerField` on PostgreSQL, MySQL and MariaDB, 64 on SQLite) is the
-  same 400, also refused before the proposed state is read (a
+  `IntegerField` on PostgreSQL, MySQL and MariaDB, 64 on SQLite, or
+  `None` for a key the database does not assign, such as a natural key)
+  is the same 400, also refused before the proposed state is read (a
   `schema_out` state could not read it). A key given as a model instance
   (a parent link by its name, `<parent>_ptr`) is read as Django's
   descriptor sets it: the instance's value of the field the link
@@ -600,9 +602,12 @@ def destroy_article(request, pk: str, obj):
   write stored it after the lookup), else `CheckedBodyMismatch` (your
   `save` updated a stored row of another key, inserted an instance of
   another model, a subclass included, or wrote by a means that sends no
-  `post_save`, such as a queryset `update` or `bulk_create`, even at the
-  key `values` names). So a create's `save` must insert an instance of
-  the workflow's own concrete model. A model whose own `save()` derives
+  `post_save`, such as a queryset `update` or `bulk_create`). A `save`
+  that inserts the key `values` names by such a means (`bulk_create`, raw
+  SQL, or a checked create of the same model nested in it) and then saves
+  that row again cannot be told from the concurrent write: it gets the
+  client's 400, unlogged, not the 500. So a create's `save` must insert
+  an instance of the workflow's own concrete model, once. A model whose own `save()` derives
   its natural key (from other fields, say) should have the route put
   that key in `values`, so that a clash with a stored row is the client's
   400 rather than the 500 of a save that updated a row no key named. That check
@@ -612,12 +617,20 @@ def destroy_article(request, pk: str, obj):
   seen. Never let a create's `save` set a parent link (`<parent>_ptr` or
   `<parent>_ptr_id`) itself: build the instance from `values`, which the
   refusal above has checked (follow-up `checked-create-mti-parent-race`).
+  The same holds for an update's `save`: one that sets a parent's key or
+  a parent link itself writes that parent's row, another row, and no
+  check reads it (the update's key check below reads `values` only).
   An update never writes another row through a key: its `values` may name
   the row's keys (`pk`, the primary key's name or `attname`, and for a
   multi-table child each ancestor's primary key and parent link,
   `<parent>_ptr` or `<parent>_ptr_id`) only with the values the stored
   row holds, compared as the field stores them, so a client echoing a key
-  back is accepted. Another value (`None` included) is refused after
+  back is accepted, in any form the field takes (`"7"` for `7`, a UUID as
+  its text): the object `save` returns is given the stored value of each
+  key echoed, so that scoped-rbac's `PrimaryKeyChanged`, which compares
+  the saved object's primary key as it is after the save, sees the
+  stored one (a `post_save` receiver of the save still sees the form your
+  `save` set). Another value (`None` included) is refused after
   `check_stored` and before the workflow check, with the same
   `RequestFieldsInvalidError` (400, keyed by the name used, "A key cannot
   be changed."), and a value the field cannot take is the create's 400.

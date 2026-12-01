@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import models
 
 
@@ -168,3 +170,15 @@ class Booklet(Catalog):
 
     code = models.CharField(max_length=20, primary_key=True)
     summary = models.CharField(max_length=200, default="")
+
+
+class Ticket(models.Model):
+    """A model of an adopter's own whose primary key is a UUID the client
+    may supply (a ``default``, which the database does not assign),
+    governed by a workflow (``tests.test_model_workflow_write``): a checked
+    update echoing the key back as its JSON text is accepted."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4)
+    title = models.CharField(max_length=200, default="")
+    state = models.CharField(max_length=20, default="draft")
+    rbac_context = models.CharField(max_length=255, default="")

@@ -6,6 +6,9 @@ route that edits the instance first, or passes a stale one, acts on a row
 only where the user may write it, as scrud's own-model routes
 (``scoped_rbac.ninja.rbac_load``) decide it."""
 
+import logging
+import uuid
+
 import pytest
 from django.urls import get_resolver
 from ninja import Schema
@@ -1844,6 +1847,101 @@ def test_a_create_naming_a_key_of_the_wrong_type_is_a_400(served, volume_receive
     assert volume_received == []
 
 
+def _no_error_logged(caplog):
+    """Nothing was logged at ERROR or above: the refusal is the client's
+    400, not a route's fault (a logged ``CheckedBodyMismatch``)."""
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+#: A tag's natural key given as ``None``, by each name, and beside a key
+#: (Django's ``Model.__init__`` sets ``pk`` after the fields, so the
+#: ``None`` wins): keyed by the name given ``None``.
+TAG_NONE_KEYS = pytest.mark.parametrize(
+    "named, key",
+    [({"slug": None}, "slug"), ({"pk": None}, "pk"), ({"slug": "x", "pk": None}, "pk")],
+    ids=["slug", "pk", "slug-beside-pk"],
+)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@TAG_NONE_KEYS
+@pytest.mark.parametrize("entry", ["write", "save_checked"])
+def test_a_create_naming_a_natural_key_none_is_a_400(
+    served, tag_received, caplog, named, key, entry
+):
+    # Nothing assigns a natural key: None is a value the key field cannot
+    # take, the client's 400 keyed by the name used, before any lookup or
+    # save. It was taken as "the database assigns it", passed every check
+    # before the save and was refused after it, a logged 500.
+    from .models import Tag
+
+    values = {**named, "title": "Mine", "rbac_context": "a"}
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        getattr(_tag_workflow(), entry)(
+            _request(_creator_in_a(TAG), "post"),
+            instance=None,
+            values=values,
+            save=_overwriting_create(values, Tag),
+        )
+    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
+    assert _tags() == []
+    assert tag_received == []
+    _no_error_logged(caplog)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@VOLUME_KEYS
+def test_a_child_create_naming_a_natural_parent_key_none_is_a_400(
+    served, volume_received, caplog, key
+):
+    # The chain of a volume's keys ends at the catalog's natural key: no
+    # name of it given None is assigned by the database.
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_volume({key: None, "title": "t", "rbac_context": "a"})
+    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
+    assert _catalogs() == ([], [])
+    assert volume_received == []
+    _no_error_logged(caplog)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+def test_a_create_naming_an_auto_key_none_creates(served, received, key):
+    # A key the database assigns given None names no key: the database
+    # assigns it, as when the values leave it out.
+    values = {key: None, "title": "t", "state": "draft", "rbac_context": "a"}
+    created = _v0_workflow().write(
+        _request(assign_role(POSTER_A, "a"), "post"),
+        instance=None,
+        values=values,
+        save=_overwriting_create(values),
+    )
+    assert created.pk is not None
+    assert list(_row(created)) == [
+        {"title": "t", "state": "draft", "rbac_context": "a"}
+    ]
+    assert [sent["action"] for sent in received] == ["CREATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+@STORY_KEYS
+def test_a_child_create_naming_an_auto_parent_key_none_creates(
+    served, story_received, key
+):
+    from .models import Entry, Story
+
+    created = _create_story({key: None, "title": "mine", "rbac_context": "a"})
+    assert list(Story.objects.values_list("pk", flat=True)) == [created.pk]
+    assert list(Entry.objects.values("title", "rbac_context")) == [
+        {"title": "mine", "rbac_context": "a"}
+    ]
+    assert [sent["action"] for sent in story_received] == ["CREATE"]
+
+
 #: Integer key values the field's to_python takes or overflows on, and no
 #: database column can hold: infinity (``int()`` of it overflows) and a
 #: value beyond 64 bits (beyond every backend's range for the field:
@@ -2485,7 +2583,7 @@ def _write_post(mine, values):
 @pytest.mark.django_db
 @VERSIONED
 @KEY_NAMES
-@pytest.mark.parametrize("other", ["stored", "free", "none"])
+@pytest.mark.parametrize("other", ["stored", "stored-text", "free", "none"])
 def test_a_plain_update_naming_another_key_is_refused_before_the_save(
     served, post_policy, received, key, other
 ):
@@ -2496,7 +2594,12 @@ def test_a_plain_update_naming_another_key_is_refused_before_the_save(
     # scoped-rbac's PrimaryKeyChanged (also a 400), rolled back.
     mine = _stored("mine", "a")
     victim = _stored("secret", "b")
-    value = {"stored": victim.pk, "free": victim.pk + 1000, "none": None}[other]
+    value = {
+        "stored": victim.pk,
+        "stored-text": str(victim.pk),
+        "free": victim.pk + 1000,
+        "none": None,
+    }[other]
     before = _all_posts()
     with pytest.raises(RequestFieldsInvalidError) as refused:
         _write_post(mine, {key: value, "title": "edited"})
@@ -2515,6 +2618,128 @@ def test_a_plain_update_echoing_its_stored_key_is_accepted(
     _write_post(mine, {key: mine.pk, "title": "edited"})
     assert _row(mine).get()["title"] == "edited"
     assert [sent["action"] for sent in received] == ["UPDATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+def test_a_plain_update_echoing_its_stored_key_as_text_is_accepted(
+    served, post_policy, received, key
+):
+    # The key echoed back in another Python form than the field's ("7" for
+    # 7, as a body carries it) is the stored key: accepted, the other
+    # values saved. It was refused after the save by scoped-rbac's
+    # PrimaryKeyChanged (a 400, rolled back), which compares the saved
+    # object's key as it is: the saved object holds the stored key.
+    mine = _stored("mine", "a")
+    saved = _write_post(mine, {key: str(mine.pk), "title": "edited"})
+    assert saved.pk == mine.pk
+    assert list(_row(mine)) == [
+        {"title": "edited", "state": "draft", "rbac_context": "a"}
+    ]
+    assert [sent["action"] for sent in received] == ["UPDATE"]
+
+
+TICKET = "tests://Ticket"
+
+
+@pytest.fixture
+def ticket_received():
+    """Every ``scrud_post_save`` of a ticket sent while the test runs."""
+    yield from _receiving(TICKET, "test-ticket-writes")
+
+
+def _tickets():
+    from .models import Ticket
+
+    return list(Ticket.objects.order_by("title").values())
+
+
+def _mine_ticket():
+    """A ticket in "a", where the updater may write it."""
+    from .models import Ticket
+
+    return Ticket.objects.create(title="mine", rbac_context="a")
+
+
+#: A UUID key echoed back: as the field's value, as its JSON text, in
+#: upper case and as hex without hyphens (all the same UUID).
+UUID_FORMS = {
+    "uuid": lambda key: key,
+    "text": str,
+    "upper": lambda key: str(key).upper(),
+    "hex": lambda key: key.hex,
+}
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+@pytest.mark.parametrize("form", list(UUID_FORMS))
+@pytest.mark.parametrize("entry", ["write", "save_checked"])
+def test_an_update_echoing_a_uuid_key_in_any_form_is_accepted(
+    served, ticket_received, key, form, entry
+):
+    from .models import Ticket
+
+    mine = _mine_ticket()
+    echo = UUID_FORMS[form](mine.pk)
+    saved = _update(TICKET, Ticket, mine.pk, {key: echo, "title": "edited"}, entry)
+    assert saved.pk == mine.pk
+    assert _tickets() == [
+        {"id": mine.pk, "title": "edited", "state": "draft", "rbac_context": "a"}
+    ]
+    assert [sent["action"] for sent in ticket_received] == ["UPDATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
+@pytest.mark.parametrize("other", ["stored", "free"])
+def test_an_update_naming_another_uuid_key_as_text_is_refused(
+    served, ticket_received, key, other
+):
+    from .models import Ticket
+
+    mine = _mine_ticket()
+    victim = Ticket.objects.create(title="secret", rbac_context="b")
+    value = str(victim.pk) if other == "stored" else str(uuid.uuid4())
+    before = _tickets()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(TICKET, Ticket, mine.pk, {key: value, "title": "edited"})
+    _refused(refused.value, key, _CHANGED_KEY_MESSAGE)
+    assert _tickets() == before
+    assert ticket_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_save_changing_an_echoed_key_itself_is_still_refused(served, ticket_received):
+    # The values echo the stored key as text; the route's save then sets
+    # another key itself. The saved object keeps the key the save gave
+    # it, so scoped-rbac's PrimaryKeyChanged still refuses it, rolled back.
+    from .models import Ticket
+
+    mine = _mine_ticket()
+    before = _tickets()
+    obj = Ticket.objects.get(pk=mine.pk)
+    values = {"id": str(mine.pk), "title": "edited"}
+
+    def save():
+        _updater(obj, values)()
+        obj.id = uuid.uuid4()
+        obj.save()
+        return obj
+
+    with pytest.raises(access.PrimaryKeyChanged):
+        _own_workflow(TICKET, Ticket).write(
+            _request(_updater_in_a(TICKET), "put"),
+            instance=obj,
+            values=values,
+            save=save,
+        )
+    assert _tickets() == before
+    assert ticket_received == []
 
 
 @pytest.fixture

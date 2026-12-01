@@ -137,6 +137,48 @@ def _key_chain(model: type[Model]) -> list[type[Model]]:
     return chain
 
 
+def _keep_stored_keys(obj: Model | None, current: Model | None, echoed) -> None:
+    """Give `obj` `current`'s value (the stored row's, as locked) of each
+    key field in `echoed` (keys an update's values echo back,
+    `ModelWorkflow._refuse_changed_keys`) where `obj` holds the same key in
+    another form (``"7"`` for ``7``, a UUID as its text: equal once
+    prepared, `_prepared`), so that it holds the stored value as Django
+    reads it back. A key `obj` holds with another value (one a route's
+    `save` set itself) is left as it is: scoped-rbac's
+    ``PrimaryKeyChanged`` refuses the model's own."""
+    if not isinstance(obj, Model) or current is None:
+        return
+    for field in echoed:
+        value = getattr(obj, field.attname)
+        stored = getattr(current, field.attname)
+        if value != stored and _prepared(field, value) == _prepared(field, stored):
+            setattr(obj, field.attname, stored)
+
+
+def _keeping_stored_keys(
+    save: Callable[[], Model | None],
+    instance: Model | None,
+    current: Model | None,
+    echoed,
+) -> Callable[[], Model | None]:
+    """`save`, then `_keep_stored_keys` on what it saved (what it returns,
+    or `instance` for ``None``, as scoped-rbac's ``SaveCheck.update``
+    reads it): a key an update's values echo in another form than the
+    field's is set by the route's save as given, which scoped-rbac's
+    ``PrimaryKeyChanged`` compares with the stored primary key as it is
+    (``"7" != 7``), after the save. Its row is written the same (Django
+    prepares it as stored). `save` itself when nothing is echoed."""
+    if not echoed:
+        return save
+
+    def run():
+        saved = save()
+        _keep_stored_keys(instance if saved is None else saved, current, echoed)
+        return saved
+
+    return run
+
+
 @dataclass(frozen=True)
 class ModelWorkflow:
     """The workflow of `model`, governed by the policies of the type `iri`:
@@ -272,7 +314,10 @@ class ModelWorkflow:
         multi-table child each ancestor's primary key and parent link, by
         name and ``attname``) with another value than the stored row's
         (``None`` included; compared as the field stores both, so a key
-        echoed back is accepted) is refused with
+        echoed back is accepted in any form the field takes, ``"7"`` for
+        ``7``, and the object `save` returns is given the stored value of
+        each key echoed, which scoped-rbac's ``PrimaryKeyChanged`` compares
+        as it is after the save) is refused with
         ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, keyed by
         the name used), as is a key value the field cannot take: saving a
         child with another parent's key saves that parent's row at it, which
@@ -304,8 +349,10 @@ class ModelWorkflow:
            parent's key Django's ``Model.pk`` setter sets, for a child with
            a primary key of its own or a second parent), stored or free, or
            a key value the field cannot take (``"abc"`` for an integer key,
-           infinity, or an integer outside the write database's column
-           range for the field), is
+           infinity, an integer outside the write database's column range
+           for the field, or ``None`` for a key the database does not
+           assign, such as a natural key; ``None`` for one it assigns
+           names no key), is
            refused before any lookup and before step 1 reads the proposed
            state (which a `schema_out` state could not read):
            ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, its
@@ -338,12 +385,15 @@ class ModelWorkflow:
            else ``CheckedBodyMismatch``, logged (the route's save updated a
            stored row of another key, inserted an instance of another
            model, a subclass included, or wrote without sending
-           ``post_save``, as a queryset ``update`` or ``bulk_create`` does,
-           even at the key `values` names). That check sees the workflow
-           model's own
+           ``post_save``, as a queryset ``update`` or ``bulk_create`` does;
+           a save that inserts the key `values` names so, or by a checked
+           create of the same model nested in it, then saves that row again
+           cannot be told from the concurrent write, and gets the 400).
+           That check sees the workflow model's own
            row only, not an ancestor row a multi-table save updates (Django
-           sends no signal for it): a route's `save` must not set a parent
-           link itself (follow-up ``checked-create-mti-parent-race``). A
+           sends no signal for it): a route's `save`, a create's or an
+           update's, must not set a parent link or a parent's key itself
+           (follow-up ``checked-create-mti-parent-race``). A
            create is checked there in ``contexts_for(obj)``, where the row
            lands, even for an object with no ``rbac_context`` or
            ``rbac_contexts`` of its own (its contexts read from a
@@ -425,6 +475,8 @@ class ModelWorkflow:
                 # the caller's instance: of it, only `values` and `save`.
                 current = None
                 named = []
+                assigned = set()
+                echoed = []
                 if instance is not None:
                     current = self._lock_current(instance, db)
                     if check_stored is not None:
@@ -432,16 +484,19 @@ class ModelWorkflow:
                     # An update never writes another row through a key (a
                     # parent's, saved at the key named): refused, as is a
                     # key its field cannot take, before `state_of` reads
-                    # the proposed instance.
-                    self._refuse_changed_keys(values, current, db)
+                    # the proposed instance. A key echoed back is kept.
+                    echoed = self._refuse_changed_keys(values, current, db)
                 else:
                     # A key the database assigns, or one its field cannot
                     # take, is refused before `state_of` reads the proposed
                     # instance (a `schema_out` state would raise on it).
-                    named = self._named_keys(values, db)
+                    named, assigned = self._named_keys(values, db)
                 applied = model() if current is None else copy.copy(current)
                 for name, value in values.items():
                     setattr(applied, name, value)
+                # A key echoed back in another form ("7" for 7) is the
+                # stored row's: the proposed instance holds it as stored.
+                _keep_stored_keys(applied, current, echoed)
                 proposed = state_of(applied)
                 contexts_after = contexts_of(contexts_for, applied)
                 if current is None:
@@ -486,7 +541,7 @@ class ModelWorkflow:
                         request,
                         self.iri,
                         instance=instance,
-                        save=save,
+                        save=_keeping_stored_keys(save, instance, current, echoed),
                         model=model,
                         contexts_for=contexts_for,
                         queryset=queryset,
@@ -504,7 +559,7 @@ class ModelWorkflow:
                         self._recheck_created(request, obj, contexts_for)
                 self._check_saved_body(
                     obj,
-                    values,
+                    {name: v for name, v in values.items() if name not in assigned},
                     state_of=state_of,
                     contexts_for=contexts_for,
                     decision=decision,
@@ -557,19 +612,24 @@ class ModelWorkflow:
                     add(link, _key_chain(parent))
         return names
 
-    def _named_keys(self, values: Mapping[str, Any], db: str) -> list[_NamedKey]:
+    def _named_keys(
+        self, values: Mapping[str, Any], db: str
+    ) -> tuple[list[_NamedKey], set[str]]:
         """The keys `values` names (`_key_names`): each name used, its value
         as the key field stores it (a model instance as the value Django
         sets, `_instance_value`), that field, and the models whose rows it
-        names. A value ``None`` (the database assigns it) is no key named.
-        ``RequestFieldsInvalidError`` (400) keyed by the name used, before
-        any lookup, for a key the database assigns (the root of its chain,
-        `_key_chain`, has an ``AutoField``, ``BigAutoField`` or
+        names; and the names `values` gives ``None`` for a key the database
+        assigns (no key named: the database assigns it, as when `values`
+        leaves it out, so the saved row is not compared with ``None``
+        there). ``RequestFieldsInvalidError`` (400) keyed by the name used,
+        before any lookup, for a key the database assigns (the root of its
+        chain, `_key_chain`, has an ``AutoField``, ``BigAutoField`` or
         ``SmallAutoField`` primary key: a create naming one, stored or
         free, would overwrite a row or, on PostgreSQL, take an id its
         sequence gives later) and for a value the key field cannot take
         (``"abc"`` for an integer key, or one no column of it holds on
-        `db`, `_key_value`). A key
+        `db`, `_key_value`; ``None`` for a key nothing assigns, a natural
+        key, which no check before the save would otherwise refuse). A key
         the client chooses (a natural key, or a primary key with a
         ``default`` the client may supply) is named. ``pk`` names the
         primary key and each key Django's ``Model.pk`` setter also sets
@@ -577,12 +637,13 @@ class ModelWorkflow:
         a primary key of its own, created with ``pk`` set to a stored
         parent's key, would otherwise save that parent's row."""
         named = []
+        assigned = set()
         for name, (field, models) in self._key_names().items():
-            value = values.get(name)
+            if name not in values:
+                continue
+            value = values[name]
             if isinstance(value, Model):
                 value = _instance_value(field, value)
-            if value is None:
-                continue
             # ``pk`` also sets each parent's key whose link is not the
             # primary key (Django's ``Model.pk`` setter): each is a key
             # named, refused or looked up on its own model's chain.
@@ -590,7 +651,13 @@ class ModelWorkflow:
             if name == "pk":
                 keys += self._pk_parent_keys()
             for key_field, key_models in keys:
-                if isinstance(key_models[-1]._meta.pk, AutoFieldMixin):
+                by_database = isinstance(key_models[-1]._meta.pk, AutoFieldMixin)
+                if value is None:
+                    if not by_database:
+                        raise RequestFieldsInvalidError({name: [_INVALID_KEY_MESSAGE]})
+                    assigned.add(name)
+                    continue
+                if by_database:
                     raise RequestFieldsInvalidError({name: [_ASSIGNED_KEY_MESSAGE]})
                 named.append(
                     (
@@ -600,7 +667,7 @@ class ModelWorkflow:
                         key_models,
                     )
                 )
-        return named
+        return named, assigned
 
     def _pk_parent_keys(self) -> list[tuple[Any, list[type[Model]]]]:
         """The keys setting ``pk`` sets besides the primary key (Django's
@@ -617,7 +684,7 @@ class ModelWorkflow:
 
     def _refuse_changed_keys(
         self, values: Mapping[str, Any], current: Model, db: str
-    ) -> None:
+    ) -> list:
         """Before an update's workflow check (and before `state_of` reads
         the proposed instance): ``RequestFieldsInvalidError`` (400, keyed by
         the name used) when `values` names a key (`_key_names`) with a value
@@ -632,7 +699,12 @@ class ModelWorkflow:
         ``Model.pk`` setter), so ``pk`` must hold each of those too. A key
         echoed back with its stored value (compared as the field stores
         both, a model instance as the value Django sets, `_instance_value`)
-        is accepted."""
+        is accepted: returns the key fields `values` echoes, which
+        `_save_checked` gives `current`'s values (`_keep_stored_keys`), so
+        a key echoed in another form (``"7"`` for ``7``, a UUID as its
+        text) is held as stored by the proposed instance and by the object
+        the save returns, which scoped-rbac's post-save check reads."""
+        echoed = []
         for name, (field, _) in self._key_names().items():
             if name not in values:
                 continue
@@ -644,6 +716,9 @@ class ModelWorkflow:
                 stored = _prepared(each, getattr(current, each.attname))
                 if _key_value(name, each, value, db) != stored:
                     raise RequestFieldsInvalidError({name: [_CHANGED_KEY_MESSAGE]})
+                if each not in echoed:
+                    echoed.append(each)
+        return echoed
 
     def _refuse_stored_key(self, named: list[_NamedKey], db: str) -> None:
         """Before a create's save: ``RequestFieldsInvalidError`` (400,
@@ -677,10 +752,15 @@ class ModelWorkflow:
         key stored before. Else the route's save wrote another row than the
         one checked (it updated a stored row of another key, inserted
         another model's, a subclass's included, or wrote by a means sending
-        no ``post_save``, as ``bulk_create`` does, even at the key the
-        values name): a ``CheckedBodyMismatch`` (500), logged. It sees the
-        model's own row only: an ancestor row a multi-table save updates
-        sends no ``post_save`` (follow-up
+        no ``post_save``, as ``bulk_create`` does): a
+        ``CheckedBodyMismatch`` (500), logged. A save that inserts the key
+        the values name by such a means (``bulk_create``, raw SQL, or a
+        checked create of the same model nested in it, whose insert is
+        recorded for that create only) and then saves that row again leaves
+        the race's sign, an update of it: it cannot be told from the race
+        inside the transaction, and gets the client's 400, unlogged. It
+        sees the model's own row only: an ancestor row a multi-table save
+        updates sends no ``post_save`` (follow-up
         ``checked-create-mti-parent-race``)."""
         concrete = self.model._meta.concrete_model
         pk = concrete._meta.pk

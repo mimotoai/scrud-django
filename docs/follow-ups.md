@@ -2113,7 +2113,18 @@ multi-table chain, whoever chooses its keys, in two ways:
   the stored `Entry` row is overwritten with `values` and moved into
   their context, whatever its key's kind (an `AutoField` included, as
   the refusal reads `values`, not what `save` builds). The README tells
-  a route never to do this; nothing enforces it.
+  a route never to do this; nothing enforces it;
+* the same on an update (`instance` given): a route's `save` that sets a
+  parent's key or a parent link itself (`values={"title": ...}`, then
+  `obj.id = victim.pk; obj.save()` on a `Clip`, whose primary key is its
+  own `code`) saves the parent's row at that key, overwriting another
+  `Entry` and moving it into the clip's context. The update's key check
+  (`_refuse_changed_keys`) reads `values` only, and scoped-rbac's
+  `PrimaryKeyChanged` compares the model's own primary key only, which
+  did not change. On a model with no parents, a `save` changing `pk` is
+  refused by `PrimaryKeyChanged`. The README tells a route's `save`,
+  a create's or an update's, never to set a parent key or link;
+  nothing enforces it.
 
 Not closed. Reading the ancestor row back after the save cannot detect
 it (the UPDATE writes every column, so the row holds what the save wrote
@@ -2135,7 +2146,9 @@ then saves the volume with that key) and
 `test_a_child_create_whose_save_sets_the_parent_link_is_refused` (the
 `Story` save above, onto an `Entry` in another context): each must be
 refused, rolled back, the ancestor row unchanged, and send no
-`scrud_post_save`.
+`scrud_post_save`. For the update, a test of a `Clip` in "a" whose
+route `save` sets `id` to an `Entry` in "b" (`values` naming only the
+title): refused, rolled back, the entry unchanged.
 
 <a id="checked-create-db-filled-keys"></a>
 ## checked-create-db-filled-keys: keys the checked create's refusal does not cover
@@ -2154,7 +2167,10 @@ generated, or has `db_returning` (and offer a hook for a field the model
 knows is sequence-backed). Test: a model whose primary key is an
 `IntegerField(primary_key=True, db_default=...)` (or a `GeneratedField`
 where the backend allows it): a create naming a free key is refused with
-`_ASSIGNED_KEY_MESSAGE`, nothing inserted.
+`_ASSIGNED_KEY_MESSAGE`, nothing inserted. Such a key given `None` is
+also refused today (`_INVALID_KEY_MESSAGE`, as a natural key's `None`
+is), where the database would fill it; with the fix it names no key, as
+an `AutoField`'s `None` does.
 
 A composite primary key (Django 5.2's `CompositePrimaryKey`) named as
 `pk` (a tuple) is among `_key_names` and is looked up, but its member
@@ -2175,6 +2191,29 @@ a member field changed on update is caught only after the save, by
 scoped-rbac's `PrimaryKeyChanged`, not before it. Test: an update of a
 composite-key row echoing its `pk` as a list (expected: accepted), and
 one changing a member field (expected: the 400 before the save).
+
+<a id="checked-write-key-validators"></a>
+## checked-write-key-validators: a key value beyond its field's length or precision is a 500 at the INSERT
+
+A checked write (`ModelWorkflow.write` or `.save_checked`) refuses a key
+value its field cannot take with the client's 400 ("Not a valid primary
+key.", `_key_value`): one `to_python` refuses or overflows on, `None` for
+a key the database does not assign, and an integer outside the write
+database's column range (`_in_column_range`). Nothing else of the field's
+validation is run on the key. A natural key longer than its `CharField`'s
+`max_length`, or a `DecimalField` key beyond its `max_digits` or
+`decimal_places`, is looked up (no row has it), passes every check and
+fails at the INSERT on PostgreSQL and on MySQL or MariaDB in strict mode
+(`DataError`, a 500), while SQLite stores it as given. Any non-key field
+of a checked write has the same gap; a route's input schema usually
+bounds it, and a key is the one the checks claim to cover. Fix: in
+`_key_value`, run the target field's validators on the prepared key
+(`target.run_validators(key)`: `MaxLengthValidator`, the decimal
+validator, Django's connection-based integer range validators) and answer
+a `ValidationError` with the same 400. Test: a model with a
+`CharField(max_length=N, primary_key=True)`, and a checked create naming
+a key of N+1 characters: the 400 keyed by the name used, nothing
+written, on every backend (SQLite included, where it is stored today).
 
 # Decided
 

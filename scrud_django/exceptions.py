@@ -1080,8 +1080,10 @@ class CheckedBodyMismatch(ScrudException):
     updated (one whose key `values` does not name, else that key was
     stored concurrently, the client's 400), inserted an instance of
     another model (a subclass's included), or wrote by a means that sends
-    no ``post_save`` (a queryset ``update``, ``bulk_create``, raw SQL),
-    whatever key `values` names.
+    no ``post_save`` (a queryset ``update``, ``bulk_create``, raw SQL). A
+    save that inserts the key `values` names by such a means and then
+    saves that row again cannot be told from the concurrent write: the
+    client's 400, not this error.
 
     What a checked save guarantees is that the
     checked values are saved, field by field as the field stores them, and

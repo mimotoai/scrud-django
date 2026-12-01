@@ -71,15 +71,19 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `BigAutoField` or `SmallAutoField` primary key, or an ancestor's key or
   parent link, when the root's primary key is one), stored or free, the
   natural key of a stored row (or, for a multi-table child, of a stored
-  ancestor row), or a key value its field cannot take (infinity, or an
-  integer outside the write database's column range, included; `pk` naming also
+  ancestor row), or a key value its field cannot take (infinity, an
+  integer outside the write database's column range, or `None` for a key
+  the database does not assign, a natural key, included; `None` for one
+  it assigns names no key; `pk` naming also
   each parent's key Django's `Model.pk` setter sets: for a child with a
   primary key of its own, or a second parent), now gets
   `RequestFieldsInvalidError` (400) from `save_checked` (and the new
   `write`), where 0.18.0's `save_checked` updated the row, inserted it or
   answered 500. A `write` or `save_checked` create whose `save` inserts
-  through `bulk_create` or raw SQL (no `post_save`; even at the natural
-  key `values` names, which is not the client's 400), returns a row it did
+  through `bulk_create` or raw SQL (no `post_save`; at the natural key
+  `values` names too, unless the save then saves that row again, which
+  cannot be told from a concurrent write's race and is the client's 400),
+  returns a row it did
   not insert (an existing one from `get_or_create`, say), or inserts an
   instance of another model than the workflow's own concrete model (a
   subclass's included: an `Entry` workflow whose `save` creates a
@@ -102,7 +106,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (Security)), refused after the save with scoped-rbac's
   `PrimaryKeyChanged` (also a 400, for the model's own primary key: now
   the scrud 400 before the save), or failed with a 500. A key echoed
-  back with its stored value is accepted. Naming `pk` sets each parent's
+  back with its stored value is accepted, in any form the field takes
+  (see Fixed). Naming `pk` sets each parent's
   key whose link is not the primary key too (Django's `Model.pk`
   setter), so `pk` must hold those as well: for a child with a primary
   key of its own an update naming `pk` is refused (it was a 500); name
@@ -521,6 +526,29 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **A link that falls back across namespaces is no longer silent**
   (follow-up `ninja-namespace-fallback-logging`): an error within a
   version, a DEBUG record outside one.
+* **A checked update echoing its key in another form is accepted.** A
+  `ModelWorkflow.write` or `.save_checked` update whose `values` echo the
+  row's own primary key in another Python form than the field's (`"7"`
+  for `7`, a UUID primary key as its JSON text, as a body carries it) was
+  refused after the save by scoped-rbac's `PrimaryKeyChanged` (a 400,
+  rolled back, once the UPDATE had run and synchronous `post_save`
+  receivers had fired), which compares the saved object's key as it is.
+  The object the route's `save` returns is now given the stored value of
+  each key the values echo, so the update is accepted; a key the `save`
+  itself changes is still refused.
+* **A checked create naming a natural key as `None` is the client's
+  400.** A `write` or `save_checked` create whose `values` give a key the
+  database does not assign `None` (`{"slug": None}` for a natural key, or
+  `{"slug": "x", "pk": None}`, as Django sets `pk` after the fields) was
+  taken as a key the database assigns, passed every check before the
+  save and was refused after it as `CheckedBodyMismatch` (500, logged).
+  It is now `RequestFieldsInvalidError` (400, "Not a valid primary key.",
+  keyed by the name given `None`) before any lookup or save. `None` for a
+  key the database assigns (an `AutoField`-family primary key, or a
+  multi-table root ancestor's) still names no key, and such a create
+  given it by the key's field name or `attname` (`{"id": None}`) now
+  creates, where the saved row's assigned key was compared with `None`
+  (a `CheckedBodyMismatch`).
 
 ## 0.18.0
 
