@@ -1071,9 +1071,19 @@ class CheckedBodyMismatch(ScrudException):
     """A checked save (``ModelWorkflow.save_checked``, ``.write``) whose
     `save` wrote other content than the workflow check authorized: a field
     the checked values name holds another value in the saved row (compared
-    as the field stores both), the saved row takes other transitions
-    than the authorized ones, or a create's save returned a row it did not
-    insert (it updated a stored row). What a checked save guarantees is that the
+    as the field stores both), or the saved row takes other transitions
+    than the authorized ones.
+
+    A create's save must also return a row it inserted: one of the
+    workflow's own concrete model, with a ``post_save`` with ``created``
+    for its key. It is this error too when the save returned a row it
+    updated (one whose key `values` does not name, else that key was
+    stored concurrently, the client's 400), inserted an instance of
+    another model (a subclass's included), or wrote by a means that sends
+    no ``post_save`` (a queryset ``update``, ``bulk_create``, raw SQL),
+    whatever key `values` names.
+
+    What a checked save guarantees is that the
     checked values are saved, field by field as the field stores them, and
     that the transitions are the authorized ones. `checked` and `saved` are
     the workflow states (the check's proposed state, and the saved row's),

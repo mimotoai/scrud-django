@@ -33,8 +33,8 @@ from typing import Any
 import ninja
 import pydantic
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import router, transaction
-from django.db.models import Model, QuerySet
+from django.db import connections, router, transaction
+from django.db.models import IntegerField, Model, QuerySet
 from django.db.models.fields import AutoFieldMixin
 from django.db.models.signals import post_save
 from scoped_rbac import access
@@ -303,7 +303,9 @@ class ModelWorkflow:
            link, updating that ancestor's row; ``pk`` also names each
            parent's key Django's ``Model.pk`` setter sets, for a child with
            a primary key of its own or a second parent), stored or free, or
-           a key value the field cannot take (``"abc"`` for an integer key), is
+           a key value the field cannot take (``"abc"`` for an integer key,
+           infinity, or an integer outside the write database's column
+           range for the field), is
            refused before any lookup and before step 1 reads the proposed
            state (which a `schema_out` state could not read):
            ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, its
@@ -314,10 +316,14 @@ class ModelWorkflow:
            as a UUID) is looked up on the write database, on the model's
            row and each ancestor's, with ``select_for_update()``: the same
            400 when a row is stored, the same answer wherever that row is,
-           and created when none is. A composite primary key is not among
-           the names refused (follow-up ``checked-create-db-filled-keys``,
-           as are primary keys the database fills by other means than an
-           ``AutoField``-family field);
+           and created when none is. A key given as a model instance (a
+           parent link by its name) is the value Django's descriptor sets,
+           the instance's value of the field the link targets, not its
+           ``pk``. A composite primary key named as ``pk`` (a tuple) is
+           looked up; named by its member fields it is not (follow-up
+           ``checked-create-db-filled-keys``, as are primary keys the
+           database fills by other means than an ``AutoField``-family
+           field);
         3. ``scoped_rbac.ninja.save_checked`` of `save` (and `queryset`, what
            the saved object is read back through), whose post-save check
            requires the request to be marked workflow-authorized for this
@@ -327,11 +333,13 @@ class ModelWorkflow:
            ``post_save`` of the model's concrete class with ``created`` for
            its key, sent in this write), else the write is rolled back:
            the same ``RequestFieldsInvalidError`` when `values` names its
-           key (a concurrent write stored it after the lookup), else
-           ``CheckedBodyMismatch`` (the route's save updated a stored row,
-           inserted an instance of another model, a subclass included, or
-           wrote without sending ``post_save``, as a queryset ``update`` or
-           ``bulk_create`` does). That check sees the workflow model's own
+           key and the save updated that row (a ``post_save`` of it without
+           ``created``: a concurrent write stored it after the lookup),
+           else ``CheckedBodyMismatch``, logged (the route's save updated a
+           stored row of another key, inserted an instance of another
+           model, a subclass included, or wrote without sending
+           ``post_save``, as a queryset ``update`` or ``bulk_create`` does,
+           even at the key `values` names). That check sees the workflow model's own
            row only, not an ancestor row a multi-table save updates (Django
            sends no signal for it): a route's `save` must not set a parent
            link itself (follow-up ``checked-create-mti-parent-race``). A
@@ -424,12 +432,12 @@ class ModelWorkflow:
                     # parent's, saved at the key named): refused, as is a
                     # key its field cannot take, before `state_of` reads
                     # the proposed instance.
-                    self._refuse_changed_keys(values, current)
+                    self._refuse_changed_keys(values, current, db)
                 else:
                     # A key the database assigns, or one its field cannot
                     # take, is refused before `state_of` reads the proposed
                     # instance (a `schema_out` state would raise on it).
-                    named = self._named_keys(values)
+                    named = self._named_keys(values, db)
                 applied = model() if current is None else copy.copy(current)
                 for name, value in values.items():
                     setattr(applied, name, value)
@@ -548,17 +556,19 @@ class ModelWorkflow:
                     add(link, _key_chain(parent))
         return names
 
-    def _named_keys(self, values: Mapping[str, Any]) -> list[_NamedKey]:
+    def _named_keys(self, values: Mapping[str, Any], db: str) -> list[_NamedKey]:
         """The keys `values` names (`_key_names`): each name used, its value
-        as the key field stores it (a model instance as its key), that
-        field, and the models whose rows it names. A value ``None`` (the
-        database assigns it) is no key named. ``RequestFieldsInvalidError``
-        (400) keyed by the name used, before any lookup, for a key the
-        database assigns (the root of its chain, `_key_chain`, has an
-        ``AutoField``, ``BigAutoField`` or ``SmallAutoField`` primary key:
-        a create naming one, stored or free, would overwrite a row or, on
-        PostgreSQL, take an id its sequence gives later) and for a value
-        the key field cannot take (``"abc"`` for an integer key). A key
+        as the key field stores it (a model instance as the value Django
+        sets, `_instance_value`), that field, and the models whose rows it
+        names. A value ``None`` (the database assigns it) is no key named.
+        ``RequestFieldsInvalidError`` (400) keyed by the name used, before
+        any lookup, for a key the database assigns (the root of its chain,
+        `_key_chain`, has an ``AutoField``, ``BigAutoField`` or
+        ``SmallAutoField`` primary key: a create naming one, stored or
+        free, would overwrite a row or, on PostgreSQL, take an id its
+        sequence gives later) and for a value the key field cannot take
+        (``"abc"`` for an integer key, or one no column of it holds on
+        `db`, `_key_value`). A key
         the client chooses (a natural key, or a primary key with a
         ``default`` the client may supply) is named. ``pk`` names the
         primary key and each key Django's ``Model.pk`` setter also sets
@@ -569,7 +579,7 @@ class ModelWorkflow:
         for name, (field, models) in self._key_names().items():
             value = values.get(name)
             if isinstance(value, Model):
-                value = value.pk
+                value = _instance_value(field, value)
             if value is None:
                 continue
             # ``pk`` also sets each parent's key whose link is not the
@@ -582,7 +592,12 @@ class ModelWorkflow:
                 if isinstance(key_models[-1]._meta.pk, AutoFieldMixin):
                     raise RequestFieldsInvalidError({name: [_ASSIGNED_KEY_MESSAGE]})
                 named.append(
-                    (name, _key_value(name, key_field, value), key_field, key_models)
+                    (
+                        name,
+                        _key_value(name, key_field, value, db),
+                        key_field,
+                        key_models,
+                    )
                 )
         return named
 
@@ -599,7 +614,9 @@ class ModelWorkflow:
             if link is not None and link != model._meta.pk
         ]
 
-    def _refuse_changed_keys(self, values: Mapping[str, Any], current: Model) -> None:
+    def _refuse_changed_keys(
+        self, values: Mapping[str, Any], current: Model, db: str
+    ) -> None:
         """Before an update's workflow check (and before `state_of` reads
         the proposed instance): ``RequestFieldsInvalidError`` (400, keyed by
         the name used) when `values` names a key (`_key_names`) with a value
@@ -613,7 +630,8 @@ class ModelWorkflow:
         parent's key whose link is not the primary key (Django's
         ``Model.pk`` setter), so ``pk`` must hold each of those too. A key
         echoed back with its stored value (compared as the field stores
-        both) is accepted."""
+        both, a model instance as the value Django sets, `_instance_value`)
+        is accepted."""
         for name, (field, _) in self._key_names().items():
             if name not in values:
                 continue
@@ -623,7 +641,7 @@ class ModelWorkflow:
             value = values[name]
             for each in fields:
                 stored = _prepared(each, getattr(current, each.attname))
-                if _key_value(name, each, value) != stored:
+                if _key_value(name, each, value, db) != stored:
                     raise RequestFieldsInvalidError({name: [_CHANGED_KEY_MESSAGE]})
 
     def _refuse_stored_key(self, named: list[_NamedKey], db: str) -> None:
@@ -649,46 +667,55 @@ class ModelWorkflow:
         """After a create's save: `obj`, what it returned, must be a row
         the save inserted on `db` (a ``post_save`` of the model's concrete
         class, ``created``, with `obj`'s key, among `saves`). Otherwise it
-        updated a stored row (or inserted another model's, a subclass's
-        included, or wrote by a means sending no ``post_save``), refused,
-        rolling the write back: when a key in `named` (`_named_keys` of the
-        values) is `obj`'s, it was stored meanwhile (by a concurrent write,
-        between `_refuse_stored_key`'s lookup and the save), the same
-        ``RequestFieldsInvalidError`` as a key stored before; else (no key
-        named, or another one) the route's save wrote another row than the
-        one checked, a ``CheckedBodyMismatch`` (500), logged. It sees the
+        is refused, rolling the write back. When the save updated `obj`'s
+        row (a ``post_save`` of the model's concrete class without
+        ``created``, with `obj`'s key, on `db`) and a key in `named`
+        (`_named_keys` of the values) is `obj`'s, the row was stored
+        meanwhile (by a concurrent write, between `_refuse_stored_key`'s
+        lookup and the save): the same ``RequestFieldsInvalidError`` as a
+        key stored before. Else the route's save wrote another row than the
+        one checked (it updated a stored row of another key, inserted
+        another model's, a subclass's included, or wrote by a means sending
+        no ``post_save``, as ``bulk_create`` does, even at the key the
+        values name): a ``CheckedBodyMismatch`` (500), logged. It sees the
         model's own row only: an ancestor row a multi-table save updates
         sends no ``post_save`` (follow-up
         ``checked-create-mti-parent-race``)."""
         concrete = self.model._meta.concrete_model
         pk = concrete._meta.pk
         key = _prepared(pk, obj.pk)
-        inserted = any(
-            created
-            and using == db
-            and issubclass(sender, Model)
-            and sender._meta.concrete_model is concrete
-            and _prepared(pk, saved_pk) == key
-            for sender, saved_pk, created, using in saves
-        )
-        if inserted:
+
+        def saved(inserted: bool) -> bool:
+            # A save of `obj`'s row on `db`, inserting it or updating it.
+            return any(
+                bool(created) is inserted
+                and using == db
+                and issubclass(sender, Model)
+                and sender._meta.concrete_model is concrete
+                and _prepared(pk, saved_pk) == key
+                for sender, saved_pk, created, using in saves
+            )
+
+        if saved(inserted=True):
             return
         # Each named value against what `obj` holds in that name's field
-        # (a second parent's link holds that parent's key, not `obj.pk`).
+        # (a second parent's link holds that parent's key, not `obj.pk`):
+        # the client's 400 only for the race's sign, an update of that row.
         stored = [
             name
             for name, value, field, _ in named
             if value == _prepared(field, getattr(obj, field.attname))
         ]
-        if stored:
+        if stored and saved(inserted=False):
             raise RequestFieldsInvalidError(
                 {name: [_STORED_KEY_MESSAGE] for name in stored}
             )
         label = self.model._meta.label
         mismatch = CheckedBodyMismatch(
             f"The create of {label} ({self.iri}) returned pk {obj.pk}, which "
-            "was not inserted by its save: the save updated a stored row (or "
-            "wrote without sending post_save, as a queryset update or "
+            "was not inserted by its save: the save updated a stored row, "
+            "inserted an instance of another model (a subclass included), or "
+            "wrote without sending post_save (as a queryset update or "
             "bulk_create does). A checked create inserts the row it returns; "
             "the write is rolled back."
         )
@@ -1101,12 +1128,13 @@ def _concrete_field(model: type[Model], name: str):
 
 def _prepared(field, value):
     """`value` as `field` stores it, in Python: parsed (``to_python``; a
-    related field's value is its target's, a model instance its primary
-    key) and prepared (``get_prep_value``: an aware datetime under
-    ``USE_TZ``). ``value`` itself when the field refuses it."""
+    related field's value is its target's, a model instance the value
+    Django sets, `_instance_value`) and prepared (``get_prep_value``: an
+    aware datetime under ``USE_TZ``). ``value`` itself when the field
+    refuses it."""
     if field.is_relation:
         if isinstance(value, Model):
-            value = value.pk
+            value = _instance_value(field, value)
         field = field.target_field
     try:
         return field.get_prep_value(field.to_python(value))
@@ -1114,18 +1142,53 @@ def _prepared(field, value):
         return value
 
 
-def _key_value(name: str, field, value):
+def _instance_value(field, value: Model):
+    """The value Django sets for `field` given the model instance `value`:
+    for a relation, the instance's value of the field it targets (its
+    ``attname``, as the forward descriptor reads it), which is not the
+    instance's ``pk`` for a subclass instance with a primary key of its own
+    or a second parent's; for any other field, its ``pk``."""
+    if field.is_relation:
+        return getattr(value, field.target_field.attname)
+    return value.pk
+
+
+def _key_value(name: str, field, value, db: str):
     """`value`, given in `values` under `name` as a key of `field`, as the
-    field stores it (a model instance as its key; a related field's value
-    as its target's): ``RequestFieldsInvalidError`` (400, keyed by `name`)
-    when the field cannot take it (``"abc"`` for an integer key)."""
+    field stores it (a model instance as the value Django sets,
+    `_instance_value`; a related field's value as its target's):
+    ``RequestFieldsInvalidError`` (400, keyed by `name`) when the field
+    cannot take it (``"abc"`` for an integer key, infinity, whose
+    conversion overflows) or, for an integer field, no column of it holds
+    it on `db` (outside the backend's ``integer_field_range`` for the
+    field's internal type, when it has one: on PostgreSQL, MySQL and
+    MariaDB 32 bits for an ``IntegerField``; on SQLite 64 bits for every
+    integer field), which would otherwise be found by no lookup and fail
+    only at the INSERT."""
     if isinstance(value, Model):
-        value = value.pk
+        value = _instance_value(field, value)
     target = field.target_field if field.is_relation else field
     try:
-        return target.get_prep_value(target.to_python(value))
-    except (DjangoValidationError, TypeError, ValueError):
+        key = target.get_prep_value(target.to_python(value))
+    except (DjangoValidationError, TypeError, ValueError, OverflowError):
         raise RequestFieldsInvalidError({name: [_INVALID_KEY_MESSAGE]}) from None
+    if not _in_column_range(target, key, db):
+        raise RequestFieldsInvalidError({name: [_INVALID_KEY_MESSAGE]})
+    return key
+
+
+def _in_column_range(field, value, db: str) -> bool:
+    """Whether a column of the integer `field` holds the int `value` on
+    `db` (``connection.ops.integer_field_range`` of its internal type; a
+    bound ``None`` is none). True for any other field or value, and for an
+    internal type the backend gives no range for."""
+    if not isinstance(field, IntegerField) or not isinstance(value, int):
+        return True
+    try:
+        low, high = connections[db].ops.integer_field_range(field.get_internal_type())
+    except KeyError:
+        return True
+    return (low is None or value >= low) and (high is None or value <= high)
 
 
 def _same_field_value(model: type[Model], obj: Model, name: str, value) -> bool:

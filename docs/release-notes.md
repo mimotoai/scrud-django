@@ -71,13 +71,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `BigAutoField` or `SmallAutoField` primary key, or an ancestor's key or
   parent link, when the root's primary key is one), stored or free, the
   natural key of a stored row (or, for a multi-table child, of a stored
-  ancestor row), or a key value its field cannot take (`pk` naming also
+  ancestor row), or a key value its field cannot take (infinity, or an
+  integer outside the write database's column range, included; `pk` naming also
   each parent's key Django's `Model.pk` setter sets: for a child with a
   primary key of its own, or a second parent), now gets
   `RequestFieldsInvalidError` (400) from `save_checked` (and the new
   `write`), where 0.18.0's `save_checked` updated the row, inserted it or
   answered 500. A `write` or `save_checked` create whose `save` inserts
-  through `bulk_create` or raw SQL (no `post_save`), returns a row it did
+  through `bulk_create` or raw SQL (no `post_save`; even at the natural
+  key `values` names, which is not the client's 400), returns a row it did
   not insert (an existing one from `get_or_create`, say), or inserts an
   instance of another model than the workflow's own concrete model (a
   subclass's included: an `Entry` workflow whose `save` creates a
@@ -404,8 +406,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `select_for_update`), and after `save` the
   returned object must be a row the save inserted (Django's `post_save`
   with `created`), else the write is rolled back: the same 400 when
-  `values` names its key (stored concurrently after the lookup), else
-  `CheckedBodyMismatch` (500, the route's save updated a stored row). For
+  `values` names its key and the save updated that row (stored
+  concurrently after the lookup), else `CheckedBodyMismatch` (500, logged:
+  the route's save updated a stored row, inserted another model's or
+  wrote without `post_save`). For
   a multi-table child, naming an ancestor's key (its primary key or the
   parent link), which would update the ancestor's row, is refused the same
   way, and a key value the field cannot take is the same 400 rather than a
@@ -417,7 +421,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   concurrently between the create's lookup and its save, or a route's
   `save` that sets the parent link itself) is not yet refused (follow-up
   `checked-create-mti-parent-race`), nor is a create naming a stored
-  composite primary key before its save, nor a free key of a primary key
+  composite primary key by its member fields (named as `pk`, a tuple, it
+  is looked up) before its save, nor a free key of a primary key
   the database fills by other means than an `AutoField`-family field
   (follow-up `checked-create-db-filled-keys`).
 * **Security: a checked update never writes another row through a parent
@@ -441,7 +446,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   that parent's row and moved it into the creator's context. `pk` now
   names each of those keys too: one the database assigns is refused
   before any lookup, a natural one is looked up on its own model, the
-  same 400 as any other key named.
+  same 400 as any other key named. A key given as a model instance (a
+  parent link by its name) is read as Django's descriptor sets it, the
+  instance's value of the field the link targets, not its `pk`: a
+  subclass instance with a primary key of its own (a `Booklet` of code
+  "5" and number 7 as a `Volume`'s `catalog_ptr`) set the link to 7
+  while the checks read 5, caught only after the save (`PrimaryKeyChanged`
+  on an update, a 500 on a create); it is now the 400 before it.
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's

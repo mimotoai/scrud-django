@@ -571,26 +571,40 @@ def destroy_article(request, pk: str, obj):
   (400, code `invalid`, its `errors` keyed by the name `values` used):
   leave it out (a free one would also take an id a PostgreSQL sequence
   gives later). A key value the field cannot take (`"abc"` for an integer
-  key) is the same 400, also refused before the proposed state is read
-  (a `schema_out` state could not read it). A key the client chooses (a
+  key, infinity, or an integer outside the range the write database's
+  column holds for the field, `integer_field_range`: 32 bits for an
+  `IntegerField` on PostgreSQL, MySQL and MariaDB, 64 on SQLite) is the
+  same 400, also refused before the proposed state is read (a
+  `schema_out` state could not read it). A key given as a model instance
+  (a parent link by its name, `<parent>_ptr`) is read as Django's
+  descriptor sets it: the instance's value of the field the link
+  targets, not its `pk` (they differ for a subclass instance with a
+  primary key of its own). A key the client chooses (a
   natural key, or a primary key with a `default` the client may supply,
   such as a UUID) is looked up after the workflow check, on the model's
   row and each ancestor's, with `select_for_update`, so a stored row is
   not deleted or moved meanwhile: when one is stored the create is
   refused with the same 400, the same answer whether or not the requester
-  may read that row, and when none is the row is created. Composite
-  primary keys (Django 5.2's `CompositePrimaryKey`) are not among the
-  names refused: a create naming a stored one's fields is caught only
+  may read that row, and when none is the row is created. A composite
+  primary key (Django 5.2's `CompositePrimaryKey`) named as `pk` (a
+  tuple) is named and looked up like any key the client chooses
+  (untested); a create naming a stored one by its member fields (`a` and
+  `b` of `CompositePrimaryKey("a", "b")`) is not, and is caught only
   after `save`, as below. After `save`, the object it returns must be a
   row of the workflow's own model that `save` inserted (Django's
   `post_save` with `created`, of the model's concrete class, sent in the
   write); otherwise the write is rolled back, with the same
-  `RequestFieldsInvalidError` when `values` names its key (a concurrent
+  `RequestFieldsInvalidError` when `values` names its key and `save`
+  updated that row (a `post_save` of it without `created`: a concurrent
   write stored it after the lookup), else `CheckedBodyMismatch` (your
-  `save` updated a stored row, inserted an instance of another model, a
-  subclass included, or wrote by a means that sends no `post_save`, such
-  as a queryset `update` or `bulk_create`). So a create's `save` must
-  insert an instance of the workflow's own concrete model. That check
+  `save` updated a stored row of another key, inserted an instance of
+  another model, a subclass included, or wrote by a means that sends no
+  `post_save`, such as a queryset `update` or `bulk_create`, even at the
+  key `values` names). So a create's `save` must insert an instance of
+  the workflow's own concrete model. A model whose own `save()` derives
+  its natural key (from other fields, say) should have the route put
+  that key in `values`, so that a clash with a stored row is the client's
+  400 rather than the 500 of a save that updated a row no key named. That check
   sees the workflow model's own row only: when a multi-table child is
   saved, Django updates or inserts each ancestor's row without a signal
   of its own, so a save that writes onto a stored ancestor row is not
@@ -1394,8 +1408,8 @@ def legacy_posts(workflow):
     `scrud_django.exceptions.RequestFieldsInvalidError` (400, code
     `invalid`, its `errors` keyed by the name `values` gave the key);
   * a save that wrote something other than it checked (a create's save
-    that updated a stored row, or inserted another model's row, a
-    subclass's included):
+    that updated a stored row, inserted another model's row, a
+    subclass's included, or wrote without sending `post_save`):
     `scrud_django.exceptions.CheckedBodyMismatch` (500, code
     `checked_body_mismatch`), the route's error, not the client's (see
     [Your own models with workflow](#your-own-models-with-workflow-ninja)).

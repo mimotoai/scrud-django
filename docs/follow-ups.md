@@ -2181,15 +2181,17 @@ knows is sequence-backed). Test: a model whose primary key is an
 where the backend allows it): a create naming a free key is refused with
 `_ASSIGNED_KEY_MESSAGE`, nothing inserted.
 
-Composite primary keys (Django 5.2's `CompositePrimaryKey`) are not
-among `_key_names` either: a create whose `values` name a stored
-composite key's fields passes the pre-save check, and the save's update
-is caught only after it (`CheckedBodyMismatch`, a 500, rolled back), not
-refused as the client's 400. The README says the refusal does not
-support them. Fix: add a composite primary key's fields (all named, as a
-tuple) to the key names and look the tuple up. Test: a model with a
-`CompositePrimaryKey` and a create naming a stored row's key fields: the
-400 under each name, nothing written (Django 5.2 or later only).
+A composite primary key (Django 5.2's `CompositePrimaryKey`) named as
+`pk` (a tuple) is among `_key_names` and is looked up, but its member
+fields are not: a create whose `values` name a stored composite key by
+its fields (`a` and `b` of `CompositePrimaryKey("a", "b")`) passes the
+pre-save check, and the save's update is caught only after it
+(`CheckedBodyMismatch`, a 500, rolled back), not refused as the client's
+400. Neither form is tested. Fix: when every member field is named, look
+their tuple up as the key (refused under the names given). Test: a model
+with a `CompositePrimaryKey` and a create naming a stored row's key as
+`pk` and by its fields: the 400 under each, nothing written (Django 5.2
+or later only).
 
 # Decided
 

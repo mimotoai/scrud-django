@@ -1324,6 +1324,38 @@ def test_a_create_whose_save_updates_a_stored_row_is_rolled_back(
 
 @pytest.mark.django_db
 @VERSIONED
+@pytest.mark.parametrize("updating", [_update_by_queryset, _update_by_model_save])
+def test_a_create_whose_save_inserts_a_decoy_and_returns_a_stored_row_is_refused(
+    served, received, updating, caplog
+):
+    # The save inserts a row of the workflow's model (a post_save with
+    # created, of another key), then updates a stored row with the checked
+    # values and returns it. The insert seen is not of the row returned:
+    # refused as the route's error, rolled back (the decoy included),
+    # nothing sent.
+    victim = _stored("secret", "b")
+    before = _all_posts()
+    values = {"title": "pwned", "state": "draft", "rbac_context": "a"}
+    update = updating(victim, values)
+
+    def save():
+        Post.objects.create(title="decoy", state="draft", rbac_context="a")
+        return update()
+
+    with pytest.raises(CheckedBodyMismatch):
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=save,
+        )
+    assert _all_posts() == before
+    assert received == []
+    assert "was not inserted" in caplog.text
+
+
+@pytest.mark.django_db
+@VERSIONED
 def test_a_create_saving_its_new_row_twice_is_allowed(served, received):
     # A save that inserts the row, then saves it again (an update of the
     # row it inserted): the created object was inserted by this save.
@@ -1504,6 +1536,113 @@ def test_a_save_updating_another_row_than_the_named_key_is_a_mismatch(
     assert _tags() == before
     assert tag_received == []
     assert "was not inserted" in caplog.text
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_save_inserting_a_free_named_key_without_post_save_is_a_mismatch(
+    served, tag_received, caplog
+):
+    # The values name a natural key no row has; the route's save inserts
+    # it by bulk_create, which sends no post_save, and returns it read
+    # back. No row had the key and no save updated one (a concurrent
+    # write's race updates it, a post_save without created): the route's
+    # error, the 500 logged, not the client's 400. Rolled back, nothing
+    # sent.
+    from .models import Tag
+
+    values = {"slug": "brand-new", "title": "Mine", "rbac_context": "a"}
+
+    def save():
+        Tag.objects.bulk_create([Tag(**values)])
+        return Tag.objects.get(slug="brand-new")
+
+    with pytest.raises(CheckedBodyMismatch):
+        _tag_workflow().write(
+            _request(_creator_in_a(TAG), "post"),
+            instance=None,
+            values=values,
+            save=save,
+        )
+    assert _tags() == []
+    assert tag_received == []
+    assert "was not inserted" in caplog.text
+
+
+def _recorded():
+    from scrud_django.ninja import workflow
+
+    return workflow._recorded_saves.get()
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_creates_save_recording_ends_with_the_write(served, tag_received):
+    # The saves a checked create's save makes are recorded for that create
+    # only: once it ends, created or refused after its save, nothing is
+    # recorded in this context any more.
+    from .models import Tag
+
+    assert _recorded() is None
+    values = {"slug": "new", "title": "New", "rbac_context": "a"}
+    _tag_workflow().write(
+        _request(_creator_in_a(TAG), "post"),
+        instance=None,
+        values=values,
+        save=lambda: Tag.objects.create(**values),
+    )
+    assert _recorded() is None
+    refused = {"slug": "other", "title": "New", "rbac_context": "a"}
+
+    def save():
+        Tag.objects.bulk_create([Tag(**refused)])
+        return Tag.objects.get(slug="other")
+
+    with pytest.raises(CheckedBodyMismatch):
+        _tag_workflow().write(
+            _request(_creator_in_a(TAG), "post"),
+            instance=None,
+            values=refused,
+            save=save,
+        )
+    assert _recorded() is None
+    assert [sent["action"] for sent in tag_received] == ["CREATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_checked_create_nested_in_another_creates_save_is_recorded_apart(
+    served, received, tag_received
+):
+    # A post's save first creates a tag through the tag's workflow (a
+    # checked create nested in the save), then inserts the post. Each
+    # create sees the saves of its own block: both created, each sent once,
+    # and nothing is recorded once they end.
+    from .models import Tag
+
+    tag_values = {"slug": "nested", "title": "Tag", "rbac_context": "a"}
+    post_values = {"title": "mine", "state": "draft", "rbac_context": "a"}
+
+    def save():
+        _tag_workflow().write(
+            _request(_creator_in_a(TAG), "post"),
+            instance=None,
+            values=tag_values,
+            save=lambda: Tag.objects.create(**tag_values),
+        )
+        return _overwriting_create(post_values)()
+
+    created = _v0_workflow().write(
+        _request(assign_role(POSTER_A, "a"), "post"),
+        instance=None,
+        values=post_values,
+        save=save,
+    )
+    assert list(_row(created)) == [post_values]
+    assert list(Tag.objects.values("slug", "title", "rbac_context")) == [tag_values]
+    assert [sent["action"] for sent in received] == ["CREATE"]
+    assert [sent["action"] for sent in tag_received] == ["CREATE"]
+    assert _recorded() is None
 
 
 STORY = "tests://Story"
@@ -1705,6 +1844,53 @@ def test_a_create_naming_a_key_of_the_wrong_type_is_a_400(served, volume_receive
     assert volume_received == []
 
 
+#: Integer key values the field's to_python takes or overflows on, and no
+#: database column can hold: infinity (``int()`` of it overflows) and a
+#: value beyond 64 bits (beyond every backend's range for the field:
+#: 32 bits for an ``IntegerField`` on PostgreSQL, MySQL and MariaDB, 64
+#: on SQLite).
+UNSTORABLE = pytest.mark.parametrize(
+    "unstorable",
+    [float("inf"), float("-inf"), 10**30, -(10**30)],
+    ids=["inf", "-inf", "huge", "-huge"],
+)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@UNSTORABLE
+@pytest.mark.parametrize("key", ["number", "pk", "catalog_ptr_id"])
+def test_a_create_naming_a_key_no_column_can_hold_is_a_400(
+    served, volume_received, key, unstorable
+):
+    # Not the OverflowError of to_python (a 500), nor the error of the
+    # INSERT (a 500: the lookup finds nothing): the 400 of a key value the
+    # field cannot take, before any lookup, nothing written.
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_volume({key: unstorable, "title": "t", "rbac_context": "a"})
+    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
+    assert _catalogs() == ([], [])
+    assert volume_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@UNSTORABLE
+@pytest.mark.parametrize("key", ["number", "pk", "catalog_ptr_id"])
+def test_an_update_naming_a_key_no_column_can_hold_is_a_400(
+    served, volume_received, key, unstorable
+):
+    from .models import Volume
+
+    mine = Volume.objects.create(number=5, title="mine", rbac_context="a")
+    before = _catalogs()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(VOLUME, Volume, mine.pk, {key: unstorable, "title": "edited"})
+    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
+    assert _catalogs() == before
+    assert volume_received == []
+
+
 CATALOG = "tests://Catalog"
 ENTRY = "tests://Entry"
 
@@ -1860,6 +2046,7 @@ def test_a_schema_out_create_naming_a_valid_natural_key_creates(
 @VERSIONED
 @pytest.mark.xfail(
     strict=True,
+    raises=pytest.fail.Exception,
     reason="follow-up checked-create-mti-parent-race: the after-save check "
     "sees the child's row only, not the ancestor row its save updates",
 )
@@ -1899,6 +2086,7 @@ def test_a_child_create_whose_save_sets_the_parent_link_is_refused(
 @VERSIONED
 @pytest.mark.xfail(
     strict=True,
+    raises=pytest.fail.Exception,
     reason="follow-up checked-create-mti-parent-race: a natural-key parent "
     "row stored after the lookup is updated, unseen by the after-save check",
 )
@@ -1966,6 +2154,37 @@ def test_a_parent_create_whose_save_inserts_a_subclass_is_a_mismatch(
         )
     assert _entries() == ([], [])
     assert entry_received == []
+    assert "was not inserted" in caplog.text
+
+
+@pytest.fixture
+def catalog_received():
+    """Every ``scrud_post_save`` of a catalog sent while the test runs."""
+    yield from _receiving(CATALOG, "test-catalog-writes")
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_parent_create_inserting_a_subclass_at_a_free_named_key_is_a_mismatch(
+    served, catalog_received, caplog
+):
+    # As above, with the natural key the values name, which no row has:
+    # the save inserts a Volume of that number (post_save's sender a
+    # subclass). No row of the key was stored meanwhile (no save updated
+    # it): the route's error, the 500 logged, not the client's 400. Rolled
+    # back, nothing sent.
+    from .models import Catalog, Volume
+
+    values = {"number": 41, "title": "t", "rbac_context": "a"}
+    with pytest.raises(CheckedBodyMismatch):
+        _own_workflow(CATALOG, Catalog).write(
+            _request(_creator_in_a(CATALOG), "post"),
+            instance=None,
+            values=values,
+            save=lambda: Volume.objects.create(**values),
+        )
+    assert _catalogs() == ([], [])
+    assert catalog_received == []
     assert "was not inserted" in caplog.text
 
 
@@ -2481,3 +2700,78 @@ def test_a_child_create_naming_pk_its_parents_key_cannot_take_is_a_400(
     _refused(refused.value, "pk", _INVALID_KEY_MESSAGE)
     assert _booklets() == ([], [])
     assert booklet_received == []
+
+
+def _volume_link(number):
+    """A catalog naming `number` through a volume's parent link by its name
+    (``catalog_ptr``) whose own primary key is another: a booklet (a
+    catalog with a key of its own, `code`) of code "5" and number
+    `number`. Django's descriptor sets the link to the target field's
+    value (the catalog's number), not the booklet's ``pk``."""
+    from .models import Booklet
+
+    return Booklet(code="5", number=number, title="link")
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_an_update_naming_a_link_to_another_parents_key_is_refused(
+    served, volume_received
+):
+    # Volume 5 updated with catalog_ptr a booklet of code "5" (its pk, the
+    # volume's key) and number 7: Django's descriptor sets the link to 7,
+    # so the save would write catalog 7's row (in "b", where the updater
+    # may not read it). The key compared is the one the link takes, 7: the
+    # 400 before the save, both rows unchanged, nothing sent.
+    from .models import Catalog, Volume
+
+    mine = Volume.objects.create(number=5, title="mine", rbac_context="a")
+    Catalog.objects.create(number=7, title="secret", rbac_context="b")
+    before = _catalogs()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _update(VOLUME, Volume, mine.pk, {"catalog_ptr": _volume_link(7), "title": "x"})
+    _refused(refused.value, "catalog_ptr", _CHANGED_KEY_MESSAGE)
+    assert _catalogs() == before
+    assert volume_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@VICTIM_CONTEXTS
+def test_a_create_naming_a_link_to_a_stored_parents_key_is_refused(
+    served, volume_received, victim_context
+):
+    # The same link on a create: the key looked up is the one the link
+    # takes (7, stored), not the booklet's pk ("5", free). The 400 before
+    # the save (not the 500 after it), the catalog unchanged, nothing sent.
+    from .models import Catalog
+
+    Catalog.objects.create(number=7, title="secret", rbac_context=victim_context)
+    before = _catalogs()
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_volume(
+            {"catalog_ptr": _volume_link(7), "title": "pwned", "rbac_context": "a"}
+        )
+    _refused_as_a_stored_key(refused.value, "catalog_ptr")
+    assert _catalogs() == before
+    assert volume_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_create_naming_a_link_to_a_free_parents_key_creates(served, volume_received):
+    # Catalog 5 is stored, 7 is free: the link takes 7 (not the booklet's
+    # pk, "5"), so the volume is created at 7 and its values check out.
+    from .models import Catalog, Volume
+
+    Catalog.objects.create(number=5, title="other", rbac_context="b")
+    created = _create_volume(
+        {"catalog_ptr": _volume_link(7), "title": "mine", "rbac_context": "a"}
+    )
+    assert created.pk == 7
+    assert list(Volume.objects.values_list("pk", flat=True)) == [7]
+    assert list(Catalog.objects.order_by("pk").values("number", "title")) == [
+        {"number": 5, "title": "other"},
+        {"number": 7, "title": "mine"},
+    ]
+    assert [sent["action"] for sent in volume_received] == ["CREATE"]
