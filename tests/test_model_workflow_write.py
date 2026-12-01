@@ -7,6 +7,8 @@ only where the user may write it, as scrud's own-model routes
 (``scoped_rbac.ninja.rbac_load``) decide it."""
 
 import pytest
+from django.urls import get_resolver
+from ninja import Schema
 from scoped_rbac import access
 
 from scrud_django.core import transitions
@@ -21,6 +23,7 @@ from scrud_django.ninja.workflow import (
     _ASSIGNED_KEY_MESSAGE,
     _INVALID_KEY_MESSAGE,
     _STORED_KEY_MESSAGE,
+    workflow_check,
 )
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 
@@ -1699,3 +1702,267 @@ def test_a_create_naming_a_key_of_the_wrong_type_is_a_400(served, volume_receive
     _refused(refused.value, key, _INVALID_KEY_MESSAGE)
     assert _catalogs() == ([], [])
     assert volume_received == []
+
+
+CATALOG = "tests://Catalog"
+ENTRY = "tests://Entry"
+
+
+class CatalogOut(Schema):
+    """A catalog's JSON, its natural key optional: the state of a create
+    naming none."""
+
+    number: int | None = None
+    title: str
+    state: str
+    rbac_context: str
+
+
+class VolumeOut(CatalogOut):
+    """A volume's JSON, its parent link included."""
+
+    catalog_ptr_id: int | None = None
+    summary: str
+
+
+class EntryOut(Schema):
+    """An entry's JSON, its key (the database's) optional."""
+
+    id: int | None = None
+    title: str
+    state: str
+    rbac_context: str
+
+
+class StoryOut(EntryOut):
+    """A story's JSON, its parent link included."""
+
+    entry_ptr_id: int | None = None
+    summary: str
+
+
+@pytest.fixture
+def schema_workflow(served, monkeypatch):
+    """``workflow_check(iri, model=..., schema_out=...)`` (its state the
+    schema's JSON), governing the model into a copy of the registry of
+    governed models that the test discards. The URLconfs that govern models
+    are imported first, so that none governs them into the copy."""
+    get_resolver().url_patterns  # noqa: B018 (governs the URLconf's models)
+    import tests.own_model_urls  # noqa: F401 (tests.own_models governs Article)
+
+    monkeypatch.setattr(transitions, "_GOVERNED", dict(transitions._GOVERNED))
+
+    def build(iri, model, schema_out):
+        return workflow_check(iri, model=model, schema_out=schema_out)
+
+    return build
+
+
+def _create_by_schema(build, iri, model_name, schema_out, values):
+    """A user who may create `iri` in "a" only creating one from `values`
+    through the workflow of `schema_out`, saved as ``Model(**values).save()``."""
+    from . import models
+
+    model = getattr(models, model_name)
+    return build(iri, model, schema_out).write(
+        _request(_creator_in_a(iri), "post"),
+        instance=None,
+        values=values,
+        save=_overwriting_create(values, model),
+    )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "iri, model_name, schema_out, key",
+    [
+        (CATALOG, "Catalog", CatalogOut, "number"),
+        (CATALOG, "Catalog", CatalogOut, "pk"),
+        (VOLUME, "Volume", VolumeOut, "number"),
+        (VOLUME, "Volume", VolumeOut, "pk"),
+        (VOLUME, "Volume", VolumeOut, "catalog_ptr_id"),
+    ],
+)
+def test_a_wrong_type_key_is_a_400_for_a_schema_out_workflow(
+    schema_workflow, volume_received, iri, model_name, schema_out, key
+):
+    # A workflow built with schema_out reads the proposed state through the
+    # schema, which cannot take "abc" for an integer key: the key is the
+    # client's error, refused before the state is read, the 400 keyed by
+    # the name used, not the schema's TypeError (a 500).
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_by_schema(
+            schema_workflow,
+            iri,
+            model_name,
+            schema_out,
+            {key: "abc", "title": "t", "rbac_context": "a"},
+        )
+    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
+    assert _catalogs() == ([], [])
+    assert volume_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "iri, model_name, schema_out, key",
+    [
+        (ENTRY, "Entry", EntryOut, "id"),
+        (ENTRY, "Entry", EntryOut, "pk"),
+        (STORY, "Story", StoryOut, "id"),
+        (STORY, "Story", StoryOut, "pk"),
+        (STORY, "Story", StoryOut, "entry_ptr_id"),
+    ],
+)
+def test_a_wrong_type_auto_key_is_a_400_for_a_schema_out_workflow(
+    schema_workflow, story_received, iri, model_name, schema_out, key
+):
+    # A key the database assigns, given a value its field cannot take, is
+    # refused as any key the database assigns, before the schema reads the
+    # proposed state (which would raise its TypeError, a 500).
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_by_schema(
+            schema_workflow,
+            iri,
+            model_name,
+            schema_out,
+            {key: "abc", "title": "t", "rbac_context": "a"},
+        )
+    _refused_as_an_assigned_key(refused.value, key)
+    assert _entries() == ([], [])
+    assert story_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_schema_out_create_naming_a_valid_natural_key_creates(
+    schema_workflow, volume_received
+):
+    # The same workflow creates when its natural key is a value the field
+    # takes.
+    from .models import Catalog
+
+    created = _create_by_schema(
+        schema_workflow,
+        CATALOG,
+        "Catalog",
+        CatalogOut,
+        {"number": 3, "title": "t", "rbac_context": "a"},
+    )
+    assert created.pk == 3
+    assert list(Catalog.objects.values_list("pk", flat=True)) == [3]
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.xfail(
+    strict=True,
+    reason="follow-up checked-create-mti-parent-race: the after-save check "
+    "sees the child's row only, not the ancestor row its save updates",
+)
+def test_a_child_create_whose_save_sets_the_parent_link_is_refused(
+    served, story_received
+):
+    # The values name no key; the route's save sets the parent link itself
+    # to a stored entry in "b", where the creator may not read it. Django
+    # updates the entry's row (no signal) and inserts the story (a
+    # post_save of Story with created), so the after-save check passes and
+    # the entry is overwritten and moved into "a". Pinned as today's
+    # behaviour: when it is refused, rolled back and nothing sent, this
+    # test passes and strict xfail fails it, to be made a plain test.
+    from .models import Entry, Story
+
+    victim = Entry.objects.create(title="secret", rbac_context="b")
+    before = _entries()
+    values = {"title": "pwned", "rbac_context": "a"}
+
+    def save():
+        obj = Story(entry_ptr_id=victim.pk, **values)
+        obj.save()
+        return obj
+
+    with pytest.raises((RequestFieldsInvalidError, CheckedBodyMismatch)):
+        _own_workflow(STORY, Story).write(
+            _request(_creator_in_a(STORY), "post"),
+            instance=None,
+            values=values,
+            save=save,
+        )
+    assert _entries() == before
+    assert story_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.xfail(
+    strict=True,
+    reason="follow-up checked-create-mti-parent-race: a natural-key parent "
+    "row stored after the lookup is updated, unseen by the after-save check",
+)
+def test_a_parent_row_stored_between_the_lookup_and_the_save_is_refused(
+    served, volume_received
+):
+    # The values name a catalog number no row has when the create looks it
+    # up; a concurrent write stores that catalog before the save (simulated
+    # in the save by a bulk_create, which sends no signal). Saving the
+    # volume updates the catalog's row (no signal) and inserts the volume
+    # (created): accepted today. Pinned as today's behaviour, as above.
+    from .models import Catalog, Volume
+
+    values = {"number": 7, "title": "Mine", "rbac_context": "a"}
+
+    def save():
+        Catalog.objects.bulk_create(
+            [Catalog(number=7, title="Theirs", rbac_context="b")]
+        )
+        return _overwriting_create(values, Volume)()
+
+    with pytest.raises((RequestFieldsInvalidError, CheckedBodyMismatch)):
+        _create_volume_with(values, save)
+    assert _catalogs() == ([], [])
+    assert volume_received == []
+
+
+def _create_volume_with(values, save):
+    """`_create_volume`, saved by `save`."""
+    from .models import Volume
+
+    return _own_workflow(VOLUME, Volume).write(
+        _request(_creator_in_a(VOLUME), "post"),
+        instance=None,
+        values=values,
+        save=save,
+    )
+
+
+@pytest.fixture
+def entry_received():
+    """Every ``scrud_post_save`` of an entry sent while the test runs."""
+    yield from _receiving(ENTRY, "test-entry-writes")
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_parent_create_whose_save_inserts_a_subclass_is_a_mismatch(
+    served, entry_received, caplog
+):
+    # An Entry workflow whose save creates a Story (a subclass): the row
+    # the save inserted is a Story's (post_save's sender), not an instance
+    # of the workflow's own concrete model, so the create is refused as
+    # the route's error, rolled back, nothing sent. A create's save must
+    # insert an instance of the workflow's own concrete model.
+    from .models import Entry, Story
+
+    values = {"title": "t", "rbac_context": "a"}
+    with pytest.raises(CheckedBodyMismatch):
+        _own_workflow(ENTRY, Entry).write(
+            _request(_creator_in_a(ENTRY), "post"),
+            instance=None,
+            values=values,
+            save=lambda: Story.objects.create(**values),
+        )
+    assert _entries() == ([], [])
+    assert entry_received == []
+    assert "was not inserted" in caplog.text

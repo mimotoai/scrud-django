@@ -114,6 +114,11 @@ _INVALID_KEY_MESSAGE = "Not a valid primary key."
 #: The message refusing a checked create naming a key the database assigns.
 _ASSIGNED_KEY_MESSAGE = "The database assigns this key: leave it out."
 
+#: A key a create's values name (`ModelWorkflow._named_keys`): the name
+#: used, the value as the key field stores it, that field, and the models
+#: whose rows it names.
+_NamedKey = tuple[str, Any, Any, list[type[Model]]]
+
 
 def _key_chain(model: type[Model]) -> list[type[Model]]:
     """`model` and, while its primary key is a multi-table parent link,
@@ -277,36 +282,45 @@ class ModelWorkflow:
            root ancestor's, is an ``AutoField``, ``BigAutoField`` or
            ``SmallAutoField``; for a multi-table child, also an ancestor's
            primary key or a parent link, which a save copies onto the
-           link, updating that ancestor's row), stored or free, is refused
-           before any lookup:
+           link, updating that ancestor's row), stored or free, or a key
+           value the field cannot take (``"abc"`` for an integer key), is
+           refused before any lookup and before step 1 reads the proposed
+           state (which a `schema_out` state could not read):
            ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, its
-           ``errors`` keyed by the name `values` gave the key; a free one
-           would also take an id a PostgreSQL sequence gives later). A key the client chooses (a
-           natural key, or a primary key with a ``default`` the client may
-           supply, such as a UUID) is looked up on the write database, on
-           the model's row and each ancestor's, with
-           ``select_for_update()``: the same 400 when a row is stored, the
-           same answer wherever that row is, and created when none is. A
-           key value the field cannot take (``"abc"`` for an integer key)
-           is the same 400;
+           ``errors`` keyed by the name `values` gave the key; a free
+           assigned key would also take an id a PostgreSQL sequence gives
+           later). After step 1, a key the client chooses (a natural key,
+           or a primary key with a ``default`` the client may supply, such
+           as a UUID) is looked up on the write database, on the model's
+           row and each ancestor's, with ``select_for_update()``: the same
+           400 when a row is stored, the same answer wherever that row is,
+           and created when none is. A composite primary key is not among
+           the names refused (follow-up ``checked-create-db-filled-keys``,
+           as are primary keys the database fills by other means than an
+           ``AutoField``-family field);
         3. ``scoped_rbac.ninja.save_checked`` of `save` (and `queryset`, what
            the saved object is read back through), whose post-save check
            requires the request to be marked workflow-authorized for this
            write (``authorizing_write``); the save is not logged as skipping
            the workflow check (``checked_save``). A create's object must be
-           a row its `save` inserted (a ``post_save`` of the model with
-           ``created`` for its key, sent in this write, however `save` is
-           written), else the write is rolled back: the same
-           ``RequestFieldsInvalidError`` when `values` names its key (a
-           concurrent write stored it after the lookup), else
+           a row of the workflow's own model that its `save` inserted (a
+           ``post_save`` of the model's concrete class with ``created`` for
+           its key, sent in this write), else the write is rolled back:
+           the same ``RequestFieldsInvalidError`` when `values` names its
+           key (a concurrent write stored it after the lookup), else
            ``CheckedBodyMismatch`` (the route's save updated a stored row,
-           or wrote without sending ``post_save``, as a queryset ``update``
-           or ``bulk_create`` does). A create is checked there
-           in ``contexts_for(obj)``, where the row lands, even for an object
-           with no ``rbac_context`` or ``rbac_contexts`` of its own (its
-           contexts read from a relation), which scoped-rbac's own check
-           skips: the request's method on the IRI must be allowed on it in
-           one of them (``AccessDenied`` otherwise, rolled back);
+           inserted an instance of another model, a subclass included, or
+           wrote without sending ``post_save``, as a queryset ``update`` or
+           ``bulk_create`` does). That check sees the workflow model's own
+           row only, not an ancestor row a multi-table save updates (Django
+           sends no signal for it): a route's `save` must not set a parent
+           link itself (follow-up ``checked-create-mti-parent-race``). A
+           create is checked there in ``contexts_for(obj)``, where the row
+           lands, even for an object with no ``rbac_context`` or
+           ``rbac_contexts`` of its own (its contexts read from a
+           relation), which scoped-rbac's own check skips: the request's
+           method on the IRI must be allowed on it in one of them
+           (``AccessDenied`` otherwise, rolled back);
         4. the checked values are saved, field by field as the field
            stores them, and the transitions are the authorized ones:
            ``CheckedBodyMismatch``
@@ -381,10 +395,16 @@ class ModelWorkflow:
                 # stored (`current`, read again under the lock), never from
                 # the caller's instance: of it, only `values` and `save`.
                 current = None
+                named = []
                 if instance is not None:
                     current = self._lock_current(instance, db)
                     if check_stored is not None:
                         check_stored(current)
+                else:
+                    # A key the database assigns, or one its field cannot
+                    # take, is refused before `state_of` reads the proposed
+                    # instance (a `schema_out` state would raise on it).
+                    named = self._named_keys(values)
                 applied = model() if current is None else copy.copy(current)
                 for name, value in values.items():
                     setattr(applied, name, value)
@@ -416,7 +436,7 @@ class ModelWorkflow:
                 else:
                     # A create never updates a stored row (a save of an
                     # instance whose key is stored updates it, unchecked).
-                    self._refuse_stored_key(values, db)
+                    self._refuse_stored_key(named, db)
                 with (
                     _recording_saves() as saves,
                     authorizing_write(
@@ -446,7 +466,7 @@ class ModelWorkflow:
                             "object)."
                         )
                     if instance is None:
-                        self._check_inserted(obj, values, saves, db)
+                        self._check_inserted(obj, named, saves, db)
                         self._recheck_created(request, obj, contexts_for)
                 self._check_saved_body(
                     obj,
@@ -503,9 +523,7 @@ class ModelWorkflow:
                     add(link, _key_chain(parent))
         return names
 
-    def _named_keys(
-        self, values: Mapping[str, Any]
-    ) -> list[tuple[str, Any, Any, list[type[Model]]]]:
+    def _named_keys(self, values: Mapping[str, Any]) -> list[_NamedKey]:
         """The keys `values` names (`_key_names`): each name used, its value
         as the key field stores it (a model instance as its key), that
         field, and the models whose rows it names. A value ``None`` (the
@@ -537,16 +555,16 @@ class ModelWorkflow:
             named.append((name, value, field, models))
         return named
 
-    def _refuse_stored_key(self, values: Mapping[str, Any], db: str) -> None:
+    def _refuse_stored_key(self, named: list[_NamedKey], db: str) -> None:
         """Before a create's save: ``RequestFieldsInvalidError`` (400,
-        keyed by the name `values` gave it) when `values` names the key of
-        a stored row (`_named_keys`: the model's, or a multi-table
-        ancestor's), each looked up on `db` with ``select_for_update``
-        (held until the write ends, so the row is neither deleted nor
-        moved meanwhile). The same answer wherever the row is, readable by
-        the requester or not. A key no row has (a natural key the client
-        chooses) is created."""
-        for name, value, _, models in self._named_keys(values):
+        keyed by the name the values gave it) when a key `named` holds
+        (`_named_keys`, which `_save_checked` reads before the proposed
+        state: the model's, or a multi-table ancestor's) is a stored row's,
+        each looked up on `db` with ``select_for_update`` (held until the
+        write ends, so the row is neither deleted nor moved meanwhile). The
+        same answer wherever the row is, readable by the requester or not.
+        A key no row has (a natural key the client chooses) is created."""
+        for name, value, _, models in named:
             for model in models:
                 stored = (
                     model._base_manager.using(db).select_for_update().filter(pk=value)
@@ -555,18 +573,22 @@ class ModelWorkflow:
                     raise RequestFieldsInvalidError({name: [_STORED_KEY_MESSAGE]})
 
     def _check_inserted(
-        self, obj: Model, values: Mapping[str, Any], saves: list, db: str
+        self, obj: Model, named: list[_NamedKey], saves: list, db: str
     ) -> None:
         """After a create's save: `obj`, what it returned, must be a row
-        the save inserted on `db` (a ``post_save`` of the model, ``created``,
-        with `obj`'s key, among `saves`), whatever `save` did to write it.
-        Otherwise it updated a stored row (or wrote by a means sending no
-        ``post_save``), refused, rolling the write back: when `values` names
-        `obj`'s key, the key was stored meanwhile (by a concurrent write,
+        the save inserted on `db` (a ``post_save`` of the model's concrete
+        class, ``created``, with `obj`'s key, among `saves`). Otherwise it
+        updated a stored row (or inserted another model's, a subclass's
+        included, or wrote by a means sending no ``post_save``), refused,
+        rolling the write back: when a key in `named` (`_named_keys` of the
+        values) is `obj`'s, it was stored meanwhile (by a concurrent write,
         between `_refuse_stored_key`'s lookup and the save), the same
         ``RequestFieldsInvalidError`` as a key stored before; else (no key
         named, or another one) the route's save wrote another row than the
-        one checked, a ``CheckedBodyMismatch`` (500), logged."""
+        one checked, a ``CheckedBodyMismatch`` (500), logged. It sees the
+        model's own row only: an ancestor row a multi-table save updates
+        sends no ``post_save`` (follow-up
+        ``checked-create-mti-parent-race``)."""
         concrete = self.model._meta.concrete_model
         pk = concrete._meta.pk
         key = _prepared(pk, obj.pk)
@@ -582,14 +604,14 @@ class ModelWorkflow:
             return
         # Each named value against what `obj` holds in that name's field
         # (a second parent's link holds that parent's key, not `obj.pk`).
-        named = [
+        stored = [
             name
-            for name, value, field, _ in self._named_keys(values)
+            for name, value, field, _ in named
             if value == _prepared(field, getattr(obj, field.attname))
         ]
-        if named:
+        if stored:
             raise RequestFieldsInvalidError(
-                {name: [_STORED_KEY_MESSAGE] for name in named}
+                {name: [_STORED_KEY_MESSAGE] for name in stored}
             )
         label = self.model._meta.label
         mismatch = CheckedBodyMismatch(
@@ -806,9 +828,13 @@ class ModelWorkflow:
            a reserved context);
         3. in that transaction, what `save_checked` does (it makes no
            object check of its own; a route calling it directly authorizes
-           the row itself): the workflow check, for a create the refusal
-           of a key a stored row has (a create never updates one), the
-           save (a create's must insert the row it returns), the post-save
+           the row itself): for a create, the refusal of a key the database
+           assigns or one its field cannot take, the workflow check, for a
+           create the refusal of a key a stored row has (a create never
+           updates one), the save (a create's must insert the row it
+           returns, an instance of the workflow's own model; the check sees
+           that row only, not an ancestor row a multi-table save updates,
+           so a route's save must not set a parent link itself), the post-save
            RBAC check (a create's POST in ``contexts_for`` of the saved row,
            where it lands, not only in the contexts `values` names) and the
            checked-body check, then ``scrud_post_save`` and the workflow
@@ -852,13 +878,15 @@ class ModelWorkflow:
         refusal ``scrud_django.exceptions.WorkflowTransitionError`` (or a
         subclass, ``HiddenWorkflowTransitionError`` for a requester who may
         not read the policy or the row), a create naming a key the
-        database assigns, or the natural key of a stored row,
+        database assigns, a key value its field cannot take, or the
+        natural key of a stored row,
         ``scrud_django.exceptions.RequestFieldsInvalidError`` (400: a
-        create never updates a stored row, `save_checked` step 2),
-        and a save that wrote other content than it checked (a create's
-        save updating a stored row included) ``CheckedBodyMismatch``.
-        Nothing is saved or sent then. An `api_label` that is not a
-        non-empty ``str`` of at most 64 characters (``core.versions.MAX_LABEL_LENGTH``, which the outbox
+        create never updates a stored row, `save_checked` step 2), and a
+        save that wrote other content than it checked (a create's save
+        updating a stored row, or inserting another model's, included)
+        ``CheckedBodyMismatch``. Nothing is saved or sent then. An
+        `api_label` that is not a non-empty ``str`` of at most 64
+        characters (``core.versions.MAX_LABEL_LENGTH``, which the outbox
         records) is a ``ValueError``, before any check. Returns the saved
         object."""
         labelled = (
