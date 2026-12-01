@@ -18,11 +18,14 @@ URLconf, `tests.version_declared_urls`), it is refused; declared again
 alike, nothing of it is forgotten; a test redeclares one only after its
 reset (`scrud_django.ninja.api._reset_version`)."""
 
+import collections
 import dataclasses
+import decimal
 import functools
 import importlib
 import logging
 import sys
+import types as types_module
 
 import pytest
 from django.contrib.auth.models import User
@@ -40,6 +43,7 @@ from scrud_django.core.computed import computed_answer
 from scrud_django.core.types import (
     TypeOptions,
     _same_hook_values,
+    _same_value,
     hook_leaf,
     register_type_options,
     route_name,
@@ -1786,6 +1790,108 @@ def test_a_version_built_again_with_an_equal_but_other_typed_guard_is_refused():
             and guard(put, None, None, None) is not True
         )
         # Built again alike, it is the same version.
+        build(1)
+    finally:
+        _reset_version(label)
+
+
+@dataclasses.dataclass(frozen=True)
+class _FrozenGuard:
+    allowed: object
+    note: object = dataclasses.field(default=None, compare=False)
+
+    def check(self, request, resource_type, body, context):
+        return self.allowed
+
+
+def _proxy(value):
+    return types_module.MappingProxyType({"allowed": value})
+
+
+def _defaultdict(value, factory=int):
+    return collections.defaultdict(factory, {"allowed": value})
+
+
+_NOT_THE_SAME = [
+    (_FrozenGuard(1), _FrozenGuard(True)),
+    (_FrozenGuard(1, note=1), _FrozenGuard(1, note=True)),
+    (_proxy(1), _proxy(True)),
+    (_defaultdict(1), _defaultdict(True)),
+    (_defaultdict(1, int), _defaultdict(1, list)),
+    (collections.deque([1]), collections.deque([True])),
+    (collections.deque([1], maxlen=2), collections.deque([1], maxlen=3)),
+    (collections.deque([1], maxlen=2), collections.deque([1])),
+    (collections.ChainMap({"a": 1}), collections.ChainMap({"a": True})),
+    (slice(1), slice(True)),
+    (decimal.Decimal("-0"), decimal.Decimal("0")),
+    (decimal.Decimal("1.0"), decimal.Decimal("1")),
+    (complex(0, -0.0), complex(0, 0)),
+    ((_FrozenGuard(1),), (_FrozenGuard(True),)),
+]
+
+
+@pytest.mark.parametrize("old, new", _NOT_THE_SAME, ids=repr)
+def test_same_value_looks_inside_dataclasses_and_other_containers(old, new):
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_range_normalises_its_arguments_so_a_bool_cannot_be_kept():
+    # `range` stores `__index__` results: `range(True).stop` is the int 1,
+    # so there is no 1/True swap to refuse.
+    assert type(range(True).stop) is int
+    assert _same_value(range(1), range(True))
+    assert not _same_value(range(1), range(2))
+    assert not _same_value(range(1, 5, 2), range(1, 5, 3))
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _FrozenGuard(int("1000"), note=int("2000")),
+        lambda: _proxy(int("1000")),
+        lambda: _defaultdict(int("1000"), list),
+        lambda: collections.deque([int("1000")], maxlen=3),
+        lambda: collections.ChainMap({"a": int("1000")}, {"b": 2}),
+        lambda: slice(int("1000"), None, 2),
+        lambda: decimal.Decimal("1.50"),
+        lambda: decimal.Decimal("NaN"),
+        lambda: complex(float("1.5"), -0.0),
+    ],
+    ids=[
+        "dataclass",
+        "proxy",
+        "defaultdict",
+        "deque",
+        "chainmap",
+        "slice",
+        "decimal",
+        "decimal-nan",
+        "complex",
+    ],
+)
+def test_same_value_accepts_equal_containers_built_again(build):
+    old, new = build(), build()
+    assert old is not new
+    assert _same_value(old, new)
+    assert _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_with_an_equal_but_other_typed_dataclass_is_refused():
+    iri, label = "tests://StrictDataclassGuard", "strict-dataclass-guard"
+
+    def build(allowed):
+        spec = registration.json_resource_type_spec(
+            iri, "strict-dataclass-guards", checks=(_FrozenGuard(allowed).check,)
+        )
+        return scrud_django.ninja.api(label=label, types=[spec], ui_types=False)
+
+    try:
+        build(1)
+        with pytest.raises(ImproperlyConfigured):
+            build(True)
+        # A new, equal instance is the same version.
         build(1)
     finally:
         _reset_version(label)

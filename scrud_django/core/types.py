@@ -25,11 +25,15 @@ unless it declares its rules as ``checks`` and ``object_checks``, or that
 the core's checks are complete for it (``ui_authorization="core"``).
 """
 
+import collections
+import dataclasses
+import decimal
 import importlib
 import logging
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, Protocol
 
 from django.conf import settings
@@ -310,35 +314,76 @@ def _same_value(old, new) -> bool:
     """Whether two values are the same, compared type-strictly: ``1`` is not
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
     is not a ``set`` (``==`` says they are equal), at any depth of a tuple,
-    list, set or dict (whose keys are compared type-strictly too). Equal
-    NaNs are the same directly or inside a tuple or list, but not as a set
-    element or a dict key (those are looked up by ``==``, and distinct NaN
-    objects are unequal), so a hook holding such a set or dict is refused
-    (fail closed). Any other value is compared with ``==``."""
+    list, set, dict (whose keys are compared type-strictly too), mapping
+    proxy, ``defaultdict`` (and its ``default_factory``), ``deque`` (and
+    its ``maxlen``), ``ChainMap``, ``range``, ``slice`` or dataclass
+    instance (every field, ``compare=False`` ones too). A ``Decimal`` is
+    compared by sign, digits and exponent (``Decimal("-0")`` is not
+    ``Decimal("0")``, ``Decimal("1.0")`` is not ``Decimal("1")``) and a
+    ``complex`` by its two parts as floats. Equal NaNs are the same
+    directly or inside a tuple, list or those other containers, but not as
+    a set element, a dict key or a dict value (a set or dict is checked by
+    ``==`` first, and distinct NaN objects are unequal), so a hook holding
+    a NaN so is refused (fail closed). Any other value, a plain class with
+    its own ``__eq__`` for one, is compared with ``==``, so ``1`` against
+    ``True`` inside it is not caught. A value of a class defined again (an
+    ``IntEnum`` member or a ``namedtuple`` whose class is defined in a
+    URLconf module executed again) is refused, since the class is new
+    (``type(old) is not type(new)``), where ``==`` used to accept it."""
     if old is new:
         return True
     if type(old) is not type(new):
         return False
     if isinstance(old, tuple | list):
-        return len(old) == len(new) and all(
-            _same_value(x, y) for x, y in zip(old, new, strict=True)
-        )
+        return _same_items(old, new)
     if isinstance(old, frozenset | set):
         if old != new:
             return False
         partners = {x: x for x in new}
         return all(_same_value(x, partners.get(x, _EMPTY)) for x in old)
     if isinstance(old, dict):
-        if old != new:
-            return False
-        partners = {k: k for k in new}
-        return all(
-            _same_value(k, partners.get(k, _EMPTY)) and _same_value(v, new[k])
-            for k, v in old.items()
+        return _same_dict(old, new) and (
+            not isinstance(old, collections.defaultdict)
+            or _same_value(old.default_factory, new.default_factory)
         )
+    if isinstance(old, MappingProxyType):
+        return _same_dict(dict(old), dict(new))
+    if isinstance(old, collections.deque):
+        return old.maxlen == new.maxlen and _same_items(list(old), list(new))
+    if isinstance(old, collections.ChainMap):
+        return _same_items(old.maps, new.maps)
+    if isinstance(old, range | slice):
+        return _same_items(
+            (old.start, old.stop, old.step), (new.start, new.stop, new.step)
+        )
+    if dataclasses.is_dataclass(old) and not isinstance(old, type):
+        return all(
+            _same_value(getattr(old, f.name), getattr(new, f.name))
+            for f in dataclasses.fields(old)
+        )
+    if isinstance(old, decimal.Decimal):
+        return old.as_tuple() == new.as_tuple()
+    if isinstance(old, complex):
+        return old.real.hex() == new.real.hex() and old.imag.hex() == new.imag.hex()
     if isinstance(old, float):
         return old.hex() == new.hex()
     return bool(old == new)
+
+
+def _same_items(old, new) -> bool:
+    return len(old) == len(new) and all(
+        _same_value(x, y) for x, y in zip(old, new, strict=True)
+    )
+
+
+def _same_dict(old, new) -> bool:
+    if old != new:
+        return False
+    partners = {k: k for k in new}
+    return all(
+        _same_value(k, partners.get(k, _EMPTY)) and _same_value(v, new[k])
+        for k, v in old.items()
+    )
 
 
 def _same_hook_values(old, new) -> bool:
