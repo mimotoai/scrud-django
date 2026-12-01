@@ -19,11 +19,11 @@ from django.core.exceptions import ImproperlyConfigured
 from scrud_django.checks import check_governed_versions
 from scrud_django.core import transitions
 from scrud_django.core.transitions import govern
-from scrud_django.ninja import workflow_check
+from scrud_django.ninja import ModelWorkflow, workflow_check
 from scrud_django.ninja.api import _reset_version
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 
-from .fixtures import assign_role
+from .fixtures import assign_role, user_with
 from .models import Article, Post
 from .versioned import POST, PostOutV1, PostOutV2, post_state
 from .versioned_fixtures import (  # noqa: F401 (fixtures)
@@ -45,6 +45,7 @@ WRITER = {
     "http.POST": [POST],
     "http.PUT": [POST],
 }
+READER = {"http.GET": [POST, f"{POST}/list"]}
 WORKFLOW_ERROR = "http://api.openteams.com/http-problem/workflow-transition-invalid"
 
 
@@ -610,3 +611,46 @@ def test_a_version_registered_again_with_an_equal_other_typed_contexts_is_refuse
             )
     finally:
         _reset_version(label)
+
+
+#: Whether the writer in "a" may also read posts in "b": a write to a row
+#: moved there is then refused with 403, else 404 (the row is hidden), as
+#: the unversioned README router answers
+#: (`tests.test_ninja_own_models`).
+READS_B = pytest.mark.parametrize(
+    "reads_b, status", [(False, 404), (True, 403)], ids=["unreadable", "readable"]
+)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@READS_B
+@pytest.mark.parametrize("version", list(BASES))
+def test_a_put_to_a_row_moved_after_its_load_is_refused(
+    served, client, monkeypatch, version, reads_b, status
+):
+    # The route's load allowed the PUT on the row in "a"; another request
+    # moved it to "b", where the writer may not write, before the lock. The
+    # router checks the row again as locked (check_stored=), so a PUT
+    # sending the old context back does not move it out of "b".
+    grants = [(WRITER, "a"), (READER, "b")] if reads_b else [(WRITER, "a")]
+    client.force_login(user_with(*grants))
+    location, etag = _draft(client, version, "t")
+    pk = int(location.rstrip("/").rsplit("/", 1)[1])
+    save_checked = ModelWorkflow._save_checked
+
+    def moved_first(self, *args, **kwargs):
+        with transitions.checked_save(Post):
+            Post.objects.filter(pk=pk).update(rbac_context="b")
+        return save_checked(self, *args, **kwargs)
+
+    monkeypatch.setattr(ModelWorkflow, "_save_checked", moved_first)
+    response = client.put(
+        location,
+        _body(version, "x", "draft"),
+        content_type="application/json",
+        HTTP_IF_MATCH=etag,
+    )
+    assert response.status_code == status, response.content
+    stored = Post.objects.get(pk=pk)
+    assert (stored.title, stored.rbac_context) == ("t", "b")

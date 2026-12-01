@@ -830,8 +830,10 @@ A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
 
 An outline of a factory. `posts_v2` and `_read_router` in
 `tests/versioned.py` are the complete, tested one (a list, an item, a create
-and an update); here `post_context` and `etag_of` stand for your own JSON-LD
-context and ETag functions, and `item_hooks` for the `load` and `before`
+and an update, whose `save_checked` passes `check_stored=` as the
+[own-models router](#your-own-models-with-workflow-ninja)'s does, so a row
+moved after its load is refused); here `post_context` and `etag_of` stand
+for your own JSON-LD context and ETag functions, and `item_hooks` for the `load` and `before`
 hooks built as in [Your own models with workflow](#your-own-models-with-workflow-ninja),
 wrapped by `workflow.covered`:
 

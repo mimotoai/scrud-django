@@ -33,9 +33,11 @@ from scoped_rbac.ninja import (
     resolve_user,
     validate_body,
 )
+from scoped_rbac.policy import Permission
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from scrud_django import registration
+from scrud_django.core.transitions import contexts_of
 from scrud_django.exceptions import ScrudException
 from scrud_django.ninja import workflow_check
 from scrud_django.ninja.entry import entry
@@ -306,6 +308,26 @@ def _read_router(
     if workflow is None:
         return router
 
+    def stored_check(request):
+        """The object check `load` made of the row as it loaded it, made
+        again on the row as ``save_checked`` reads it again and locks it
+        (``check_stored=``): another request may have moved the row since
+        the load."""
+        permission = Permission(access.action_iri_for(request.method), iri)
+
+        def check(stored):
+            if access.stored_in_reserved_context(stored):
+                raise access.ObjectNotFound()
+            with workflow.covering(request, item=True):
+                access.check_object_access(
+                    request,
+                    permission,
+                    stored,
+                    contexts_of(workflow.contexts_for, stored),
+                )
+
+        return check
+
     def values_of(request, content):
         values = validate_body(request, schema_in, content)
         return {(fields or {}).get(key, key): value for key, value in values.items()}
@@ -357,6 +379,7 @@ def _read_router(
             values=values,
             save=updater(obj, values),
             queryset=queryset,
+            check_stored=stored_check(request),
         )
 
     return router
