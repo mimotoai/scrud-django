@@ -1276,11 +1276,14 @@ class TypeSpec:
         urls_func: Callable[[str], list] | None = None,
         label: str | None = None,
     ) -> list:
-        """Register the type: a stored type's representation first (the
-        process keeps the first spec registered for its IRI, unversioned or
-        by any version: a spec whose representation differs from it,
+        """Register the type: its claim on its IRI first (one IRI is a
+        stored type or a computed type in the process, whoever registers
+        it: the other kind is ``ImproperlyConfigured``, naming both
+        registrations and both kinds; and the process keeps the first
+        stored spec registered for its IRI, unversioned or by any version:
+        a spec whose representation differs from it,
         `representation_differences`, is ``ImproperlyConfigured``, naming
-        both registrations and what differs, and nothing of it is
+        both registrations and what differs; either way nothing of it is
         registered; between unversioned registrations alone, hooks follow
         `register_type_options`' rules), then record its hooks
         (`register_type_options`, replacing any registered for its IRI
@@ -1354,9 +1357,11 @@ def _same_argument(value, other) -> bool:
     one by `_same_hook_code`; two ``functools.partial`` objects, when their
     functions are one that way and their arguments and keywords are the
     same type-strictly (`_same_value`: a URLconf imported again builds
-    equal partials); any other callable object, when it is of the same type
-    and equal by its own ``__eq__`` (an object with none, built again, is
-    another representation). Fails closed: anything unsure is different."""
+    equal partials); any other callable object, a built-in method
+    (``SCHEMA.copy``: the same method of the same object, by Python's
+    ``==``) included, when it is of the same type and equal by its own
+    ``__eq__`` (an object with none, built again, is another
+    representation). Fails closed: anything unsure is different."""
     if not (callable(value) and callable(other)):
         return value == other
     if isinstance(value, functools.partial) or isinstance(other, functools.partial):
@@ -1368,11 +1373,7 @@ def _same_argument(value, other) -> bool:
         )
     if _same_hook_code(value, other):
         return True
-    if (
-        type(value) is not type(other)
-        or getattr(value, "__code__", None) is not None
-        or getattr(value, "__self__", None) is not None
-    ):
+    if type(value) is not type(other) or getattr(value, "__code__", None) is not None:
         return False
     try:
         return bool(value == other)
@@ -1380,27 +1381,32 @@ def _same_argument(value, other) -> bool:
         return False
 
 
+#: The kind of a type IRI's registrations, as messages name it.
+_KIND_NAMES = MappingProxyType({"json": "stored", "computed": "computed"})
+
+
 @dataclass
 class _Representation:
-    """The representation of a stored type registered first in the process
-    (`spec`), and who registers it (`registrants`: each API version's
-    label, ``None`` for the unversioned registrations, with the slug it
-    first registered it under), in order."""
+    """How the process registers a type IRI: its `kind` (``"json"``, a
+    stored type, or ``"computed"``), the representation of a stored type
+    registered first (`spec`; a computed type's is each registration's
+    own, and ``None`` for one registered without a spec), and who registers
+    it (`registrants`: each API version's label, ``None`` for the
+    unversioned registrations, with the slug it first registered it under),
+    in order, with how many of each registrant's claims stand (`claims`:
+    running or registered), so that a failed claim withdraws only its
+    own."""
 
-    spec: TypeSpec
+    kind: str
+    spec: TypeSpec | None
     registrants: dict[str | None, str]
+    claims: dict[str | None, int] = field(default_factory=dict)
 
 
-# The representation of each stored type (by IRI) registered in the
-# process, unversioned and by API versions alike (`_claiming_representation`).
+# How each type IRI is registered in the process (by IRI), unversioned and
+# by API versions alike (`_claiming_representation`).
 _REPRESENTATIONS: dict[str, _Representation] = {}
 _REPRESENTATIONS_LOCK = threading.Lock()
-
-
-def _stored_representation(spec: TypeSpec) -> bool:
-    """Whether `spec` registers a stored type's representation: a json
-    type's, not a built-in type's (registered as it is, by every API)."""
-    return spec.kind == "json" and not spec._built_in
 
 
 def _registrant(label: str | None, slug: str) -> str:
@@ -1409,15 +1415,39 @@ def _registrant(label: str | None, slug: str) -> str:
     return f"the API version {label!r} (slug {slug!r})"
 
 
+def _other_registrants(entry: _Representation, label: str | None) -> str:
+    return " and ".join(
+        _registrant(other, slug)
+        for other, slug in entry.registrants.items()
+        if other != label
+    )
+
+
 def _refuse_other_representation(spec: TypeSpec, label: str | None) -> None:
-    """``ImproperlyConfigured`` when the stored type of `spec` was
-    registered with another representation than `spec`'s (registering it
-    for the API version `label`, ``None`` unversioned). Run holding
+    """``ImproperlyConfigured`` when the type IRI of `spec` was registered
+    with another kind (stored against computed), or, a stored type's, with
+    another representation than `spec`'s (registering it for the API
+    version `label`, ``None`` unversioned). A built-in type's spec is
+    registered as it is, by every API. Run holding
     `_REPRESENTATIONS_LOCK`."""
-    if not _stored_representation(spec):
-        return
-    first = _REPRESENTATIONS.get(spec.resource_type_uri)
+    if not spec._built_in:
+        _refuse_other_claim(spec.resource_type_uri, spec.slug, spec.kind, spec, label)
+
+
+def _refuse_other_claim(
+    iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str | None
+) -> None:
+    """``ImproperlyConfigured`` when the type `iri` was registered with
+    another kind than `kind`, whoever registered it, or, a stored type's,
+    with another representation than `spec`'s (`representation_differences`).
+    Two computed registrations of one IRI are each one's own (follow-up
+    ``versioned-computed-row-churn``). Run holding `_REPRESENTATIONS_LOCK`."""
+    first = _REPRESENTATIONS.get(iri)
     if first is None:
+        return
+    if first.kind != kind:
+        _refuse_other_kind(first, iri, slug, kind, label)
+    if kind != "json":
         return
     differing = representation_differences(first.spec, spec)
     if _unversioned_alone(first, label):
@@ -1428,12 +1458,8 @@ def _refuse_other_representation(spec: TypeSpec, label: str | None) -> None:
         differing = [name for name in differing if name != "options"]
     if not differing:
         return
-    name = _registrant(label, spec.slug)
-    others = " and ".join(
-        _registrant(other, slug)
-        for other, slug in first.registrants.items()
-        if other != label
-    )
+    name = _registrant(label, slug)
+    others = _other_registrants(first, label)
     if label not in first.registrants:
         registered = f"with another representation than {others} registered first"
     elif others:
@@ -1444,7 +1470,7 @@ def _refuse_other_representation(spec: TypeSpec, label: str | None) -> None:
         registered = "again with another representation than it registered before"
     raise ImproperlyConfigured(
         f"{name[:1].upper()}{name[1:]} registers the stored type "
-        f"{spec.resource_type_uri!r} {registered} (different "
+        f"{iri!r} {registered} (different "
         f"{', '.join(differing)}): a stored type has one ResourceType row, "
         "whose schema, context and indexing policy every registration "
         "writes, and one set of hooks guarding its writes, wherever it is "
@@ -1457,6 +1483,25 @@ def _refuse_other_representation(spec: TypeSpec, label: str | None) -> None:
     )
 
 
+def _refuse_other_kind(
+    first: _Representation, iri: str, slug: str, kind: str, label: str | None
+) -> None:
+    name = _registrant(label, slug)
+    registered = " and ".join(
+        _registrant(other, other_slug)
+        for other, other_slug in first.registrants.items()
+    )
+    raise ImproperlyConfigured(
+        f"{name[:1].upper()}{name[1:]} registers the type {iri!r} as a "
+        f"{_KIND_NAMES[kind]} type, which {registered} registered before as "
+        f"a {_KIND_NAMES[first.kind]} type: a type IRI has one ResourceType "
+        "row, whose schema, context and uses_reversion every registration "
+        "writes, so wherever the stored type is served its writes would be "
+        "checked against the computed type's schema, and no longer kept in "
+        "its revision history. Give the computed type a type IRI of its own."
+    )
+
+
 def _unversioned_alone(entry: _Representation, label: str | None) -> bool:
     """Whether `entry` is registered unversioned alone, and registered
     again unversioned (`label` ``None``)."""
@@ -1465,8 +1510,10 @@ def _unversioned_alone(entry: _Representation, label: str | None) -> bool:
 
 def check_representations(specs, *, label: str | None = None) -> None:
     """``ImproperlyConfigured`` for the first of `specs` (registered for the
-    API version `label`, ``None`` unversioned) whose stored type was
-    registered in the process with another representation
+    API version `label`, ``None`` unversioned) whose type IRI was
+    registered in the process with another kind (a stored type and a
+    computed type, by any registrations, unversioned ones included), or,
+    a stored type's, with another representation
     (`representation_differences`; `TypeSpec.register`), before any of
     them is registered: ``api()`` asks it of its specs before it builds
     anything."""
@@ -1477,46 +1524,67 @@ def check_representations(specs, *, label: str | None = None) -> None:
 
 @contextmanager
 def _claiming_representation(spec: TypeSpec, label: str | None):
-    """Record `spec`'s representation of its stored type, registered for
+    """Record `spec`'s claim on its type IRI (`_claiming`), registered for
     the API version `label` (``None``: unversioned), for the duration of
-    the registration the block runs: ``ImproperlyConfigured`` first, when
-    the type was registered with another (`_refuse_other_representation`),
-    and the claim withdrawn when the block raises, unless `label` had
-    registered it before."""
-    if not _stored_representation(spec):
+    the registration the block runs; none for a built-in type's spec."""
+    if spec._built_in:
         yield
         return
-    iri = spec.resource_type_uri
+    with _claiming(spec.resource_type_uri, spec.slug, spec.kind, spec, label):
+        yield
+
+
+@contextmanager
+def _claiming(iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str | None):
+    """Record a claim on the type `iri`, of `kind` (``"json"`` or
+    ``"computed"``, with its `spec`, ``None`` for a computed type
+    registered without one), registered under `slug` for the API version
+    `label` (``None``: unversioned), for the duration of the registration
+    the block runs: ``ImproperlyConfigured`` first, when the type was
+    registered with another kind or representation
+    (`_refuse_other_representation`, `_refuse_other_claim`), and the claim
+    withdrawn when the block raises, but no other: `label` stays a
+    registrant while any claim of its stands (registered before, or
+    running in another thread)."""
     with _REPRESENTATIONS_LOCK:
-        _refuse_other_representation(spec, label)
-        entry = _REPRESENTATIONS.setdefault(iri, _Representation(spec, {}))
-        replaced = entry.spec
-        if _unversioned_alone(entry, label):
-            # The hooks the unversioned registration replaces its own with
-            # (its documents are the same): the ones a version must bring.
-            entry.spec = spec
-        added = label not in entry.registrants
-        if added:
-            entry.registrants[label] = spec.slug
+        if spec is None:
+            _refuse_other_claim(iri, slug, kind, None, label)
+        else:
+            _refuse_other_representation(spec, label)
+        entry = _REPRESENTATIONS.setdefault(iri, _Representation(kind, spec, {}))
+        entry.registrants.setdefault(label, slug)
+        entry.claims[label] = entry.claims.get(label, 0) + 1
     try:
         yield
     except BaseException:
         with _REPRESENTATIONS_LOCK:
-            entry.spec = replaced
-            if added:
+            standing = entry.claims.get(label, 0) - 1
+            if standing > 0:
+                entry.claims[label] = standing
+            else:
+                entry.claims.pop(label, None)
                 entry.registrants.pop(label, None)
                 if not entry.registrants and _REPRESENTATIONS.get(iri) is entry:
                     del _REPRESENTATIONS[iri]
         raise
+    if kind == "json":
+        with _REPRESENTATIONS_LOCK:
+            if entry.kind == "json" and _unversioned_alone(entry, label):
+                # The hooks the unversioned registration replaced its own
+                # with (its documents are the same): the ones a version
+                # must bring.
+                entry.spec = spec
 
 
 def _forget_representations(label: str) -> None:
-    """Forget that the API version `label` registers the stored types it
+    """Forget that the API version `label` registers the types it
     registers (``scrud_django.ninja.api._forget_version``): a type no other
-    API registers may then be registered with another representation."""
+    API registers may then be registered with another kind or
+    representation."""
     with _REPRESENTATIONS_LOCK:
         for iri, entry in list(_REPRESENTATIONS.items()):
             entry.registrants.pop(label, None)
+            entry.claims.pop(label, None)
             if not entry.registrants:
                 del _REPRESENTATIONS[iri]
 
@@ -1876,14 +1944,16 @@ def computed_resource_type(
     def register_row(force=False):
         return ResourceTypeRegistration(**arguments, build_urls=False)
 
-    return _register_type(
-        resource_type_uri,
-        slug,
-        TypeOptions(ui_authorization=ui_authorization),
-        register_row,
-        register_service=False,
-        urls_func=urls_func,
-    )
+    # It claims its IRI as a computed type all the same.
+    with _claiming(resource_type_uri, slug, "computed", None, None):
+        return _register_type(
+            resource_type_uri,
+            slug,
+            TypeOptions(ui_authorization=ui_authorization),
+            register_row,
+            register_service=False,
+            urls_func=urls_func,
+        )
 
 
 def computed_urls(slug, viewset_class):

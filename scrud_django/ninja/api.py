@@ -352,10 +352,11 @@ def api(
     Versioned or not, a stored type whose spec differs from the one the
     process registered first for its IRI (unversioned, by any version, or
     by this label's earlier declaration;
-    `scrud_django.registration.representation_differences`) is
-    ``ImproperlyConfigured`` before anything is registered
-    (`scrud_django.registration.check_representations`): its one
-    ``ResourceType`` row holds one schema and context, which every API
+    `scrud_django.registration.representation_differences`), or a type
+    IRI the process registered as the other kind (a stored type and a
+    computed type), is ``ImproperlyConfigured`` before anything is
+    registered (`scrud_django.registration.check_representations`): its
+    one ``ResourceType`` row holds one schema and context, which every API
     serving it checks writes against. Between unversioned registrations
     alone, hooks keep `scrud_django.core.types.register_type_options`'
     rules.
@@ -429,9 +430,9 @@ def api(
     # Before any side effect: nothing is registered, nor any API built.
     _check_specs(specs)
     if api_version is None:
-        # A stored type has one representation in the process, unversioned
-        # or by a version: another is refused before anything is
-        # registered.
+        # A type IRI is one kind, and a stored type has one representation,
+        # in the process, unversioned or by a version: another is refused
+        # before anything is registered.
         registration.check_representations(specs)
         return _build(
             label=None,

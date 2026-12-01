@@ -131,6 +131,27 @@ word_count_v2 = registration.computed_resource_type_spec(
 )
 
 
+def _folder_name(request, key):
+    return {"key": key, "name": key}
+
+
+#: A computed type under ``folders``'s IRI (`tests.version_kind_change_urls`):
+#: one IRI is a stored type or a computed type, not both.
+computed_folders = registration.computed_resource_type_spec(
+    FOLDER,
+    "folders",
+    schema_func=lambda: {
+        "$id": FOLDER,
+        "$schema": "http://json-schema.org/draft-04/schema",
+        "title": "Folder",
+        "type": "object",
+        "properties": {"key": {"type": "string"}, "name": {"type": "string"}},
+    },
+    context_func=lambda: {"ex": "http://example.org/folder#"},
+    compute=_folder_name,
+)
+
+
 class PostOutV1(Schema):
     id: int
     title: str

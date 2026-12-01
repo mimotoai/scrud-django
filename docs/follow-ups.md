@@ -1878,31 +1878,6 @@ should report `E015` naming `tests://Folder` and both slugs. The same
 with a factory that returns a plain `ScrudfulRouter` for `FOLDER` without
 calling `ctx.register_documents`.
 
-<a id="versioned-kind-mismatch-with-unversioned"></a>
-## versioned-kind-mismatch-with-unversioned: one IRI registered unversioned as computed and by a version as stored is not checked
-
-`core.types.register_type_options` refuses a version whose hooks for a
-stored type differ from an unversioned registration of the same IRI, in
-either order (`ImproperlyConfigured`), and `scrud_django.E016` refuses a
-stored type served as a computed type by another version. Neither looks
-at an IRI registered **unversioned as a computed type** (`TypeOptions`
-with a `compute`) and **by a version as a stored type**, or the reverse:
-the cross rule is skipped whenever either registration is computed, and
-E016 compares versions only. The two then share one `ResourceType` row
-(stored documents and slug), and outside a version `type_options` answers
-the computed registration while the version serves stored rows of that
-type. Fix: in `register_type_options`, refuse an IRI whose unversioned
-and versioned registrations differ in kind (computed against stored),
-in either order, as E016 does between versions. Test (in
-`tests/test_versioned_registries.py`, with `_empty_registries`):
-`register_type_options("tests://Mixed", TypeOptions(compute=fn),
-slug="mixed")` unversioned, then `register_type_options("tests://Mixed",
-TypeOptions(), slug="mixed", label="k1")`: no error today; it should
-raise `ImproperlyConfigured` naming the IRI, `'k1'` and both kinds, and
-leave the versioned registries empty. The same with the order reversed
-(the version's stored registration first, then the unversioned computed
-one).
-
 <a id="model-workflow-write-if-match"></a>
 ## model-workflow-write-if-match: `ModelWorkflow.write` and `.delete` take no expected ETag
 
@@ -3055,3 +3030,58 @@ reverses its links (a list with no arguments, an item with its key alone),
 as under a prefix that captures a path parameter
 (`tests/test_versioned_api.py::test_a_version_whose_type_routes_do_not_reverse_is_an_error`).
 An own-model router's route names are the app's and are not reversed.
+
+<a id="versioned-kind-mismatch-with-unversioned"></a>
+## versioned-kind-mismatch-with-unversioned: one IRI registered unversioned as computed and by a version as stored is not checked
+
+`core.types.register_type_options` refuses a version whose hooks for a
+stored type differ from an unversioned registration of the same IRI, in
+either order (`ImproperlyConfigured`), and `scrud_django.E016` refuses a
+stored type served as a computed type by another version. Neither looks
+at an IRI registered **unversioned as a computed type** (`TypeOptions`
+with a `compute`) and **by a version as a stored type**, or the reverse:
+the cross rule is skipped whenever either registration is computed, and
+E016 compares versions only. The two then share one `ResourceType` row
+(stored documents and slug), and outside a version `type_options` answers
+the computed registration while the version serves stored rows of that
+type. Fix: in `register_type_options`, refuse an IRI whose unversioned
+and versioned registrations differ in kind (computed against stored),
+in either order, as E016 does between versions. Test (in
+`tests/test_versioned_registries.py`, with `_empty_registries`):
+`register_type_options("tests://Mixed", TypeOptions(compute=fn),
+slug="mixed")` unversioned, then `register_type_options("tests://Mixed",
+TypeOptions(), slug="mixed", label="k1")`: no error today; it should
+raise `ImproperlyConfigured` naming the IRI, `'k1'` and both kinds, and
+leave the versioned registries empty. The same with the order reversed
+(the version's stored registration first, then the unversioned computed
+one).
+
+The consequence was understated: the case was not checked whichever the
+registrants, not only an unversioned and a versioned one. A computed
+spec under a stored type's IRI recorded no claim and was compared with
+nothing, yet wrote the one row (its schema and context, and
+`uses_reversion=False`): the stored type's valid bodies got 400, bodies of
+the computed schema were accepted, and its revision history stopped; two
+unversioned `api()`s under one slug also replaced the stored type's hooks
+with the computed type's `compute`; DRF's `computed_resource_type(...,
+viewset_class=...)` did the same; and E016 compares versions only.
+
+Fixed in the commit "fix: one type IRI is stored or computed, not both":
+every json or computed spec that is not a built-in type's, and DRF's
+`computed_resource_type` with `viewset_class` (which has no spec), claims
+its IRI with its kind (`registration._claiming`), and a registration of
+the other kind is `ImproperlyConfigured` naming the IRI, both
+registrations and both kinds, whoever registers them (two unversioned
+APIs, an unversioned API and a version, two versions), in either order,
+before `api()` registers anything (`check_representations`). Two computed
+registrations of one IRI are not compared (`versioned-computed-row-churn`).
+`register_type_options` keeps its own rules. A failed unversioned claim
+now withdraws only itself (claims are counted per registrant). Tests in
+`tests/test_versioned_registries.py`:
+`::test_a_version_cannot_compute_an_unversioned_stored_type`,
+`::test_an_unversioned_api_cannot_store_a_versions_computed_type`,
+`::test_two_unversioned_apis_cannot_store_and_compute_one_type`,
+`::test_two_versions_cannot_store_and_compute_one_type`,
+`::test_a_drf_computed_viewset_cannot_compute_a_stored_type`,
+`::test_computed_registrations_of_one_type_with_other_documents_still_build`
+and `::test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing`.

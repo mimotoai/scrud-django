@@ -7,8 +7,10 @@ several versions, even under different slugs (v1's ``todo-lists`` is v2's
 registered with. A versioned registration leaves the unversioned registries
 untouched. A stored type has one representation in the process: a spec
 differing from the first registered for its IRI (unversioned, by a
-version, or by a label declared again) is ``ImproperlyConfigured``, and
-``scrud_django.E016`` reports versions built with that check bypassed. Inside a version, a
+version, or by a label declared again) is ``ImproperlyConfigured``, as is
+one IRI registered both as a stored and as a computed type, whoever
+registers them, and ``scrud_django.E016`` reports versions built with that
+check bypassed. Inside a version, a
 lookup reads that version's registrations, then the unversioned ones,
 never another version's, and never answers with no hooks. A label's
 declaration is fixed for the process: declared again otherwise (a second
@@ -65,6 +67,7 @@ from .versioned import (
     POST,
     TAG,
     WORD_COUNT,
+    computed_folders,
     folders_spec,
     posts_v1,
     tags_spec,
@@ -406,8 +409,6 @@ def test_a_stored_type_whose_spec_drifts_between_versions_is_an_error(monkeypatc
 
 
 def test_a_type_served_stored_by_one_version_and_computed_by_another_is_a_conflict():
-    from tests.version_kind_change_urls import computed_folders
-
     (problem,) = representation_conflicts(
         {"a": [folders_spec], "b": [computed_folders]}
     )
@@ -422,19 +423,51 @@ def test_a_type_served_stored_by_one_version_and_computed_by_another_is_a_confli
     assert "stored type by 'c'" in problem, problem
 
 
+def _forget_kind_change():
+    """`tests.version_kind_change_urls` and its versions forgotten, so that
+    it is imported, and its versions built, afresh."""
+    for label in ("kind-stored", "kind-computed"):
+        _reset_version(label)
+    sys.modules.pop("tests.version_kind_change_urls", None)
+
+
+@pytest.mark.django_db
+def test_a_stored_type_replaced_by_a_computed_type_is_refused_when_registered():
+    _forget_kind_change()
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            importlib.import_module("tests.version_kind_change_urls")
+        message = str(raised.value)
+        assert FOLDER in message and "'kind-computed'" in message, message
+        assert "stored" in message and "computed" in message, message
+        assert "kind-computed" not in versions()
+    finally:
+        _forget_kind_change()
+
+
 @pytest.mark.django_db
 @pytest.mark.urls("tests.version_kind_change_urls")
-def test_a_stored_type_replaced_by_a_computed_type_is_an_error():
-    errors = check_stored_type_versions(None)
-    assert [e.id for e in errors] == ["scrud_django.E016"], errors
-    (error,) = errors
-    assert error.is_serious(), error
-    assert FOLDER in error.msg, error.msg
-    assert "'kind-stored'" in error.msg and "'kind-computed'" in error.msg
-    assert "ResourceType row" in error.msg, error.msg
-    assert "IRI of its own" in error.hint, error.hint
-    ran = checks.run_checks(tags=[checks.Tags.urls])
-    assert "scrud_django.E016" in {message.id for message in ran}, ran
+def test_a_stored_type_replaced_by_a_computed_type_is_an_error(monkeypatch):
+    # The registration refuses these versions (above); E016 still reports
+    # versions served so, as they would be were the registration's check
+    # bypassed.
+    _forget_kind_change()
+    monkeypatch.setattr(
+        registration, "_refuse_other_representation", lambda spec, label: None
+    )
+    try:
+        errors = check_stored_type_versions(None)
+        assert [e.id for e in errors] == ["scrud_django.E016"], errors
+        (error,) = errors
+        assert error.is_serious(), error
+        assert FOLDER in error.msg, error.msg
+        assert "'kind-stored'" in error.msg and "'kind-computed'" in error.msg
+        assert "ResourceType row" in error.msg, error.msg
+        assert "IRI of its own" in error.hint, error.hint
+        ran = checks.run_checks(tags=[checks.Tags.urls])
+        assert "scrud_django.E016" in {message.id for message in ran}, ran
+    finally:
+        _forget_kind_change()
 
 
 def test_with_slug_copies_the_spec_under_another_slug():
@@ -2125,3 +2158,300 @@ def test_two_versions_cannot_store_two_representations(isolated_registries):
     finally:
         _reset_version("one-rep-v1")
         _reset_version("one-rep-v2")
+
+
+def _computed_named(request, key):
+    return {"key": key}
+
+
+def _computed_spec(iri, slug, required):
+    """A computed type's spec under `iri`, whose schema requires the field
+    `required`."""
+    schema = _schema_named(iri, required)
+    return registration.computed_resource_type_spec(
+        iri,
+        slug,
+        lambda: schema,
+        lambda: {"ex": "http://example.org/computed#"},
+        compute=_computed_named,
+    )
+
+
+def _stored_row(iri):
+    return ResourceType.objects.get(type_uri=iri)
+
+
+def _assert_kind_clash(message, iri, *registrants):
+    assert iri in message, message
+    assert "stored" in message and "computed" in message, message
+    for registrant in registrants:
+        assert registrant in message, message
+
+
+@pytest.mark.django_db
+def test_a_version_cannot_compute_an_unversioned_stored_type(isolated_registries):
+    iri, label = "tests://StoredThenComputed", "stored-then-computed"
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "stored-items", "name")],
+        ui_types=False,
+        urls_namespace="stored-then-computed-u",
+    )
+    options = types._OPTIONS[iri]
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[_computed_spec(iri, "summaries", "other")],
+                ui_types=False,
+            )
+        _assert_kind_clash(
+            str(raised.value), iri, f"'{label}'", "unversioned", "'stored-items'"
+        )
+        # Refused before anything of it was registered: the stored type's
+        # row, revisions and hooks are its own.
+        assert label not in versions()
+        assert (label, iri) not in types._VERSIONED_OPTIONS
+        row = _stored_row(iri)
+        assert row.schema.content["required"] == ["name"]
+        assert row.uses_reversion is True
+        assert types._OPTIONS[iri] is options
+        assert options.compute is None
+        # Through `TypeSpec.register` too.
+        with pytest.raises(ImproperlyConfigured):
+            _computed_spec(iri, "summaries", "other").register(label=label)
+        assert (label, iri) not in types._VERSIONED_OPTIONS
+        assert _stored_required(iri) == ["name"]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_an_unversioned_api_cannot_store_a_versions_computed_type(
+    isolated_registries,
+):
+    iri, label = "tests://ComputedThenStored", "computed-then-stored"
+    scrud_django.ninja.api(
+        label=label, types=[_computed_spec(iri, "summaries", "other")], ui_types=False
+    )
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                types=[_named_spec(iri, "stored-items", "name")],
+                ui_types=False,
+                urls_namespace="computed-then-stored-u",
+            )
+        _assert_kind_clash(
+            str(raised.value), iri, f"'{label}'", "unversioned", "'summaries'"
+        )
+        assert iri not in types._OPTIONS
+        assert _stored_required(iri) == ["other"]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_two_unversioned_apis_cannot_store_and_compute_one_type(
+    isolated_registries,
+):
+    iri = "tests://UnversionedStoredAndComputed"
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, "mixed", "name")],
+        ui_types=False,
+        urls_namespace="mixed-a",
+    )
+    options = types._OPTIONS[iri]
+    with pytest.raises(ImproperlyConfigured) as raised:
+        scrud_django.ninja.api(
+            types=[_computed_spec(iri, "mixed", "other")],
+            ui_types=False,
+            urls_namespace="mixed-b",
+        )
+    _assert_kind_clash(str(raised.value), iri, "unversioned", "'mixed'")
+    # The stored type's hooks are not replaced by a compute.
+    assert types._OPTIONS[iri] is options
+    row = _stored_row(iri)
+    assert row.schema.content["required"] == ["name"]
+    assert row.uses_reversion is True
+    # The reverse order too.
+    iri = "tests://UnversionedComputedAndStored"
+    scrud_django.ninja.api(
+        types=[_computed_spec(iri, "mixed-sums", "other")],
+        ui_types=False,
+        urls_namespace="mixed-c",
+    )
+    computed = types._OPTIONS[iri]
+    with pytest.raises(ImproperlyConfigured) as raised:
+        scrud_django.ninja.api(
+            types=[_named_spec(iri, "mixed-sums", "name")],
+            ui_types=False,
+            urls_namespace="mixed-d",
+        )
+    _assert_kind_clash(str(raised.value), iri, "unversioned", "'mixed-sums'")
+    assert types._OPTIONS[iri] is computed
+    assert _stored_required(iri) == ["other"]
+
+
+@pytest.mark.django_db
+def test_two_versions_cannot_store_and_compute_one_type(isolated_registries):
+    iri = "tests://VersionsStoredAndComputed"
+    try:
+        scrud_django.ninja.api(
+            label="kinds-v1", types=[_named_spec(iri, "reps", "name")], ui_types=False
+        )
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label="kinds-v2",
+                types=[_computed_spec(iri, "reps", "other")],
+                ui_types=False,
+            )
+        _assert_kind_clash(str(raised.value), iri, "'kinds-v1'", "'kinds-v2'")
+        assert "kinds-v2" not in versions()
+        assert _stored_required(iri) == ["name"]
+        assert _stored_row(iri).uses_reversion is True
+    finally:
+        _reset_version("kinds-v1")
+        _reset_version("kinds-v2")
+
+
+@pytest.mark.django_db
+def test_a_drf_computed_viewset_cannot_compute_a_stored_type(isolated_registries):
+    pytest.importorskip("rest_framework")
+    from scrud_django.drf.computed import ComputedResourceViewSet
+
+    class Summaries(ComputedResourceViewSet):
+        def compute(self, request, key):
+            return {"key": key}
+
+    iri, label = "tests://DrfComputedOverStored", "drf-computed-over-stored"
+    scrud_django.ninja.api(
+        label=label, types=[_named_spec(iri, "drf-items", "name")], ui_types=False
+    )
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            registration.computed_resource_type(
+                iri,
+                "drf-items",
+                lambda: _schema_named(iri, "other"),
+                lambda: {},
+                viewset_class=Summaries,
+            )
+        _assert_kind_clash(str(raised.value), iri, f"'{label}'", "unversioned")
+        assert iri not in types._OPTIONS
+        assert _stored_required(iri) == ["name"]
+        assert _stored_row(iri).uses_reversion is True
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_computed_registrations_of_one_type_with_other_documents_still_build(
+    isolated_registries,
+):
+    # Follow-up `versioned-computed-row-churn`: not refused (yet).
+    iri = "tests://ComputedTwice"
+    try:
+        scrud_django.ninja.api(
+            types=[_computed_spec(iri, "twice", "name")],
+            ui_types=False,
+            urls_namespace="computed-twice-u",
+        )
+        scrud_django.ninja.api(
+            label="twice-v1",
+            types=[_computed_spec(iri, "twice", "title")],
+            ui_types=False,
+        )
+        scrud_django.ninja.api(
+            label="twice-v2",
+            types=[_computed_spec(iri, "twice", "other")],
+            ui_types=False,
+        )
+        assert {"twice-v1", "twice-v2"} <= set(versions())
+    finally:
+        _reset_version("twice-v1")
+        _reset_version("twice-v2")
+
+
+@pytest.mark.django_db
+def test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing(
+    isolated_registries, monkeypatch
+):
+    import threading
+
+    iri = "tests://ConcurrentClaims"
+    inside = threading.Event()
+    claimed = threading.Event()
+    real = registration._register_type
+    main = threading.current_thread()
+
+    def blocking(*args, **kwargs):
+        if threading.current_thread() is not main:
+            # The first registration fails once the second has claimed the
+            # type (and registered it).
+            inside.set()
+            assert claimed.wait(10)
+            raise RuntimeError("the first registration fails")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(registration, "_register_type", blocking)
+    failed = []
+
+    def first():
+        try:
+            _named_spec(iri, "claims", "name").register()
+        except RuntimeError as error:
+            failed.append(error)
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    try:
+        assert inside.wait(10)
+        _named_spec(iri, "claims", "name").register()
+    finally:
+        claimed.set()
+        thread.join(10)
+    assert len(failed) == 1, failed
+    entry = registration._REPRESENTATIONS[iri]
+    assert list(entry.registrants) == [None]
+    # The registration that stands keeps the type's representation: a
+    # version with another schema is refused.
+    with pytest.raises(ImproperlyConfigured):
+        registration.check_representations(
+            [_named_spec(iri, "claims", "title")], label="claims-v1"
+        )
+
+
+_BUILT_IN_SCHEMA = _schema_named("tests://BuiltInMethodSchema", "name")
+
+
+@pytest.mark.django_db
+def test_a_built_in_method_schema_func_built_again_is_the_same(isolated_registries):
+    iri, label = "tests://BuiltInMethodSchema", "built-in-method"
+
+    def spec(schema_func):
+        return registration.json_resource_type_spec(
+            iri, "built-ins", schema_func=schema_func
+        )
+
+    # A URLconf imported again: unversioned twice, then a version.
+    for _ in range(2):
+        scrud_django.ninja.api(
+            types=[spec(_BUILT_IN_SCHEMA.copy)],
+            ui_types=False,
+            urls_namespace="built-in-method-u",
+        )
+    try:
+        scrud_django.ninja.api(
+            label=label, types=[spec(_BUILT_IN_SCHEMA.copy)], ui_types=False
+        )
+        assert label in versions()
+        # The same method of another (equal) dict is another function.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label="built-in-method-other",
+                types=[spec(dict(_BUILT_IN_SCHEMA).copy)],
+                ui_types=False,
+            )
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+        _reset_version("built-in-method-other")

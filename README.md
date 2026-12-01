@@ -939,10 +939,10 @@ serve wrongly (each an Error, except the Warning `W011`; all with Django's
   (`ImproperlyConfigured` from `api()`), so E015 reports only what involves
   an own-model router's prefix; an IRI a router serves is not seen (follow-up
   `versioned-e015-own-model-iris`);
-* `scrud_django.E016`: a stored type served by versions with different specs
-  (which the registration already refuses, `ImproperlyConfigured`: see
-  "Same resource, same rules"), or its IRI served as a computed type by
-  another version;
+* `scrud_django.E016`: a stored type served by versions with different specs,
+  or its IRI served as a computed type by another version (both of which
+  the registration already refuses, `ImproperlyConfigured`: see "Same
+  resource, same rules");
 * `scrud_django.E017`: an own model governed by versions with different
   states (below);
 * `scrud_django.E018`: a type whose versions place `rbac_context`
@@ -1018,20 +1018,32 @@ writes to governed models go through the workflow (see
   is one by value and its arguments and keywords are the same
   type-strictly, or a callable object of one type and equal by its own
   `__eq__`: one without an `__eq__`, built again, is another
-  representation, so give it one, or define it once at module level) is
+  representation, so give it one, or define it once at module level; a
+  built-in method such as `SCHEMA.copy` is the same when it is the same
+  method of the same object) is
   `ImproperlyConfigured`, naming both registrations and what differs, in
   either order and whoever registers it: an unversioned API and a
   version, two versions, a label declared again, or two unversioned APIs
   (whose hooks alone keep their own rules: under the same slug, a second
   unversioned registration replaces them, with a warning, while no
-  version serves the type). `api()` refuses it before it registers
-  anything; the same spec built again (a URLconf imported again, or one
-  spec served by several APIs) is accepted. Otherwise each registration
-  would rewrite the one row, and every API would check writes against
-  whichever schema came last. `scrud_django.E016` reports the same
-  between the versions a URLconf routes, should the registration have
-  been bypassed, and a computed type under the IRI in another version,
-  which the registration does not compare. Its
+  version serves the type). A function's module globals, and anything it
+  reads when called (settings, say), are not compared: the same function
+  executed again under other globals (a URLconf module imported again
+  under other settings) counts as the same. Nor may a type IRI be both a
+  stored type and a computed type (`computed_resource_type_spec`, or
+  DRF's `computed_resource_type`, with or without `viewset_class`): the
+  later registration of the other kind is `ImproperlyConfigured`, naming
+  both registrations and both kinds, whoever registers them, two
+  unversioned APIs included; give the computed type an IRI of its own.
+  (Two computed registrations of one IRI are each one's own, follow-up
+  `versioned-computed-row-churn`.) `api()` refuses either before it
+  registers anything; the same spec built again (a URLconf imported
+  again, or one spec served by several APIs) is accepted. Otherwise each
+  registration would rewrite the one row, and every API would check
+  writes against whichever schema came last (a computed type's, which
+  also stops the stored type's revision history). `scrud_django.E016`
+  reports both between the versions a URLconf routes, should the
+  registration have been bypassed. Its
   `ResourceType` row keeps the slug of the first version that registered
   it; a version's routing never reads the row's `ResourceType.slug`
   column (a built-in type's slug aside): it finds the row by the type's
@@ -1059,9 +1071,9 @@ writes to governed models go through the workflow (see
   module level, in a module the URLconf imports, so both registrations
   hold the same object, or, for a bound method, give its object an
   `__eq__`. A computed
-  type is registered per version and is exempt, and a type registered
-  unversioned as one kind and by a version as the other is not checked
-  (follow-up `versioned-kind-mismatch-with-unversioned`).
+  type is registered per version and is exempt, and a type IRI registered
+  as one kind and elsewhere as the other is refused (one representation,
+  above).
 * **A version answers from its own registrations only.** Inside a version,
   a slug and a type's hooks are looked up in that version, then in the
   unversioned registrations, never in another version's. An unversioned

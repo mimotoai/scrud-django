@@ -154,11 +154,14 @@ database error when it calls it is the Warning `W011`) and `E019` (a version's t
 routes that do not reverse in its namespace) cover versions, all with
 `Tags.urls`; a stored type has one representation (spec) in the process,
 unversioned or by any version: one differing from the first registered
-for its IRI is `ImproperlyConfigured` (`registration.TypeSpec.register`,
-`check_representations`, before `api()` registers anything; between
-unversioned registrations alone hooks keep `register_type_options`'
-rules), and inside a version no lookup answers from another version's
-registries. The UI
+for its IRI is `ImproperlyConfigured`, as is one IRI registered both as a
+stored and as a computed type, whoever registers them (every json or
+computed spec, and DRF's `computed_resource_type`, claims its IRI with its
+kind: `registration.TypeSpec.register`, `check_representations`, before
+`api()` registers anything; between unversioned registrations alone hooks
+keep `register_type_options`' rules), so E016 sees them only should that
+check be bypassed, and inside a version no lookup answers from another
+version's registries. The UI
 binds to one version, `SCRUD_UI["API_VERSION"]`
 (`scrud_django/ui/conf.py`), and `scrud_django_ui.E003` reports when it
 cannot (a label naming no version routed once, a `SCRUD_UI` that is not a

@@ -24,7 +24,11 @@ from scrud_django import reverse as scrud_reverse
 from scrud_django.core import documents
 from scrud_django.core import urls as core_urls
 from scrud_django.core.versions import ApiVersion, serving_as
-from scrud_django.registration import TypeSpec, representation_differences
+from scrud_django.registration import (
+    _KIND_NAMES,
+    TypeSpec,
+    representation_differences,
+)
 
 
 @dataclass(frozen=True)
@@ -363,10 +367,6 @@ def slug_conflicts(
     return problems
 
 
-#: How `representation_conflicts` names a spec's kind.
-_KIND_NAMES = {"json": "stored", "computed": "computed"}
-
-
 def representation_conflicts(served: Mapping[str, Iterable[TypeSpec]]) -> list[str]:
     """The stored types several API versions serve with different specs:
     `served` maps each version's label to the specs it serves (in order).
@@ -381,11 +381,9 @@ def representation_conflicts(served: Mapping[str, Iterable[TypeSpec]]) -> list[s
     whose kind differs from the first version's: every version's
     registration writes its documents into the one ``ResourceType`` row of
     the IRI, so the stored type's writes would be checked against the
-    computed type's schema. (A stored type's spec differing between
-    versions is refused when it is registered,
-    ``scrud_django.registration.TypeSpec.register``: this sees it only
-    should that check have been bypassed. The kind is not compared
-    there.)"""
+    computed type's schema. (Both are refused when the type is
+    registered, ``scrud_django.registration.TypeSpec.register``: this sees
+    them only should that check have been bypassed.)"""
     first_kind: dict[str, tuple[str, str]] = {}
     first: dict[str, tuple[str, TypeSpec]] = {}
     problems = []

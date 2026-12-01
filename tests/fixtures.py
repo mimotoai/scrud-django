@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 import threading
@@ -85,7 +86,9 @@ def isolate_representations(monkeypatch):
         registration,
         "_REPRESENTATIONS",
         {
-            iri: registration._Representation(entry.spec, dict(entry.registrants))
+            iri: dataclasses.replace(
+                entry, registrants=dict(entry.registrants), claims=dict(entry.claims)
+            )
             for iri, entry in registration._REPRESENTATIONS.items()
         },
     )

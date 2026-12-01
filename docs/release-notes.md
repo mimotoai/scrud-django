@@ -113,8 +113,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   now holds `type-documents` for every API: a `TypeSpec` with that slug is
   `ImproperlyConfigured` when any `api()` is built, where an unversioned
   API served it in 0.18.0.
-* **A stored type has one representation in the process, unversioned
-  registrations included.** The first stored spec registered for a type
+* **A stored type has one representation in the process, and a type IRI
+  is a stored type or a computed type, unversioned registrations
+  included.** The first stored spec registered for a type
   IRI (by an unversioned `api()`, a version, `json_resource_type` or
   `TypeSpec.register()`) is kept for the process, and a later one whose
   representation differs (`registration.representation_differences`: its
@@ -127,14 +128,32 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `api()`s, or `api()` beside `json_resource_type`) both built, and the one
   `ResourceType` row held whichever schema registered last: the other API
   checked writes against it (valid bodies got 400), and each process start
-  rewrote the row. Such an app is now refused at its URLconf's import.
+  rewrote the row. Likewise every json or computed spec, and DRF's
+  `computed_resource_type` (with or without `viewset_class`), claims its
+  IRI with its kind, and a registration of the other kind (a stored type
+  and a computed type under one IRI) is `ImproperlyConfigured`, naming
+  both registrations and both kinds, whoever registers them: two
+  unversioned `api()`s, an unversioned API and a version, or two
+  versions, in either order. 0.18.0 built two unversioned `api()`s
+  serving one IRI as a stored type and as a computed type: the row took
+  the computed type's schema (the stored type's valid bodies got 400) and
+  stopped its revision history, and under one slug the stored type's
+  hooks were replaced by the computed type's `compute`. Such apps are now
+  refused at their URLconf's import (`scrud_django.E016` reports either
+  between versions only should that check be bypassed). Two computed
+  registrations of one IRI are still each one's own (follow-up
+  `versioned-computed-row-churn`).
   Functions are compared by value, as hooks are: the same function, or one
   built again alike (a URLconf imported again), is the same, and so is a
   `functools.partial` whose function is one by value and whose arguments
-  and keywords are the same type-strictly, or a callable object of the
+  and keywords are the same type-strictly, a built-in method that is the
+  same method of the same object (`SCHEMA.copy`), or a callable object of the
   same type that is equal by its own `__eq__` (one without an `__eq__`,
   built again, is another representation); two separately written
-  functions returning the same document (two lambdas) are not. Hooks keep
+  functions returning the same document (two lambdas) are not. A
+  function's module globals, and anything it reads when called (settings,
+  say), are not compared: the same function executed again under other
+  globals counts as the same. Hooks keep
   their own rule, which accepts neither a partial nor a callable object. So
   build every registration of a type from one spec, or from the same
   module-level functions, or give the other representation a type IRI of
@@ -312,9 +331,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `scrud_django_ui.E003`.** `E014`: a version routed under several
   namespaces, or declared by the URLconf and not routed. `E015`: within a
   version, a slug served twice or a type IRI under two slugs. `E016`: a
-  stored type served by versions with different specs (which their
-  registration already refuses), or as a computed type by another version
-  under its IRI. `E017`: an own
+  stored type served by versions with different specs, or as a computed
+  type by another version under its IRI (both of which their registration
+  already refuses). `E017`: an own
   model governed by versions with different states (`state_of`,
   `schema_out` or `contexts_for`). `E018`: a type whose versions place
   `rbac_context` differently in the schemas they generate for it (an
