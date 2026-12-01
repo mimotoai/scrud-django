@@ -2122,9 +2122,19 @@ multi-table chain, whoever chooses its keys, in two ways:
   (`_refuse_changed_keys`) reads `values` only, and scoped-rbac's
   `PrimaryKeyChanged` compares the model's own primary key only, which
   did not change. On a model with no parents, a `save` changing `pk` is
-  refused by `PrimaryKeyChanged`. The README tells a route's `save`,
-  a create's or an update's, never to set a parent key or link;
-  nothing enforces it.
+  refused by `PrimaryKeyChanged` unless the save restores it: a `save`
+  that sets the model's own primary key to another stored row's, saves
+  (overwriting that row), then sets it back before returning is
+  accepted. The README tells a route's `save`, a create's or an
+  update's, never to set a key itself (its own primary key, a parent's
+  key or a parent link); nothing enforces it. A cheap partial fix for
+  the own-model case: `_recording_saves` is open during an update too,
+  so a recorded `post_save` of the workflow's concrete model at any
+  other primary key than the stored row's could be refused as the
+  logged `CheckedBodyMismatch` (test: a `Post` update whose `save` sets
+  `pk` to a victim's, saves, restores it and saves again: refused, the
+  victim unchanged). An ancestor row sends no `post_save`, so the parent
+  case stays open.
 
 Not closed. Reading the ancestor row back after the save cannot detect
 it (the UPDATE writes every column, so the row holds what the save wrote

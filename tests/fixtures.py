@@ -76,9 +76,10 @@ RESOURCE_ENDPOINT_LIST_NAME = f"{RESOURCE_ENDPOINT_PREFIX}-list"
 
 
 def isolate_representations(monkeypatch):
-    """The stored types' representations registered in the process
-    (`scrud_django.registration._REPRESENTATIONS`, one per type IRI) as
-    they are, for a test registering its own type IRIs with representations
+    """The representations and kind claims registered in the process
+    (`scrud_django.registration._REPRESENTATIONS`, one per type IRI: a
+    stored type's representation, or a computed type's claim) as they
+    are, for a test registering its own type IRIs with representations
     of its own, test by test: what it registers is forgotten after it."""
     from scrud_django import registration
 

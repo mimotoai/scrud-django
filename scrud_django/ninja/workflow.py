@@ -137,18 +137,21 @@ def _key_chain(model: type[Model]) -> list[type[Model]]:
     return chain
 
 
-def _keep_stored_keys(obj: Model | None, current: Model | None, echoed) -> None:
-    """Give `obj` `current`'s value (the stored row's, as locked) of each
-    key field in `echoed` (keys an update's values echo back,
-    `ModelWorkflow._refuse_changed_keys`) where `obj` holds the same key in
-    another form (``"7"`` for ``7``, a UUID as its text: equal once
-    prepared, `_prepared`), so that it holds the stored value as Django
-    reads it back. A key `obj` holds with another value (one a route's
-    `save` set itself) is left as it is: scoped-rbac's
-    ``PrimaryKeyChanged`` refuses the model's own."""
-    if not isinstance(obj, Model) or current is None:
+def _keep_stored_keys(obj: Model | None, current: Model, keys) -> None:
+    """Give `obj`, an instance of `current`'s model, `current`'s value (the
+    stored row's, as locked) of each key field in `keys` (an update's
+    `ModelWorkflow._key_fields`) where `obj` holds the same key in another
+    form (``"7"`` for ``7``, a UUID as its text: equal once prepared,
+    `_prepared`), so that it holds the stored value as Django reads it
+    back. That covers a key the values echo in another form and one
+    Django derives from it in the save (a multi-table child's parent link,
+    which ``_save_parents`` copies from the parent's key as given). A key
+    `obj` holds with another value (one a route's `save` set itself) is
+    left as it is: scoped-rbac's ``PrimaryKeyChanged`` refuses the model's
+    own."""
+    if not isinstance(obj, type(current)):
         return
-    for field in echoed:
+    for field in keys:
         value = getattr(obj, field.attname)
         stored = getattr(current, field.attname)
         if value != stored and _prepared(field, value) == _prepared(field, stored):
@@ -156,24 +159,20 @@ def _keep_stored_keys(obj: Model | None, current: Model | None, echoed) -> None:
 
 
 def _keeping_stored_keys(
-    save: Callable[[], Model | None],
-    instance: Model | None,
-    current: Model | None,
-    echoed,
+    save: Callable[[], Model | None], instance: Model, current: Model, keys
 ) -> Callable[[], Model | None]:
-    """`save`, then `_keep_stored_keys` on what it saved (what it returns,
-    or `instance` for ``None``, as scoped-rbac's ``SaveCheck.update``
-    reads it): a key an update's values echo in another form than the
-    field's is set by the route's save as given, which scoped-rbac's
+    """An update's `save`, then `_keep_stored_keys` on what it saved (what
+    it returns, or `instance` for ``None``, as scoped-rbac's
+    ``SaveCheck.update`` reads it): a key the route's save set in another
+    form than the field's (an echo, ``"7"`` for ``7``), or one Django
+    derived from it, is held as given, which scoped-rbac's
     ``PrimaryKeyChanged`` compares with the stored primary key as it is
     (``"7" != 7``), after the save. Its row is written the same (Django
-    prepares it as stored). `save` itself when nothing is echoed."""
-    if not echoed:
-        return save
+    prepares it as stored)."""
 
     def run():
         saved = save()
-        _keep_stored_keys(instance if saved is None else saved, current, echoed)
+        _keep_stored_keys(instance if saved is None else saved, current, keys)
         return saved
 
     return run
@@ -316,8 +315,10 @@ class ModelWorkflow:
         (``None`` included; compared as the field stores both, so a key
         echoed back is accepted in any form the field takes, ``"7"`` for
         ``7``, and the object `save` returns is given the stored value of
-        each key echoed, which scoped-rbac's ``PrimaryKeyChanged`` compares
-        as it is after the save) is refused with
+        each key it holds equal to the stored one in another form, a
+        multi-table child's link Django copies from an echoed parent key
+        included, which scoped-rbac's ``PrimaryKeyChanged`` compares as it
+        is after the save) is refused with
         ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, keyed by
         the name used), as is a key value the field cannot take: saving a
         child with another parent's key saves that parent's row at it, which
@@ -350,9 +351,10 @@ class ModelWorkflow:
            a primary key of its own or a second parent), stored or free, or
            a key value the field cannot take (``"abc"`` for an integer key,
            infinity, an integer outside the write database's column range
-           for the field, or ``None`` for a key the database does not
-           assign, a natural key or a primary key with a ``default``;
-           ``None`` for one it assigns names no key), is
+           for the field, or ``None`` for a key the save does not fill, a
+           natural key or one with only a ``db_default``; ``None`` for an
+           ``AutoField``-family key or one with a ``default``, which
+           Django's save fills, names no key), is
            refused before any lookup and before step 1 reads the proposed
            state (which a `schema_out` state could not read):
            ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, its
@@ -476,7 +478,6 @@ class ModelWorkflow:
                 current = None
                 named = []
                 assigned = set()
-                echoed = []
                 if instance is not None:
                     current = self._lock_current(instance, db)
                     if check_stored is not None:
@@ -484,8 +485,8 @@ class ModelWorkflow:
                     # An update never writes another row through a key (a
                     # parent's, saved at the key named): refused, as is a
                     # key its field cannot take, before `state_of` reads
-                    # the proposed instance. A key echoed back is kept.
-                    echoed = self._refuse_changed_keys(values, current, db)
+                    # the proposed instance.
+                    self._refuse_changed_keys(values, current, db)
                 else:
                     # A key the database assigns, or one its field cannot
                     # take, is refused before `state_of` reads the proposed
@@ -494,9 +495,10 @@ class ModelWorkflow:
                 applied = model() if current is None else copy.copy(current)
                 for name, value in values.items():
                     setattr(applied, name, value)
-                # A key echoed back in another form ("7" for 7) is the
-                # stored row's: the proposed instance holds it as stored.
-                _keep_stored_keys(applied, current, echoed)
+                if current is not None:
+                    # A key echoed back in another form ("7" for 7) is the
+                    # stored row's: the proposed instance holds it as stored.
+                    _keep_stored_keys(applied, current, self._key_fields())
                 proposed = state_of(applied)
                 contexts_after = contexts_of(contexts_for, applied)
                 if current is None:
@@ -541,7 +543,11 @@ class ModelWorkflow:
                         request,
                         self.iri,
                         instance=instance,
-                        save=_keeping_stored_keys(save, instance, current, echoed),
+                        save=save
+                        if current is None
+                        else _keeping_stored_keys(
+                            save, instance, current, self._key_fields()
+                        ),
                         model=model,
                         contexts_for=contexts_for,
                         queryset=queryset,
@@ -612,24 +618,37 @@ class ModelWorkflow:
                     add(link, _key_chain(parent))
         return names
 
+    def _key_fields(self) -> list:
+        """The key fields `_key_names` names, each once: the primary key,
+        and for a multi-table child each ancestor's primary key and each
+        parent link."""
+        fields = []
+        for field, _ in self._key_names().values():
+            if field not in fields:
+                fields.append(field)
+        return fields
+
     def _named_keys(
         self, values: Mapping[str, Any], db: str
     ) -> tuple[list[_NamedKey], set[str]]:
         """The keys `values` names (`_key_names`): each name used, its value
         as the key field stores it (a model instance as the value Django
         sets, `_instance_value`), that field, and the models whose rows it
-        names; and the names `values` gives ``None`` for a key the database
-        assigns (no key named: the database assigns it, as when `values`
-        leaves it out, so the saved row is not compared with ``None``
-        there). ``RequestFieldsInvalidError`` (400) keyed by the name used,
+        names; and the names `values` gives ``None`` for a key the save
+        fills (the root of its chain has an ``AutoField``-family primary
+        key, or one with a ``default``, which Django's
+        ``get_pk_value_on_save`` gives a ``None`` key): no key named, as
+        when `values` leaves it out, so the saved row is not compared with
+        ``None`` there. ``RequestFieldsInvalidError`` (400) keyed by the name used,
         before any lookup, for a key the database assigns (the root of its
         chain, `_key_chain`, has an ``AutoField``, ``BigAutoField`` or
         ``SmallAutoField`` primary key: a create naming one, stored or
         free, would overwrite a row or, on PostgreSQL, take an id its
         sequence gives later) and for a value the key field cannot take
         (``"abc"`` for an integer key, or one no column of it holds on
-        `db`, `_key_value`; ``None`` for a key nothing assigns, a natural
-        key, which no check before the save would otherwise refuse). A key
+        `db`, `_key_value`; ``None`` for a key the save does not fill, a
+        natural key or one with only a ``db_default``, which no check
+        before the save would otherwise refuse). A key
         the client chooses (a natural key, or a primary key with a
         ``default`` the client may supply) is named. ``pk`` names the
         primary key and each key Django's ``Model.pk`` setter also sets
@@ -651,9 +670,12 @@ class ModelWorkflow:
             if name == "pk":
                 keys += self._pk_parent_keys()
             for key_field, key_models in keys:
-                by_database = isinstance(key_models[-1]._meta.pk, AutoFieldMixin)
+                root = key_models[-1]._meta.pk
+                by_database = isinstance(root, AutoFieldMixin)
                 if value is None:
-                    if not by_database:
+                    # Django's save fills an AutoField's key, or a key
+                    # with a default (``get_pk_value_on_save``), given None.
+                    if not (by_database or root.has_default()):
                         raise RequestFieldsInvalidError({name: [_INVALID_KEY_MESSAGE]})
                     assigned.add(name)
                     continue
@@ -684,7 +706,7 @@ class ModelWorkflow:
 
     def _refuse_changed_keys(
         self, values: Mapping[str, Any], current: Model, db: str
-    ) -> list:
+    ) -> None:
         """Before an update's workflow check (and before `state_of` reads
         the proposed instance): ``RequestFieldsInvalidError`` (400, keyed by
         the name used) when `values` names a key (`_key_names`) with a value
@@ -699,12 +721,10 @@ class ModelWorkflow:
         ``Model.pk`` setter), so ``pk`` must hold each of those too. A key
         echoed back with its stored value (compared as the field stores
         both, a model instance as the value Django sets, `_instance_value`)
-        is accepted: returns the key fields `values` echoes, which
-        `_save_checked` gives `current`'s values (`_keep_stored_keys`), so
-        a key echoed in another form (``"7"`` for ``7``, a UUID as its
-        text) is held as stored by the proposed instance and by the object
-        the save returns, which scoped-rbac's post-save check reads."""
-        echoed = []
+        is accepted; `_save_checked` then gives the proposed instance and
+        the object the save returns `current`'s value of each key they hold
+        in another form (`_keep_stored_keys`), which scoped-rbac's post-save
+        check reads."""
         for name, (field, _) in self._key_names().items():
             if name not in values:
                 continue
@@ -716,9 +736,6 @@ class ModelWorkflow:
                 stored = _prepared(each, getattr(current, each.attname))
                 if _key_value(name, each, value, db) != stored:
                     raise RequestFieldsInvalidError({name: [_CHANGED_KEY_MESSAGE]})
-                if each not in echoed:
-                    echoed.append(each)
-        return echoed
 
     def _refuse_stored_key(self, named: list[_NamedKey], db: str) -> None:
         """Before a create's save: ``RequestFieldsInvalidError`` (400,

@@ -2492,6 +2492,47 @@ def test_a_child_update_echoing_its_stored_keys_is_accepted(served, clip_receive
 
 @pytest.mark.django_db
 @VERSIONED
+@pytest.mark.parametrize("key", ["id", "entry_ptr_id", "pk"])
+def test_a_child_update_echoing_its_key_as_text_is_accepted(
+    served, story_received, key
+):
+    # A story's primary key is its parent link: Django's save copies the
+    # entry's key, as the route's save set it ("1" for 1), onto the link,
+    # which scoped-rbac's PrimaryKeyChanged then compares with the stored
+    # key as it is. Every key the save holds equal to the stored one is
+    # given the stored value: accepted, the title saved.
+    from .models import Story
+
+    mine = Story.objects.create(title="mine", rbac_context="a")
+    updated = _update(STORY, Story, mine.pk, {key: str(mine.pk), "title": "edited"})
+    assert updated.pk == mine.pk
+    assert list(Story.objects.values("pk", "title", "rbac_context")) == [
+        {"pk": mine.pk, "title": "edited", "rbac_context": "a"}
+    ]
+    assert [sent["action"] for sent in story_received] == ["UPDATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("key", ["id", "entry_ptr_id"])
+def test_an_own_key_child_update_echoing_its_parent_key_as_text_is_accepted(
+    served, clip_received, key
+):
+    from .models import Clip
+
+    mine = _mine_clip()
+    updated = _update(
+        CLIP, Clip, mine.pk, {key: str(getattr(mine, key)), "title": "edited"}
+    )
+    assert updated.pk == "mine"
+    assert list(Clip.objects.values("code", "entry_ptr_id", "title")) == [
+        {"code": "mine", "entry_ptr_id": mine.entry_ptr_id, "title": "edited"}
+    ]
+    assert [sent["action"] for sent in clip_received] == ["UPDATE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
 def test_a_child_update_naming_pk_is_refused_as_it_sets_the_parents_key(
     served, clip_received
 ):
@@ -2728,25 +2769,25 @@ def _create_ticket(values):
 @pytest.mark.django_db
 @VERSIONED
 @KEY_NAMES
-def test_a_create_naming_a_defaulted_key_none_is_a_400(
+def test_a_create_naming_a_defaulted_key_none_creates(
     served, ticket_received, caplog, key
 ):
-    # A primary key with a default the client may supply (a UUID) is not
-    # one the database assigns: None for it is a value the field cannot
-    # take, the 400 before any lookup or save. By pk it used to create
-    # (Django's save filled the default), by the field's name it was a
-    # logged CheckedBodyMismatch. Leaving the key out creates.
-    with pytest.raises(RequestFieldsInvalidError) as refused:
-        _create_ticket({key: None, "title": "t", "rbac_context": "a"})
-    _refused(refused.value, key, _INVALID_KEY_MESSAGE)
-    assert _tickets() == []
-    assert ticket_received == []
-    _no_error_logged(caplog)
-    created = _create_ticket({"title": "t", "rbac_context": "a"})
-    assert _tickets() == [
-        {"id": created.pk, "title": "t", "state": "draft", "rbac_context": "a"}
+    # A primary key with a default (a UUID's uuid4) given None names no
+    # key: Django's save fills the default (get_pk_value_on_save), as for
+    # a body whose optional id is None. A fresh row is created, with a
+    # generated key, as when the key is left out; nothing is logged.
+    from .models import Ticket
+
+    created = _create_ticket({key: None, "title": "t", "rbac_context": "a"})
+    assert isinstance(created.pk, uuid.UUID)
+    unkeyed = _create_ticket({"title": "u", "rbac_context": "a"})
+    assert unkeyed.pk != created.pk
+    assert list(Ticket.objects.order_by("title").values("id", "title")) == [
+        {"id": created.pk, "title": "t"},
+        {"id": unkeyed.pk, "title": "u"},
     ]
-    assert [sent["action"] for sent in ticket_received] == ["CREATE"]
+    assert [sent["action"] for sent in ticket_received] == ["CREATE", "CREATE"]
+    _no_error_logged(caplog)
 
 
 @pytest.mark.django_db

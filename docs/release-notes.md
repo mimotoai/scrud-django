@@ -72,9 +72,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   parent link, when the root's primary key is one), stored or free, the
   natural key of a stored row (or, for a multi-table child, of a stored
   ancestor row), or a key value its field cannot take (infinity, an
-  integer outside the write database's column range, or `None` for a key
-  the database does not assign, a natural key, included; `None` for one
-  it assigns names no key; `pk` naming also
+  integer outside the write database's column range, or `None` for a
+  natural key or a primary key with only a `db_default`, included;
+  `None` for a key the save fills, an `AutoField`-family one or one with
+  a `default`, names no key; `pk` naming also
   each parent's key Django's `Model.pk` setter sets: for a child with a
   primary key of its own, or a second parent), now gets
   `RequestFieldsInvalidError` (400) from `save_checked` (and the new
@@ -112,17 +113,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   setter), so `pk` must hold those as well: for a child with a primary
   key of its own an update naming `pk` is refused (it was a 500); name
   the child's key by its field's name.
-* **A checked create giving a defaulted primary key `None` is refused.**
-  A `write` or `save_checked` create whose `values` give `None` for a
-  primary key with a `default` the client may supply (a `UUIDField`
-  with `default=uuid.uuid4`, say) now gets `RequestFieldsInvalidError`
-  (400, "Not a valid primary key.", keyed by the name used) before any
-  lookup or save. As `pk` (`{"pk": None}`) it used to create, the save
-  filling the default; by the field's name or `attname` (`{"id": None}`)
-  it was a `CheckedBodyMismatch` (500, logged). Leave the key out to have
-  its default. A primary key with a `db_default` is treated the same
-  (follow-up `checked-create-db-filled-keys`). See the Fixed entry on a
-  natural key as `None`.
+* **A checked create giving `None` for a key its save does not fill is
+  refused.** A `write` or `save_checked` create whose `values` give
+  `None` for a natural key, or for a primary key with only a
+  `db_default`, now gets `RequestFieldsInvalidError` (400, "Not a valid
+  primary key.", keyed by the name used) before any lookup or save,
+  where 0.18.0's `save_checked` saved it and failed or inserted a `NULL`
+  key (see the Fixed entry on a natural key as `None`). `None` for a key
+  the save fills (an `AutoField`-family primary key, or one with a
+  `default`, such as a UUID's `uuid4`) names no key: such a create
+  inserts a row with a fresh key, as 0.18.0's did by `pk`. The
+  `db_default` case is follow-up `checked-create-db-filled-keys`.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -539,14 +540,16 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   version, a DEBUG record outside one.
 * **A checked update echoing its key in another form is accepted.** A
   `ModelWorkflow.write` or `.save_checked` update whose `values` echo the
-  row's own primary key in another Python form than the field's (`"7"`
-  for `7`, a UUID primary key as its JSON text, as a body carries it) was
-  refused after the save by scoped-rbac's `PrimaryKeyChanged` (a 400,
-  rolled back, once the UPDATE had run and synchronous `post_save`
-  receivers had fired), which compares the saved object's key as it is.
-  The object the route's `save` returns is now given the stored value of
-  each key the values echo, so the update is accepted; a key the `save`
-  itself changes is still refused.
+  row's primary key in another Python form than the field's (`"7"` for
+  `7`, a UUID primary key as its JSON text, as a body carries it), or a
+  multi-table child's parent key that way (Django's save copies it onto
+  the child's link, its primary key), was refused after the save by
+  scoped-rbac's `PrimaryKeyChanged` (a 400, rolled back, once the UPDATE
+  had run and synchronous `post_save` receivers had fired), which
+  compares the saved object's key as it is. The object the route's
+  `save` returns is now given the stored value of each key it holds
+  equal to the stored one in another form, so the update is accepted; a
+  key the `save` itself changes to another value is still refused.
 * **A checked create naming a natural key as `None` is the client's
   400.** A `write` or `save_checked` create whose `values` give a key the
   database does not assign `None` (`{"slug": None}` for a natural key, or
@@ -555,18 +558,19 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   save. What followed depended on the name: by the field's name, or
   beside a key, the save was refused after it as `CheckedBodyMismatch`
   (500, logged); by `pk` alone, the save inserted the row with a `NULL`
-  key on SQLite (a `NOT NULL` violation, a 500, on the other backends);
+  key on SQLite (expected to be a `NOT NULL` violation, a 500, on the
+  other backends, which were not tried);
   for a multi-table child naming its natural parent key (`{"number":
   None}` on a child of a natural-key parent), the unsaved object the
   save returned was refused as a `TypeError` (500). It is now
   `RequestFieldsInvalidError` (400, "Not a valid primary key.", keyed by
   the name given `None`) before any lookup or save, as is `None` for a
-  primary key with a `default` (see Breaking). `None` for a
-  key the database assigns (an `AutoField`-family primary key, or a
-  multi-table root ancestor's) still names no key, and such a create
-  given it by the key's field name or `attname` (`{"id": None}`) now
-  creates, where the saved row's assigned key was compared with `None`
-  (a `CheckedBodyMismatch`).
+  primary key with only a `db_default` (see Breaking). `None` for a key
+  the save fills (an `AutoField`-family primary key or one with a
+  `default`, or a multi-table root ancestor's) still names no key, and
+  such a create given it by the key's field name or `attname`
+  (`{"id": None}`) now creates, where the saved row's key was compared
+  with `None` (a `CheckedBodyMismatch`).
 
 ## 0.18.0
 

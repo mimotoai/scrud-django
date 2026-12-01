@@ -572,16 +572,18 @@ def destroy_article(request, pk: str, obj):
   (400, code `invalid`, its `errors` keyed by the name `values` used):
   leave it out (a free one would also take an id a PostgreSQL sequence
   gives later), or give it `None`, which names no key: the database
-  assigns it. A key value the field cannot take (`"abc"` for an integer
-  key, infinity, an integer outside the range the write database's
-  column holds for the field, `integer_field_range`: 32 bits for an
-  `IntegerField` on PostgreSQL, MySQL and MariaDB, 64 on SQLite, or
-  `None` for a key the database does not assign: a natural key, or a
-  primary key with a `default` the client may supply, such as a UUID,
-  which you leave out to have its default) is the same 400, also refused before the proposed state is read (a
-  `schema_out` state could not read it). A key given as a model instance
-  (a parent link by its name, `<parent>_ptr`) is read as Django's
-  descriptor sets it: the instance's value of the field the link
+  assigns it. `None` names no key either for a primary key with a
+  `default` (a UUID's `uuid4`, say), which Django's save fills, so a
+  body whose optional key is `None` creates a row with a fresh key. A
+  key value the field cannot take (`"abc"` for an integer key, infinity,
+  an integer outside the range the write database's column holds for
+  the field, `integer_field_range`: 32 bits for an `IntegerField` on
+  PostgreSQL, MySQL and MariaDB, 64 on SQLite, or `None` for a key the
+  save does not fill: a natural key, or a primary key with only a
+  `db_default`) is the same 400, also refused before the proposed state
+  is read (a `schema_out` state could not read it). A key given as a
+  model instance (a parent link by its name, `<parent>_ptr`) is read as
+  Django's descriptor sets it: the instance's value of the field the link
   targets, not its `pk` (they differ for a subclass instance with a
   primary key of its own). A key the client chooses (a
   natural key, or a primary key with a `default` the client may supply,
@@ -608,19 +610,21 @@ def destroy_article(request, pk: str, obj):
   SQL, or a checked create of the same model nested in it) and then saves
   that row again cannot be told from the concurrent write: it gets the
   client's 400, unlogged, not the 500. So a create's `save` must insert
-  an instance of the workflow's own concrete model, once. A model whose own `save()` derives
-  its natural key (from other fields, say) should have the route put
-  that key in `values`, so that a clash with a stored row is the client's
-  400 rather than the 500 of a save that updated a row no key named. That check
-  sees the workflow model's own row only: when a multi-table child is
-  saved, Django updates or inserts each ancestor's row without a signal
-  of its own, so a save that writes onto a stored ancestor row is not
-  seen. Never let a create's `save` set a parent link (`<parent>_ptr` or
-  `<parent>_ptr_id`) itself: build the instance from `values`, which the
-  refusal above has checked (follow-up `checked-create-mti-parent-race`).
-  The same holds for an update's `save`: one that sets a parent's key or
-  a parent link itself writes that parent's row, another row, and no
-  check reads it (the update's key check below reads `values` only).
+  an instance of the workflow's own concrete model, once. A model whose
+  own `save()` derives its natural key (from other fields, say) should
+  have the route put that key in `values`, so that a clash with a stored
+  row is the client's 400 rather than the 500 of a save that updated a
+  row no key named. That check sees the workflow model's own row only:
+  when a multi-table child is saved, Django updates or inserts each
+  ancestor's row without a signal of its own, so a save that writes onto
+  a stored ancestor row is not seen. Never let a `save`, a create's or
+  an update's, set a key itself: the model's own primary key (even one
+  it restores before returning: a save that sets it to another row's,
+  saves, then restores it has written that row), a parent's key, or a
+  parent link (`<parent>_ptr` or `<parent>_ptr_id`). Each writes another
+  row, and no check reads it: the key checks read `values`. Build the
+  instance from `values`, which they have checked (follow-up
+  `checked-create-mti-parent-race`).
   An update never writes another row through a key: its `values` may name
   the row's keys (`pk`, the primary key's name or `attname`, and for a
   multi-table child each ancestor's primary key and parent link,
@@ -628,11 +632,14 @@ def destroy_article(request, pk: str, obj):
   row holds, compared as the field stores them, so a client echoing a key
   back is accepted, in any form the field takes (`"7"` for `7`, a UUID as
   its text): the object `save` returns is given the stored value of each
-  key echoed, so that scoped-rbac's `PrimaryKeyChanged`, which compares
-  the saved object's primary key as it is after the save, sees the
-  stored one (a `post_save` receiver of the save still sees the form your
-  `save` set). Another value (`None` included) is refused after
-  `check_stored` and before the workflow check, with the same
+  key it holds equal to the stored one in another form (an echoed key,
+  or a multi-table child's parent link, which Django's save copies from
+  the parent's key as your `save` set it), so that scoped-rbac's
+  `PrimaryKeyChanged`, which compares the saved object's primary key as
+  it is after the save, sees the stored one (a `post_save` receiver of
+  the save still sees the form your `save` set). Another value (`None`
+  included) is refused after `check_stored` and before the workflow
+  check, with the same
   `RequestFieldsInvalidError` (400, keyed by the name used, "A key cannot
   be changed."), and a value the field cannot take is the create's 400.
   Saving a multi-table child with another parent's key saves that
