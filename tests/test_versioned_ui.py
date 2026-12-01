@@ -15,6 +15,7 @@ from html import unescape
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core import checks
 from django.db import connection
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -421,6 +422,40 @@ def test_a_scrud_ui_that_is_not_a_mapping_is_e003(admin, served, setting):
         assert admin.get("/todo-lists/").status_code == 404
         with pytest.raises(NoReverseMatch):
             embed.api_url("folders")
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.ninja_ui_urls")
+@pytest.mark.parametrize("setting", ["v2", ["v2"], [], "", 0, False])
+def test_a_scrud_ui_that_is_not_a_mapping_binds_to_no_api_even_beside_one_api(
+    setting,
+):
+    """On a URLconf with one unversioned API, where an undecided UI would
+    bind to it, a ``SCRUD_UI`` that is not a mapping is still `UNBOUND`
+    (E003), never "undecided"."""
+    from scrud_django.ui.conf import UNBOUND, ui_api
+
+    assert ui_namespace() == "scrud-ninja"
+    with override_settings(SCRUD_UI=setting):
+        assert ui_api() is UNBOUND
+        assert ui_namespace() is None
+        assert [found.id for found in _e003()] == [UI_API_VERSION_ID]
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.ninja_ui_urls")
+@pytest.mark.parametrize(
+    "tags", [[checks.Tags.urls], None], ids=["urls-tag", "all-checks"]
+)
+def test_e003_is_registered_with_the_system_checks(tags):
+    """E003 is reported by Django's check run (tagged ``urls``), not only by
+    calling `check_ui_api_version`."""
+    with override_settings(SCRUD_UI="v2"):
+        ran = checks.run_checks(tags=tags)
+    assert UI_API_VERSION_ID in {found.id for found in ran}, ran
+    with override_settings(SCRUD_UI={}):
+        ran = checks.run_checks(tags=tags)
+    assert UI_API_VERSION_ID not in {found.id for found in ran}, ran
 
 
 def test_only_an_unset_scrud_ui_is_an_empty_mapping():

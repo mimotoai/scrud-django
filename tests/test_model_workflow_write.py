@@ -24,6 +24,7 @@ from scrud_django.ninja.workflow import (
 )
 from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 
+from .factories import UserFactory
 from .fixtures import assign_role, user_with
 from .models import Post
 from .versioned import POST
@@ -271,6 +272,51 @@ def test_delete_of_an_unreadable_or_reserved_row_is_not_found(
     with pytest.raises(access.ObjectNotFound):
         workflow.delete(_request(deleter, "delete"), instance=post)
     assert Post.objects.get(pk=post.pk).rbac_context == context
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_superuser_cannot_write_or_delete_a_row_in_a_reserved_context(
+    served, post_policy, received
+):
+    """The reserved-context guard decides on its own for a user the policies
+    do not stop (a superuser overrides them, so the object check would
+    allow): a row only an ORM or admin write can store is missing to every
+    detail request."""
+    workflow = _v0_workflow()
+    superuser = UserFactory(is_staff=True, is_superuser=True)
+    post = _stored("t", "__reserved")
+    before = list(_row(post))
+    obj = Post.objects.get(pk=post.pk)
+    values = {"title": "edited"}
+    with pytest.raises(access.ObjectNotFound):
+        workflow.write(
+            _request(superuser, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    with pytest.raises(access.ObjectNotFound):
+        workflow.delete(_request(superuser, "delete"), instance=obj)
+    assert list(_row(post)) == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_delete_without_a_delete_grant_is_refused_before_any_lookup(
+    served, post_policy, received
+):
+    """The request-level check runs first: a user with no ``http.DELETE``
+    grant is ``AccessDenied`` (403) even for a row that is gone, never the
+    ``ObjectNotFound`` (404) a lookup would answer."""
+    workflow = _v0_workflow()
+    reader = assign_role(READ, "a")
+    gone = _stored("t", "a")
+    Post.objects.filter(pk=gone.pk).delete()
+    with pytest.raises(access.AccessDenied):
+        workflow.delete(_request(reader, "delete"), instance=gone)
     assert received == []
 
 
