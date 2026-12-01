@@ -556,18 +556,25 @@ def destroy_article(request, pk: str, obj):
   A create never updates a stored row: Django's `save()` of an instance
   whose primary key is stored updates that row, which would skip the
   update's object check, its readability check and the transition from
-  its stored state. So a create whose `values` names the primary key
-  (`pk`, the field's name or its `attname`) of a stored row is refused
-  before `save`, with `scrud_django.exceptions.RequestFieldsInvalidError`
-  (400, code `invalid`, its `errors` keyed by the name `values` used),
-  the same answer whether or not the requester may read that row; the row
-  is looked up with `select_for_update`, so it is not deleted or moved
-  meanwhile. For a multi-table child the same holds for an ancestor's
-  key (its primary key, `id`, or the parent link, `entry_ptr` or
-  `entry_ptr_id`): saving the child with it would update the ancestor's
-  row. A key value the field cannot take (`"abc"` for an integer key) is
-  the same 400. A key no row has (for a model whose primary key the
-  client chooses) is created. After `save`, the object it returns must be
+  its stored state. A create's `values` may name the primary key as
+  `pk`, by the field's name or by its `attname`; for a multi-table child
+  also by an ancestor's primary key (`id`) or the parent link
+  (`<parent>_ptr` or `<parent>_ptr_id`), as saving the child with it
+  would update the ancestor's row. A key the database assigns (the
+  model's primary key, or its multi-table root ancestor's, is an
+  `AutoField`, `BigAutoField` or `SmallAutoField`) is refused, stored or
+  free, before any lookup, with
+  `scrud_django.exceptions.RequestFieldsInvalidError` (400, code
+  `invalid`, its `errors` keyed by the name `values` used): leave it out
+  (a free one would also take an id a PostgreSQL sequence gives later).
+  A key the client chooses (a natural key, or a primary key with a
+  `default` the client may supply, such as a UUID) is looked up, on the
+  model's row and each ancestor's, with `select_for_update`, so a stored
+  row is not deleted or moved meanwhile: when one is stored the create is
+  refused with the same 400, the same answer whether or not the requester
+  may read that row, and when none is the row is created. A key value the
+  field cannot take (`"abc"` for an integer key) is the same 400. After
+  `save`, the object it returns must be
   a row it inserted (Django's `post_save` with `created`, sent in the
   write, whatever your `save` does); otherwise the write is rolled back,
   with the same `RequestFieldsInvalidError` when `values` names its key (a
@@ -1324,8 +1331,9 @@ def legacy_posts(workflow):
     (`HiddenWorkflowTransitionError` for a requester who may not read the
     policy or the row, `WorkflowInvalidInitialStateError`,
     `WorkflowInvalidStateError`);
-  * a create whose `values` names the primary key of a stored row (a
-    create never updates one; see `save_checked` in
+  * a create whose `values` names a key the database assigns, or the
+    natural key of a stored row (a create never updates one; see
+    `save_checked` in
     [Your own models with workflow](#your-own-models-with-workflow-ninja)):
     `scrud_django.exceptions.RequestFieldsInvalidError` (400, code
     `invalid`, its `errors` keyed by the name `values` gave the key);

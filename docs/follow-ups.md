@@ -2112,29 +2112,38 @@ assert `check_rbac_context_versions` answers within a bound (say 1 s),
 and that a version moving one model's `rbac_context` is still an E018.
 
 <a id="checked-create-mti-parent-race"></a>
-## checked-create-mti-parent-race: a parent row stored between a child create's lookup and its save is updated
+## checked-create-mti-parent-race: a natural-key parent row stored between a child create's lookup and its save is updated
 
 A checked create (`ModelWorkflow.write` or `.save_checked`, `instance`
-`None`) of a multi-table child refuses `values` naming the key of a stored
-row of the child or of any ancestor (`_refuse_stored_key`, looked up with
-`select_for_update`), and after the save requires the returned object to
-be a row the save inserted (a `post_save` with `created`). Django sends
-`post_save` for the child's class only, never for its parents: when a
-concurrent write stores an ancestor row with the named key after the
-lookup (a lock on a missing row locks nothing on PostgreSQL), saving the
-child copies the key onto the parent link, updates that ancestor row
-and inserts the child, with `created` true, so the after-save check does
-not see the parent's update. Narrow (the client must name the key a
-concurrent write stores in that window) but not closed.
+`None`) refuses any key the database assigns (an `AutoField`-family
+primary key, or a multi-table root ancestor's) before any lookup, so this
+concerns natural-key multi-table chains only (a parent whose primary key
+the client chooses, `tests.Catalog` / `tests.Volume`). For those, the
+create refuses `values` naming the key of a stored row of the child or of
+any ancestor (`_refuse_stored_key`, looked up with `select_for_update`),
+and after the save requires the returned object to be a row the save
+inserted (a `post_save` with `created`). Django sends `post_save` for the
+child's class only, never for its parents: when a concurrent write stores
+an ancestor row with the same natural key after the lookup (a lock on a
+missing row locks nothing on PostgreSQL), saving the child copies the key
+onto the parent link, updates that ancestor row and inserts the child,
+with `created` true, so the after-save check does not see the parent's
+update. Narrow: a concurrent creator must pick the same natural key in
+that window. Not closed.
 
-Fix: after the save, read back each ancestor row of the key and require
-it to hold exactly what the save wrote for it, or detect the parent's
-update itself (a `pre_save` snapshot cannot: the parent is saved without
-a signal); or refuse a create of a multi-table child naming a parent key
-at all. Test: a `save` that inserts the parent row with the named key
-without a signal (`bulk_create`, standing for the concurrent write), then
-saves the child: the create must be refused, rolled back, and send no
-`scrud_post_save`.
+Reading the ancestor row back after the save cannot detect it (the
+UPDATE writes every column, so the row holds what the save wrote either
+way), nor can a `pre_save` snapshot (the parent is saved without a
+signal). Fix: tell the parent's insert from an update, as a
+database-specific check does (on PostgreSQL, the ancestor row's `xmin`
+against the transaction's id), or serialize checked creates of one
+natural key (an advisory lock on the model and key, which covers checked
+writers only), or refuse a multi-table child create naming a natural key
+whose ancestor row is not stored at all. Test: a `save` that inserts the
+parent row with the named key without a signal
+(`Catalog.objects.bulk_create`, standing for the concurrent write), then
+saves the child with that key: the create must be refused, rolled back,
+and send no `scrud_post_save`.
 
 # Decided
 

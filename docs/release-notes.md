@@ -67,10 +67,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   superuser create. See the Fixed (Security) entry on the create recheck.
 * **A checked create never updates a stored row.** A
   `ModelWorkflow.write` or `.save_checked` create (`instance` `None`)
-  whose `values` names the key of a stored row (or, for a multi-table
-  child, of a stored ancestor row), or a key value its field cannot take,
-  now gets `RequestFieldsInvalidError` (400) where 0.18.0 updated the row
-  or answered 500. A `save_checked` create whose `save` inserts through
+  whose `values` names a key the database assigns (an `AutoField`,
+  `BigAutoField` or `SmallAutoField` primary key, or a multi-table
+  child's ancestor key or parent link over one), stored or free, the
+  natural key of a stored row (or, for a multi-table child, of a stored
+  ancestor row), or a key value its field cannot take, now gets
+  `RequestFieldsInvalidError` (400) where 0.18.0 updated the row,
+  inserted it or answered 500. A `write` or `save_checked` create whose
+  `save` inserts through
   `bulk_create` or raw SQL (no `post_save`), or returns a row it did not
   insert (an existing one from `get_or_create`, say), now gets
   `CheckedBodyMismatch` (500), rolled back. See the Fixed (Security) entry.
@@ -336,9 +340,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   object check, the readability check and the transition from the row's
   stored state, and `scrud_post_save` reported a CREATE, so a user who
   may create in one context could overwrite a row in another and move it
-  into theirs. Such a create is now refused before `save`
-  (`RequestFieldsInvalidError`, 400, keyed by the name `values` gave the
-  key; the row looked up with `select_for_update`), and after `save` the
+  into theirs. A key the database assigns (an `AutoField`-family primary
+  key, or a multi-table root ancestor's) is now refused, stored or free,
+  before any lookup (`RequestFieldsInvalidError`, 400, keyed by the name
+  `values` gave the key): a free one would also take an id a PostgreSQL
+  sequence gives later, failing a later create. A natural key (one the
+  client chooses, a `default` included) of a stored row is refused with
+  the same 400 before `save` (the row looked up with
+  `select_for_update`), and after `save` the
   returned object must be a row the save inserted (Django's `post_save`
   with `created`), else the write is rolled back: the same 400 when
   `values` names its key (stored concurrently after the lookup), else
@@ -346,9 +355,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   a multi-table child, naming an ancestor's key (its primary key or the
   parent link), which would update the ancestor's row, is refused the same
   way, and a key value the field cannot take is the same 400 rather than a
-  500. A create of a new key, for a model whose primary key the client
-  chooses, is unchanged. Also listed under Breaking. A parent row stored
-  concurrently between a child create's lookup and its save is not yet
+  500. A create of a new natural key is unchanged. Also listed under
+  Breaking. For a natural-key multi-table child, a parent row stored
+  concurrently between the create's lookup and its save is not yet
   refused (follow-up `checked-create-mti-parent-race`).
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed

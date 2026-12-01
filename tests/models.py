@@ -106,3 +106,24 @@ class Story(Entry):
     stored entry is refused: saving it would update that entry's row."""
 
     summary = models.CharField(max_length=200, default="")
+
+
+class Catalog(models.Model):
+    """The parent of `Volume` (multi-table inheritance) with a primary key
+    the client chooses (a natural integer key, `number`), holding the
+    ``rbac_context`` a volume is in."""
+
+    number = models.IntegerField(primary_key=True)
+    title = models.CharField(max_length=200, default="")
+    state = models.CharField(max_length=20, default="draft")
+    rbac_context = models.CharField(max_length=255, default="")
+
+
+class Volume(Catalog):
+    """A model of an adopter's own inheriting `Catalog` (multi-table): its
+    primary key is the parent link ``catalog_ptr`` (``catalog_ptr_id``),
+    whose value is the catalog's natural `number`. A checked create naming
+    any of them is looked up: refused for a stored catalog, created for a
+    new number."""
+
+    summary = models.CharField(max_length=200, default="")

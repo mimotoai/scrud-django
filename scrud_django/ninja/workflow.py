@@ -35,6 +35,7 @@ import pydantic
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import router, transaction
 from django.db.models import Model, QuerySet
+from django.db.models.fields import AutoFieldMixin
 from django.db.models.signals import post_save
 from scoped_rbac import access
 from scoped_rbac.ninja import authorize_write, default_contexts_from, resolve_user
@@ -110,6 +111,8 @@ _STORED_KEY_MESSAGE = (
 )
 #: The message refusing a checked create naming a key its field cannot take.
 _INVALID_KEY_MESSAGE = "Not a valid primary key."
+#: The message refusing a checked create naming a key the database assigns.
+_ASSIGNED_KEY_MESSAGE = "The database assigns this key: leave it out."
 
 
 def _key_chain(model: type[Model]) -> list[type[Model]]:
@@ -268,17 +271,24 @@ class ModelWorkflow:
         2. a create never updates a stored row (a save of an instance whose
            primary key is stored updates that row, which would skip the PUT
            object check, the readability check and the transition from its
-           stored state): when `values` names the primary key (``pk``, or
-           its field's name or ``attname``, a value not ``None``) of a row
-           stored on the write database, or, for a multi-table child, an
-           ancestor's key (its primary key or a parent link, which a save
-           copies onto the link, updating that ancestor's row), looked up
-           with ``select_for_update()``, the create is refused before
-           `save`, ``scrud_django.exceptions.RequestFieldsInvalidError``
-           (400, its ``errors`` keyed by the name `values` gave the key),
-           the same answer wherever that row is; a key value the field
-           cannot take (``"abc"`` for an integer key) is the same 400. A
-           key no row has (a natural key the client chooses) is created;
+           stored state). A create naming a key the database assigns
+           (``pk``, or the primary key's name or ``attname``, a value not
+           ``None``, of a model whose primary key, or whose multi-table
+           root ancestor's, is an ``AutoField``, ``BigAutoField`` or
+           ``SmallAutoField``; for a multi-table child, also an ancestor's
+           primary key or a parent link, which a save copies onto the
+           link, updating that ancestor's row), stored or free, is refused
+           before any lookup:
+           ``scrud_django.exceptions.RequestFieldsInvalidError`` (400, its
+           ``errors`` keyed by the name `values` gave the key; a free one
+           would also take an id a PostgreSQL sequence gives later). A key the client chooses (a
+           natural key, or a primary key with a ``default`` the client may
+           supply, such as a UUID) is looked up on the write database, on
+           the model's row and each ancestor's, with
+           ``select_for_update()``: the same 400 when a row is stored, the
+           same answer wherever that row is, and created when none is. A
+           key value the field cannot take (``"abc"`` for an integer key)
+           is the same 400;
         3. ``scoped_rbac.ninja.save_checked`` of `save` (and `queryset`, what
            the saved object is read back through), whose post-save check
            requires the request to be marked workflow-authorized for this
@@ -495,13 +505,19 @@ class ModelWorkflow:
 
     def _named_keys(
         self, values: Mapping[str, Any]
-    ) -> list[tuple[str, Any, list[type[Model]]]]:
+    ) -> list[tuple[str, Any, Any, list[type[Model]]]]:
         """The keys `values` names (`_key_names`): each name used, its value
-        as the key field stores it (a model instance as its key), and the
-        models whose rows it names. A value ``None`` (the database assigns
-        it) is no key named. A value the key field cannot take (``"abc"``
-        for an integer key) is the client's error:
-        ``RequestFieldsInvalidError`` (400) keyed by the name used."""
+        as the key field stores it (a model instance as its key), that
+        field, and the models whose rows it names. A value ``None`` (the
+        database assigns it) is no key named. ``RequestFieldsInvalidError``
+        (400) keyed by the name used, before any lookup, for a key the
+        database assigns (the root of its chain, `_key_chain`, has an
+        ``AutoField``, ``BigAutoField`` or ``SmallAutoField`` primary key:
+        a create naming one, stored or free, would overwrite a row or, on
+        PostgreSQL, take an id its sequence gives later) and for a value
+        the key field cannot take (``"abc"`` for an integer key). A key
+        the client chooses (a natural key, or a primary key with a
+        ``default`` the client may supply) is named."""
         named = []
         for name, (field, models) in self._key_names().items():
             value = values.get(name)
@@ -509,6 +525,8 @@ class ModelWorkflow:
                 value = value.pk
             if value is None:
                 continue
+            if isinstance(models[-1]._meta.pk, AutoFieldMixin):
+                raise RequestFieldsInvalidError({name: [_ASSIGNED_KEY_MESSAGE]})
             target = field.target_field if field.is_relation else field
             try:
                 value = target.get_prep_value(target.to_python(value))
@@ -516,7 +534,7 @@ class ModelWorkflow:
                 raise RequestFieldsInvalidError(
                     {name: [_INVALID_KEY_MESSAGE]}
                 ) from None
-            named.append((name, value, models))
+            named.append((name, value, field, models))
         return named
 
     def _refuse_stored_key(self, values: Mapping[str, Any], db: str) -> None:
@@ -528,7 +546,7 @@ class ModelWorkflow:
         moved meanwhile). The same answer wherever the row is, readable by
         the requester or not. A key no row has (a natural key the client
         chooses) is created."""
-        for name, value, models in self._named_keys(values):
+        for name, value, _, models in self._named_keys(values):
             for model in models:
                 stored = (
                     model._base_manager.using(db).select_for_update().filter(pk=value)
@@ -562,7 +580,13 @@ class ModelWorkflow:
         )
         if inserted:
             return
-        named = [name for name, value, _ in self._named_keys(values) if value == key]
+        # Each named value against what `obj` holds in that name's field
+        # (a second parent's link holds that parent's key, not `obj.pk`).
+        named = [
+            name
+            for name, value, field, _ in self._named_keys(values)
+            if value == _prepared(field, getattr(obj, field.attname))
+        ]
         if named:
             raise RequestFieldsInvalidError(
                 {name: [_STORED_KEY_MESSAGE] for name in named}
@@ -827,9 +851,10 @@ class ModelWorkflow:
         for a reserved one, the ``access.AccessError`` family), a workflow
         refusal ``scrud_django.exceptions.WorkflowTransitionError`` (or a
         subclass, ``HiddenWorkflowTransitionError`` for a requester who may
-        not read the policy or the row), a create naming the primary key of
-        a stored row ``scrud_django.exceptions.RequestFieldsInvalidError``
-        (400: a create never updates a stored row, `save_checked` step 2),
+        not read the policy or the row), a create naming a key the
+        database assigns, or the natural key of a stored row,
+        ``scrud_django.exceptions.RequestFieldsInvalidError`` (400: a
+        create never updates a stored row, `save_checked` step 2),
         and a save that wrote other content than it checked (a create's
         save updating a stored row included) ``CheckedBodyMismatch``.
         Nothing is saved or sent then. An `api_label` that is not a
