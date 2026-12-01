@@ -2112,38 +2112,84 @@ assert `check_rbac_context_versions` answers within a bound (say 1 s),
 and that a version moving one model's `rbac_context` is still an E018.
 
 <a id="checked-create-mti-parent-race"></a>
-## checked-create-mti-parent-race: a natural-key parent row stored between a child create's lookup and its save is updated
+## checked-create-mti-parent-race: a multi-table create whose save writes onto a stored ancestor row is not refused
 
 A checked create (`ModelWorkflow.write` or `.save_checked`, `instance`
-`None`) refuses any key the database assigns (an `AutoField`-family
-primary key, or a multi-table root ancestor's) before any lookup, so this
-concerns natural-key multi-table chains only (a parent whose primary key
-the client chooses, `tests.Catalog` / `tests.Volume`). For those, the
-create refuses `values` naming the key of a stored row of the child or of
-any ancestor (`_refuse_stored_key`, looked up with `select_for_update`),
-and after the save requires the returned object to be a row the save
-inserted (a `post_save` with `created`). Django sends `post_save` for the
-child's class only, never for its parents: when a concurrent write stores
-an ancestor row with the same natural key after the lookup (a lock on a
-missing row locks nothing on PostgreSQL), saving the child copies the key
-onto the parent link, updates that ancestor row and inserts the child,
-with `created` true, so the after-save check does not see the parent's
-update. Narrow: a concurrent creator must pick the same natural key in
-that window. Not closed.
+`None`) refuses `values` naming any key the database assigns (an
+`AutoField`-family primary key, or a multi-table root ancestor's) before
+any lookup, and `values` naming the natural key of a stored row of the
+child or of any ancestor (`_refuse_stored_key`, looked up with
+`select_for_update`). After the save it requires the returned object to
+be a row the save inserted (a `post_save` of the workflow's concrete
+model with `created`). That check sees the workflow model's own row
+only. Django sends `post_save` for the child's class only, never for its
+parents: when a child is saved onto a stored ancestor row, Django updates
+that row (no signal) and inserts the child, with `created` true, so the
+after-save check does not see the parent's update. This holds for any
+multi-table chain, whoever chooses its keys, in two ways:
 
-Reading the ancestor row back after the save cannot detect it (the
-UPDATE writes every column, so the row holds what the save wrote either
-way), nor can a `pre_save` snapshot (the parent is saved without a
-signal). Fix: tell the parent's insert from an update, as a
-database-specific check does (on PostgreSQL, the ancestor row's `xmin`
-against the transaction's id), or serialize checked creates of one
-natural key (an advisory lock on the model and key, which covers checked
-writers only), or refuse a multi-table child create naming a natural key
-whose ancestor row is not stored at all. Test: a `save` that inserts the
-parent row with the named key without a signal
-(`Catalog.objects.bulk_create`, standing for the concurrent write), then
-saves the child with that key: the create must be refused, rolled back,
-and send no `scrud_post_save`.
+* a racing natural key: a concurrent write stores an ancestor row with
+  the natural key `values` names after the lookup (a lock on a missing
+  row locks nothing on PostgreSQL); saving the child copies the key onto
+  the parent link and updates that row. Narrow: a concurrent creator
+  must pick the same natural key in that window;
+* a route's `save` that sets the parent link itself (`values` naming no
+  key, `save=lambda: Story(entry_ptr_id=victim.pk, **values).save()`):
+  the stored `Entry` row is overwritten with `values` and moved into
+  their context, whatever its key's kind (an `AutoField` included, as
+  the refusal reads `values`, not what `save` builds). The README tells
+  a route never to do this; nothing enforces it.
+
+Not closed. Reading the ancestor row back after the save cannot detect
+it (the UPDATE writes every column, so the row holds what the save wrote
+either way), nor can a `pre_save` snapshot (the parent is saved without
+a signal); no portable detection exists. Fix: tell the parent's insert
+from an update, as a database-specific check does (on PostgreSQL, the
+ancestor row's `xmin` against the transaction's id), or record the
+ancestors' saves through `Model._save_parents` / `_save_table` (Django
+internals), or serialize checked creates of one natural key (an advisory
+lock on the model and key, which covers checked writers only, not a
+route's own parent link), or refuse a multi-table child create naming a
+natural key whose ancestor row is not stored at all. Tests (in
+`tests/test_model_workflow_write.py`, `pytest.mark.xfail(strict=True)`
+pinning today's acceptance; make them plain tests with the fix):
+`test_a_parent_row_stored_between_the_lookup_and_the_save_is_refused`
+(a `save` that inserts the catalog row with the named key without a
+signal, `Catalog.objects.bulk_create`, standing for the concurrent write,
+then saves the volume with that key) and
+`test_a_child_create_whose_save_sets_the_parent_link_is_refused` (the
+`Story` save above, onto an `Entry` in another context): each must be
+refused, rolled back, the ancestor row unchanged, and send no
+`scrud_post_save`.
+
+<a id="checked-create-db-filled-keys"></a>
+## checked-create-db-filled-keys: keys the checked create's refusal does not cover
+
+The checked create refuses a named key the database assigns only when
+the primary key (or the multi-table root's) is an `AutoField`,
+`BigAutoField` or `SmallAutoField` (`ModelWorkflow._named_keys`). A
+primary key the database fills by other means (a `db_default`, a
+`GeneratedField`, an identity- or sequence-backed `IntegerField`, a
+custom field with `db_returning`) is treated as a natural key: a stored
+value is looked up and refused, but a free one is inserted as given, and
+on PostgreSQL an explicit value does not advance the sequence, so a later
+create is given that id and fails (a poisoned sequence). Fix: treat a
+primary key as database-assigned when it has a `db_default`, is
+generated, or has `db_returning` (and offer a hook for a field the model
+knows is sequence-backed). Test: a model whose primary key is an
+`IntegerField(primary_key=True, db_default=...)` (or a `GeneratedField`
+where the backend allows it): a create naming a free key is refused with
+`_ASSIGNED_KEY_MESSAGE`, nothing inserted.
+
+Composite primary keys (Django 5.2's `CompositePrimaryKey`) are not
+among `_key_names` either: a create whose `values` name a stored
+composite key's fields passes the pre-save check, and the save's update
+is caught only after it (`CheckedBodyMismatch`, a 500, rolled back), not
+refused as the client's 400. The README says the refusal does not
+support them. Fix: add a composite primary key's fields (all named, as a
+tuple) to the key names and look the tuple up. Test: a model with a
+`CompositePrimaryKey` and a create naming a stored row's key fields: the
+400 under each name, nothing written (Django 5.2 or later only).
 
 # Decided
 

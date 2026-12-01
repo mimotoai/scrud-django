@@ -236,10 +236,11 @@ class ContentFilterError(QueryParameterError):
 class RequestFieldsInvalidError(ContentFilterError):
     """A request's fields that are refused: the studio's (a missing name, a
     value of the wrong type), or a checked create
-    (``ModelWorkflow.save_checked``, ``.write``) naming the primary key of
-    a stored row, which a create never updates: 400, answered as DRF's ``ValidationError`` of ``errors``
-    (each field to its messages, code ``invalid``) was, as
-    `ContentFilterError` answers it."""
+    (``ModelWorkflow.save_checked``, ``.write``) naming a primary key the
+    database assigns (stored or free), a key value its field cannot take,
+    or the key of a stored row, which a create never updates. 400,
+    answered as DRF's ``ValidationError`` of ``errors`` (each field to its
+    messages, code ``invalid``) was, as `ContentFilterError` answers it."""
 
     default_detail = "Invalid input."
 

@@ -68,16 +68,20 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **A checked create never updates a stored row.** A
   `ModelWorkflow.write` or `.save_checked` create (`instance` `None`)
   whose `values` names a key the database assigns (an `AutoField`,
-  `BigAutoField` or `SmallAutoField` primary key, or a multi-table
-  child's ancestor key or parent link over one), stored or free, the
+  `BigAutoField` or `SmallAutoField` primary key, or an ancestor's key or
+  parent link, when the root's primary key is one), stored or free, the
   natural key of a stored row (or, for a multi-table child, of a stored
   ancestor row), or a key value its field cannot take, now gets
-  `RequestFieldsInvalidError` (400) where 0.18.0 updated the row,
-  inserted it or answered 500. A `write` or `save_checked` create whose
-  `save` inserts through
-  `bulk_create` or raw SQL (no `post_save`), or returns a row it did not
-  insert (an existing one from `get_or_create`, say), now gets
-  `CheckedBodyMismatch` (500), rolled back. See the Fixed (Security) entry.
+  `RequestFieldsInvalidError` (400) from `save_checked` (and the new
+  `write`), where 0.18.0's `save_checked` updated the row, inserted it or
+  answered 500. A `write` or `save_checked` create whose `save` inserts
+  through `bulk_create` or raw SQL (no `post_save`), returns a row it did
+  not insert (an existing one from `get_or_create`, say), or inserts an
+  instance of another model than the workflow's own concrete model (a
+  subclass's included: an `Entry` workflow whose `save` creates a
+  `Story`) now gets `CheckedBodyMismatch` (500), rolled back: a create's
+  `save` must insert an instance of the workflow's own concrete model.
+  See the Fixed (Security) entry.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -355,10 +359,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   a multi-table child, naming an ancestor's key (its primary key or the
   parent link), which would update the ancestor's row, is refused the same
   way, and a key value the field cannot take is the same 400 rather than a
-  500. A create of a new natural key is unchanged. Also listed under
-  Breaking. For a natural-key multi-table child, a parent row stored
-  concurrently between the create's lookup and its save is not yet
-  refused (follow-up `checked-create-mti-parent-race`).
+  500 (also for a workflow built with `schema_out=`: such a key is refused
+  before the proposed state is read). A create of a new natural key is
+  unchanged. Also listed under Breaking. The after-save check sees the
+  workflow model's own row only: a multi-table create whose `save` writes
+  onto a stored ancestor row (a natural-key parent row stored
+  concurrently between the create's lookup and its save, or a route's
+  `save` that sets the parent link itself) is not yet refused (follow-up
+  `checked-create-mti-parent-race`), nor is a create naming a stored
+  composite primary key before its save, nor a free key of a primary key
+  the database fills by other means than an `AutoField`-family field
+  (follow-up `checked-create-db-filled-keys`).
 * **Security: a checked save's workflow check is decided on the row as
   stored.** `ModelWorkflow.save_checked` computed the prior and proposed
   states, the contexts and the hiding of a refusal from the route's
