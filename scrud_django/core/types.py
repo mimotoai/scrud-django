@@ -320,11 +320,12 @@ def _same_value(old, new) -> bool:
     instance (every field, ``compare=False`` ones too). A ``Decimal`` is
     compared by sign, digits and exponent (``Decimal("-0")`` is not
     ``Decimal("0")``, ``Decimal("1.0")`` is not ``Decimal("1")``) and a
-    ``complex`` by its two parts as floats. Equal NaNs are the same
-    directly or inside a tuple, list or those other containers, but not as
-    a set element, a dict key or a dict value (a set or dict is checked by
+    ``complex`` by its two parts as floats. Equal NaNs are the same directly
+    or inside a tuple, list, ``deque``, ``range``, ``slice`` or dataclass
+    field, but not as a set element, a dict key or a value of a dict,
+    mapping proxy, ``defaultdict`` or ``ChainMap`` (those are checked by
     ``==`` first, and distinct NaN objects are unequal), so a hook holding
-    a NaN so is refused (fail closed). Any other value, a plain class with
+    a NaN in one of those is refused (fail closed). Any other value, a plain class with
     its own ``__eq__`` for one, is compared with ``==``, so ``1`` against
     ``True`` inside it is not caught. A value of a class defined again (an
     ``IntEnum`` member or a ``namedtuple`` whose class is defined in a
@@ -358,7 +359,7 @@ def _same_value(old, new) -> bool:
         )
     if dataclasses.is_dataclass(old) and not isinstance(old, type):
         return all(
-            _same_value(getattr(old, f.name), getattr(new, f.name))
+            _same_value(getattr(old, f.name, _EMPTY), getattr(new, f.name, _EMPTY))
             for f in dataclasses.fields(old)
         )
     if isinstance(old, decimal.Decimal):

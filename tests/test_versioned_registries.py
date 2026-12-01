@@ -1804,6 +1804,20 @@ class _FrozenGuard:
         return self.allowed
 
 
+@dataclasses.dataclass
+class _Unset:
+    given: object = None
+    never: object = dataclasses.field(init=False)
+
+
+def test_same_value_dataclass_field_never_set_fails_closed():
+    first, second, other = _Unset(), _Unset(), _Unset()
+    other.never = 1
+    assert _same_value(first, second)  # both missing: the same
+    assert not _same_value(first, other)
+    assert not _same_value(other, first)
+
+
 def _proxy(value):
     return types_module.MappingProxyType({"allowed": value})
 

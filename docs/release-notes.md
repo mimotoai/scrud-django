@@ -399,6 +399,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   by its function. The WARNING a same-slug replacement with different
   hooks logs now also fires when only a bound hook's object differs; what
   is registered is unchanged.
+* **Hooks closing over containers are compared type-strictly inside.** A
+  hook that closes over, or defaults to, a dataclass instance, a mapping
+  proxy, a `defaultdict` (and its factory), a `deque` (and its `maxlen`), a
+  `ChainMap`, a `range`, a `slice`, a `Decimal` or a `complex` is the same
+  as another only when what is inside is the same type-strictly (`1` is not
+  `True`, `Decimal("-0")` is not `Decimal("0")`). An `IntEnum` member or a
+  `namedtuple` whose class is defined in a URLconf module executed again is
+  now refused, since its class is new, where `==` used to accept it.
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).
