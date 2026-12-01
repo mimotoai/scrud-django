@@ -2313,9 +2313,9 @@ def test_two_versions_cannot_store_and_compute_one_type(isolated_registries):
         _reset_version("kinds-v2")
 
 
+@pytest.mark.drf
 @pytest.mark.django_db
 def test_a_drf_computed_viewset_cannot_compute_a_stored_type(isolated_registries):
-    pytest.importorskip("rest_framework")
     from scrud_django.drf.computed import ComputedResourceViewSet
 
     class Summaries(ComputedResourceViewSet):
