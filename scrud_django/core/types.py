@@ -365,11 +365,29 @@ _PROXIED = frozenset(
 )
 
 
-# The pairs of values `_same_value` found the same within its outermost call
-# under way in this context (thread or task), by their ids, holding both
-# values; ``None`` outside a call. Only completed comparisons that answered
-# the same are remembered.
-_SAME_PAIRS: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+class _SamePairs:
+    """The pairs of values one outermost `_same_value` call found the same,
+    by their ids, holding both values (`pairs`); only completed comparisons
+    that answered the same are remembered. `open` while that call is under
+    way: a context copied during it (``contextvars.copy_context()`` in an
+    ``__eq__``) keeps the holder, which once closed (its pairs dropped)
+    stands for no comparison under way, so a call run in that copy later
+    starts afresh rather than trusting pairs that may have changed since."""
+
+    __slots__ = ("pairs", "open")
+
+    def __init__(self):
+        self.pairs: dict = {}
+        self.open = True
+
+    def close(self) -> None:
+        self.open = False
+        self.pairs = {}
+
+
+# The `_SamePairs` of the outermost `_same_value` call under way in this
+# context (thread or task); ``None``, or a closed one, outside a call.
+_SAME_PAIRS: contextvars.ContextVar[_SamePairs | None] = contextvars.ContextVar(
     "_SAME_PAIRS", default=None
 )
 
@@ -438,14 +456,19 @@ def _same_value(old, new) -> bool:
     it; the cost of an own ``==`` it calls is the value's (follow-up
     ``same-value-own-eq-cost``). A pair still being compared is not taken
     as the same, so two distinct values each referring to itself stay not
-    the same."""
-    pairs = _SAME_PAIRS.get()
-    if pairs is None:  # the outermost call: it remembers for the nested ones
-        token = _SAME_PAIRS.set({})
+    the same. What a call remembers ends with it, in a context copied
+    during it too (`_SamePairs`)."""
+    memo = _SAME_PAIRS.get()
+    if memo is None or not memo.open:
+        # The outermost call: it remembers for the nested ones.
+        memo = _SamePairs()
+        token = _SAME_PAIRS.set(memo)
         try:
             return _same_value(old, new)
         finally:
+            memo.close()
             _SAME_PAIRS.reset(token)
+    pairs = memo.pairs
     key = (id(old), id(new))
     if key in pairs:
         return True

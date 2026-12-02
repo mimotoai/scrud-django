@@ -21,6 +21,7 @@ reset (`scrud_django.ninja.api._reset_version`)."""
 import array
 import collections
 import collections.abc
+import contextvars
 import copy
 import dataclasses
 import datetime
@@ -2585,6 +2586,36 @@ def test_same_value_remembers_a_pair_by_both_values():
     assert not _same_value((old, old), (alike, other))
     assert not _same_value((alike, other), (old, old))
     assert not _same_value((alike, alike), (other, old))
+
+
+class _CopyingContext:
+    """Equal to anything, copying the context it is compared in into
+    `copied` (a list): the copy outlives the comparison."""
+
+    __hash__ = object.__hash__
+
+    def __init__(self, copied):
+        self.copied = copied
+
+    def __eq__(self, other):
+        self.copied.append(contextvars.copy_context())
+        return True
+
+
+def test_same_value_remembers_nothing_past_its_call_in_a_copied_context(monkeypatch):
+    # A context copied during a comparison holds the pairs remembered then;
+    # once that comparison returns they are no longer under way: a later
+    # comparison run in the copy compares afresh.
+    copied = []
+    old, new = [1], [1]
+    assert _same_value((old, _CopyingContext(copied)), (new, _CopyingContext(copied)))
+    (context,) = copied
+    old.append(2)
+    assert not _same_value(old, new)
+    assert context.run(_same_value, old, new) is False
+    # A comparison under way in the copy remembers within itself again.
+    _counting_same(monkeypatch, 20 * 30)
+    assert context.run(_same_value, _dag(30), _dag(30)) is True
 
 
 class _Probe:
