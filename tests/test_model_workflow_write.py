@@ -1648,6 +1648,80 @@ def test_a_checked_create_nested_in_another_creates_save_is_recorded_apart(
     assert _recorded() is None
 
 
+@pytest.mark.django_db
+@VERSIONED
+def test_a_create_returning_the_row_a_nested_create_of_its_model_inserted_is_refused(
+    served, received, caplog
+):
+    # A post's save runs a checked create of a post nested in it and
+    # returns the row that create inserted. That insert is recorded for the
+    # nested create only: the outer save inserted no row, so the post it
+    # returns is not one it inserted. Refused as the route's error, rolled
+    # back (the nested post included). The nested create's CREATE was sent
+    # inside the write, before the refusal.
+    before = _all_posts()
+    values = {"title": "mine", "state": "draft", "rbac_context": "a"}
+
+    def save():
+        return _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=_overwriting_create(values),
+        )
+
+    with pytest.raises(CheckedBodyMismatch):
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=save,
+        )
+    assert _all_posts() == before
+    assert [sent["action"] for sent in received] == ["CREATE"]
+    assert "was not inserted" in caplog.text
+    assert _recorded() is None
+
+
+@pytest.mark.django_db(databases=["default", "other"])
+@VERSIONED
+@pytest.mark.parametrize("updating", [_update_by_queryset, _update_by_model_save])
+def test_a_create_whose_save_inserts_its_key_on_another_database_is_refused(
+    served, received, updating, caplog
+):
+    # The write's database is "default". The save inserts a decoy post on
+    # "other" with the key of a stored "default" post (a post_save with
+    # created, of that key, on another database), then updates the stored
+    # post with the checked values and returns it. The insert seen is not
+    # on the write's database: refused as the route's error, rolled back,
+    # nothing sent.
+    from django.db import router
+
+    assert router.db_for_write(Post) == "default"
+    victim = _stored("secret", "b")
+    before = _all_posts()
+    values = {"title": "pwned", "state": "draft", "rbac_context": "a"}
+    update = updating(victim, values)
+
+    def save():
+        with transitions.checked_save(Post):
+            Post.objects.using("other").create(
+                pk=victim.pk, title="decoy", state="draft", rbac_context="a"
+            )
+        return update()
+
+    with pytest.raises(CheckedBodyMismatch):
+        _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=save,
+        )
+    assert _all_posts() == before
+    assert received == []
+    assert "was not inserted" in caplog.text
+
+
 STORY = "tests://Story"
 
 
