@@ -2338,15 +2338,23 @@ A registration that fails (`TypeSpec.register` raising) withdraws its
 claim on its type IRI (`registration._claiming`), and so does an
 unversioned `api()` build that fails after registering its types (a
 router factory raising; `registration._withdraw_claims`), so that a
-corrected one may register another schema or context. The rest of what
-it recorded stays: its hooks (`core.types._OPTIONS`, or
+corrected one may register another schema or context. A row write it
+left pending on a database error (`registration.register_or_defer`) is
+dropped with its claim (`registration._forget_pending`), or with its
+label when a version's failed first build is forgotten
+(`registration._forget_representations`): run on the type's next read,
+it would write the failed schema over a corrected registration's row. A
+standing registration of the type pending under the same slug or IRI
+stays pending (`registration._DEFERRALS`). The rest of what it recorded
+stays: its hooks (`core.types._OPTIONS`, or
 `_VERSIONED_OPTIONS` for a `TypeSpec.register(label=...)`, recorded by
 `registration._register_type` before the row), its service-catalog
 entry (`services.services`, or the version's), and, for a failed
 `api()` build, the `ResourceType` row it wrote (a failed
-`TypeSpec.register` rolls its row back with its transaction; a
-version's failed first `api()` build forgets the label whole, through
-`scrud_django.ninja.api._forget_version`). So:
+`TypeSpec.register` rolls a written row back with its transaction; a
+version's failed first `api()` build forgets the label's hooks, catalog
+entries, documents, claims and pending row writes, through
+`scrud_django.ninja.api._forget_version`, but not the row it wrote). So:
 
 * a corrected `api(label=...)`, or an unversioned registration under
   another slug, with other hooks is refused, as "other hooks than its
@@ -2361,7 +2369,11 @@ version's failed first `api()` build forgets the label whole, through
   hooks in `_OPTIONS`, with the replacement WARNING, as 0.18.0 did, and
   `_REPRESENTATIONS[iri].spec` keeps the failed build's spec: the
   standing build's routes run the failed build's hooks, and a version
-  must bring those.
+  must bring those;
+* a read of the type in another thread that starts the failed
+  registration's pending row write before its claim is withdrawn (a
+  request served while a URLconf's build is failing) still writes that
+  row (`registration._retry_pending` runs it outside the process lock).
 
 Test (a sketch, in `tests/test_versioned_registries.py`, with the
 `isolated_registries` fixture): build `api(types=[_named_spec(iri,

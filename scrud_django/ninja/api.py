@@ -360,12 +360,17 @@ def api(
     serving it checks writes against. Between unversioned registrations
     alone, hooks keep `scrud_django.core.types.register_type_options`'
     rules. An unversioned build that fails after registering its types
-    withdraws their claims (a version's failed first build forgets the
-    label whole), so that a corrected one may register another schema or
-    context; an earlier build's claims stand. The hooks, ``ResourceType``
-    row and service-catalog entry the failed unversioned build recorded
-    stay until a registration replaces them, so a version's other hooks,
-    or another slug's, are refused against them (follow-up
+    withdraws their claims, and with them the registrations it left
+    pending on a database error (which would write its row on the type's
+    next read), so that a corrected one may register another schema or
+    context; an earlier build's claims stand, and its pending
+    registrations stay pending. (A version's failed first build forgets
+    the label's hooks, catalog entries, documents, claims and pending
+    registrations, `_forget_version`, but not a ``ResourceType`` row it
+    wrote.) The hooks, ``ResourceType`` row (when written) and
+    service-catalog entry the failed unversioned build recorded stay until
+    a registration replaces them, so a version's other hooks, or another
+    slug's, are refused against them (follow-up
     ``failed-build-leftovers``).
     `based_on` (an API this function built; ``TypeError`` without a
     `label`) declares it as that API's declaration
@@ -441,10 +446,11 @@ def api(
         # in the process, unversioned or by a version: another is refused
         # before anything is registered.
         registration.check_representations(specs)
-        # The specs the build registers, whose claims a failed build
-        # withdraws (an earlier build's claims stand): a corrected api() may
-        # then register another schema or context (the hooks, row and
-        # catalog entry it recorded stay: `failed-build-leftovers`).
+        # The claims of the specs the build registers, which a failed build
+        # withdraws with what they left pending (an earlier build's claims
+        # stand): a corrected api() may then register another schema or
+        # context (the hooks, written row and catalog entry it recorded
+        # stay: `failed-build-leftovers`).
         claimed = []
         try:
             return _build(
@@ -516,8 +522,9 @@ def _build(
 ) -> ScrudNinjaAPI:
     """`api`'s API, once its specs are checked (and a version's
     declaration): its types registered, its routers built and mounted.
-    Each spec registered (its claim standing) is appended to `claimed`,
-    when given."""
+    The claim of each spec registered (`registration._Claim`, standing; a
+    built-in type's spec claims none) is appended to `claimed`, when
+    given."""
     scrud_api = ScrudNinjaAPI(
         urls_namespace=urls_namespace, default_router=ScrudfulRouter(), **ninja_kwargs
     )
@@ -543,9 +550,7 @@ def _build(
     # A version's types are registered as its own (their hooks, slugs and
     # catalog entries); an unversioned API's as before (`label` None).
     for spec in specs:
-        spec.register(label=label)
-        if claimed is not None:
-            claimed.append(spec)
+        spec._register(label=label, claims=claimed)
     # Each router is built afresh for each API, a version's for it: ninja
     # 1.7.3 binds a router to each API it is mounted on (cloning its
     # operations), but a router's link closures are its API's (`ctx`), so
@@ -674,8 +679,11 @@ def _forget_version(label: str) -> None:
     """Forget everything of the API version `label` in this process: its
     registration and declaration (`register_version`,
     `scrud_django.ninja.versions.declare_served`), its types' options and
-    slugs, its catalog entries, its documents and its governed-model
-    registrations. Run holding `building_version(label)`: by
+    slugs, its catalog entries, its documents, its governed-model
+    registrations, and its claims on its types' IRIs with the
+    registrations it left pending (`registration._forget_representations`).
+    A ``ResourceType`` row it wrote stays: the row is the type's, not the
+    version's. Run holding `building_version(label)`: by
     `_reset_version` (a test's reset), and by `api` when the label's first
     build fails, which leaves nothing of it behind."""
     core_versions._forget_version(label)

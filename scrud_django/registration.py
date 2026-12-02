@@ -498,9 +498,12 @@ def resource_type_urls(slug, viewset_class):
 
 # Resource types whose registration failed with a database error when their
 # routes were built (`register_or_defer`), by slug: the function that
-# registers each. A type is registered when it is next read
-# (`retry_registration`, from `get_resource_type_for`) and forgotten here once
-# that registration commits.
+# registers each (the last unversioned registration's). A type is registered
+# when it is next read (`retry_registration`, from `get_resource_type_for`)
+# and forgotten here once that registration commits, or once another
+# registration of the type writes its row (`_written`); a registration that
+# fails after it was left pending is forgotten here with its claim
+# (`_forget_pending`), a standing one of the type pending in its place.
 _PENDING_REGISTRATIONS = {}
 # The same, of the registrations of API versions, by type IRI (the row they
 # store is the type's, whatever slug a version serves it under): the first
@@ -517,6 +520,95 @@ _PROBED = {}
 _PENDING_LOCK = threading.RLock()
 
 
+@dataclass(eq=False)
+class _Deferral:
+    """A registration left pending (`register_or_defer`): under `key` of
+    `pending` (`_PENDING_REGISTRATIONS`, by slug, where `by_slug`; else
+    `_PENDING_IRIS`, by IRI), retried by `register`, which stores the type
+    `type_uri`; made by the registration whose claim on that type is
+    `claim` (`_Claim`; ``None`` for a built-in type's, which claims
+    none)."""
+
+    pending: dict
+    key: str
+    register: Callable
+    type_uri: str
+    claim: "_Claim | None"
+    by_slug: bool
+
+
+# Every registration left pending (`_Deferral`), in the order they were
+# deferred. Under one key, the one pending (the key's value in its dict)
+# is the last deferred by slug, the first by IRI; the others wait behind it,
+# so that when it is dropped (its registration failed, `_drop_deferrals`)
+# the next one standing is pending in its place. Those under a key no longer
+# pending (retried, or registered since) are forgotten when the key is next
+# deferred. Guarded by `_PENDING_LOCK`.
+_DEFERRALS: list[_Deferral] = []
+
+
+def _drop_deferrals(dropped: Callable[[_Deferral], bool]) -> None:
+    """Forget the deferrals for which `dropped(deferral)` is true
+    (`_DEFERRALS`). A key whose pending registration is one of them is
+    given the next one still waiting under it (the last by slug, the
+    first by IRI), or forgotten when none is; a key whose pending
+    registration is another's (deferred since, or set otherwise) keeps
+    it. Run holding `_PENDING_LOCK`."""
+    gone = [deferral for deferral in _DEFERRALS if dropped(deferral)]
+    if not gone:
+        return
+    _DEFERRALS[:] = [
+        deferral
+        for deferral in _DEFERRALS
+        if not any(deferral is other for other in gone)
+    ]
+    for deferral in gone:
+        pending, key = deferral.pending, deferral.key
+        if pending.get(key) is not deferral.register:
+            continue
+        waiting = [
+            other
+            for other in _DEFERRALS
+            if other.pending is pending and other.key == key
+        ]
+        if not waiting:
+            del pending[key]
+        else:
+            pending[key] = (waiting[-1] if deferral.by_slug else waiting[0]).register
+
+
+def _forget_pending(claim: "_Claim") -> None:
+    """Forget what the registration whose claim is `claim` left pending, as
+    `_drop_deferrals` does: its claim is withdrawn (it failed, or its
+    ``api()`` build did), or its API version forgotten, so its retry would
+    write a row no API registers, over a corrected registration's. A
+    registration of the type still standing stays pending."""
+    with _PENDING_LOCK:
+        _drop_deferrals(lambda deferral: deferral.claim is claim)
+
+
+def _written(type_uri: str, slug: str) -> None:
+    """Forget the registrations of the type `type_uri` pending by `slug`
+    or by `type_uri`, as `_drop_deferrals` does: a registration of it
+    wrote its row with `slug`, and its transaction committed, so none is
+    needed for the row to be stored, and a stale one (a registration no
+    API stands for) would write its own over it."""
+
+    def of_the_row(deferral):
+        if deferral.by_slug:
+            pending, key = _PENDING_REGISTRATIONS, slug
+        else:
+            pending, key = _PENDING_IRIS, type_uri
+        return (
+            deferral.type_uri == type_uri
+            and deferral.pending is pending
+            and deferral.key == key
+        )
+
+    with _PENDING_LOCK:
+        _drop_deferrals(of_the_row)
+
+
 def register_or_defer(
     register,
     type_uri,
@@ -526,10 +618,13 @@ def register_or_defer(
     retry=None,
     urls_func=None,
     label=None,
+    claim=None,
 ):
     """The routes of the resource type `slug` that `register` registers (a
     function returning its `ResourceTypeRegistration`), run in a
-    transaction on `type_db`.
+    transaction on `type_db`. Once that transaction commits, the
+    registrations of the type pending by the row's slug or by its IRI are
+    forgotten (`_written`): the row is stored.
 
     When it fails with a database error (``OperationalError`` or
     ``ProgrammingError``: the database is unreachable, or not migrated yet,
@@ -544,7 +639,12 @@ def register_or_defer(
     type fails with the retry's error (a 500), not a 404. The retry calls
     `retry` (default: `register`). A registration by the API version `label` is
     left pending by its IRI (`_PENDING_IRIS`), which the version reads its
-    type by (`get_resource_type_for_iri`).
+    type by (`get_resource_type_for_iri`). What is left pending is
+    recorded with the registration's `claim` (`_Claim`, ``None`` for a
+    built-in type's), and forgotten when that claim is withdrawn, should
+    the registration (or its ``api()`` build) fail after
+    (`_forget_pending`): a registration of the type still standing is then
+    pending in its place (`_DEFERRALS`).
 
     The failure is logged as a warning while the database is unreachable,
     not migrated, or its migration state cannot be read (a database error;
@@ -559,7 +659,13 @@ def register_or_defer(
     db = type_db()
     try:
         with transaction.atomic(using=db):
-            urls = register().urls
+            registered = register()
+            urls = registered.urls
+            row = getattr(registered, "resource_type", None)
+            if row is not None:
+                transaction.on_commit(
+                    functools.partial(_written, row.type_uri, row.slug), using=db
+                )
     except (OperationalError, ProgrammingError) as e:
         migrated = probe(db)
         if migrated is None:
@@ -595,13 +701,26 @@ def register_or_defer(
                 e,
                 db,
             )
+        by_slug = label is None
+        pending, key = (
+            (_PENDING_REGISTRATIONS, slug) if by_slug else (_PENDING_IRIS, type_uri)
+        )
+        deferral = _Deferral(pending, key, retry or register, type_uri, claim, by_slug)
         with _PENDING_LOCK:
-            if label is None:
-                _PENDING_REGISTRATIONS[slug] = retry or register
+            if key not in pending:
+                # What waited under it was registered, or forgotten.
+                _DEFERRALS[:] = [
+                    other
+                    for other in _DEFERRALS
+                    if not (other.pending is pending and other.key == key)
+                ]
+            _DEFERRALS.append(deferral)
+            if by_slug:
+                pending[key] = deferral.register
             else:
                 # The first version's registration stays pending: the row
                 # takes the slug of the first registration (spec §2).
-                _PENDING_IRIS.setdefault(type_uri, retry or register)
+                pending.setdefault(key, deferral.register)
         if register_service:
             services.add_service(type_uri, slug)
         return (urls_func or resource_type_urls)(slug, viewset_class)
@@ -689,11 +808,12 @@ def _retry_pending(pending, key, check=None):
     transaction on `type_db` (a savepoint inside the caller's), raising its
     error if it fails again; ``check(registration)`` (when given) is asked
     of what it returns inside that transaction, and may raise. It is
-    forgotten as pending once that transaction commits, and logged then:
-    if the caller's is rolled back (a refused write), so is the
-    registration, and it is retried on the next read. A retry also forgets
-    what `probe` found on `type_db`: a registration that fails after it
-    asks again.
+    forgotten as pending once that transaction commits, and logged then,
+    with the other registrations of the type pending by its row's slug or
+    IRI (`_written`): if the caller's is rolled back (a refused write), so
+    is the registration, and it is retried on the next read. A retry also
+    forgets what `probe` found on `type_db`: a registration that fails
+    after it asks again.
 
     The process lock guards `pending` (and `_PROBED`) only; the
     registration runs without it. Its row locks last until the caller's
@@ -720,6 +840,9 @@ def _retry_pending(pending, key, check=None):
                 if pending.get(key) is not register:
                     return
                 del pending[key]
+                row = getattr(registration, "resource_type", None)
+                if row is not None:
+                    _written(row.type_uri, row.slug)
             logger.info("Registered resource type %r, which was pending.", key)
 
         transaction.on_commit(forget, using=db)
@@ -1298,7 +1421,9 @@ class TypeSpec:
         the service catalog (unless `register_service` is false),
         in a transaction on `type_db` (`register_or_defer`: on a database
         error the registration is left pending, and retried when the type
-        is next read). Nothing of a front end is built here.
+        is next read; should it fail after, as when `urls_func` raises,
+        it is forgotten with its claim). Nothing of a front end is built
+        here.
 
         With a `label` (an API version's label, as ``api(label=...)``
         registers its types), the hooks and the catalog entry are that
@@ -1308,11 +1433,24 @@ class TypeSpec:
 
         Returns its routes, ``urls_func(slug)`` (built when it registers, or
         when its registration is deferred), or ``[]`` without `urls_func`."""
+        return self._register(urls_func=urls_func, label=label)
+
+    def _register(
+        self,
+        *,
+        urls_func: Callable[[str], list] | None = None,
+        label: str | None = None,
+        claims: list | None = None,
+    ) -> list:
+        """`register`, appending its claim on its IRI (`_Claim`; a built-in
+        type's spec claims none) to `claims`, when given, once it is
+        registered: ``api()`` withdraws them should its build fail after
+        (`_withdraw_claims`)."""
         register_row = self._register_row
         if label is not None:
             register_row = functools.partial(self._register_row, versioned=True)
-        with _claiming_representation(self, label):
-            return _register_type(
+        with _claiming_representation(self, label) as claim:
+            urls = _register_type(
                 self.resource_type_uri,
                 self.slug,
                 None if self._built_in else self.options,
@@ -1322,7 +1460,11 @@ class TypeSpec:
                 ),
                 urls_func=urls_func,
                 label=label,
+                claim=claim,
             )
+            if claims is not None and claim is not None:
+                claims.append(claim)
+            return urls
 
 
 # The arguments a spec may hold that are no part of the type's
@@ -1378,28 +1520,37 @@ def _same_argument(value, other) -> bool:
     (``SCHEMA.copy``: the same method of the same object, by Python's
     ``==``) included, when it is of the same type and equal by its own
     ``__eq__`` (an object with none, built again, is another
-    representation). Fails closed: anything unsure is different."""
-    if not (callable(value) and callable(other)):
-        return value == other
+    representation); a callable and an argument that is not (a function
+    and ``None``, for one not given) are never one, whatever ``__eq__``
+    says; two other arguments (strings, resources, ``None``) by ``==``.
+    Fails closed: anything unsure is different, and a comparison that
+    raises (an ``__eq__`` raising) means not the same, never an error out
+    of ``api()``."""
+    try:
+        return _compared_argument(value, other)
+    except Exception:  # arguments referring to themselves, an exotic __eq__
+        return False
+
+
+def _compared_argument(value, other) -> bool:
+    """`_same_argument`, which catches what this raises."""
+    if callable(value) != callable(other):
+        return False
+    if not callable(value):
+        return bool(value == other)
     if isinstance(value, functools.partial) or isinstance(other, functools.partial):
         if type(value) is not type(other):
             return False
-        try:
-            return (
-                _same_argument(value.func, other.func)
-                and _same_value(value.args, other.args)
-                and _same_value(value.keywords, other.keywords)
-            )
-        except Exception:  # arguments referring to themselves, an exotic __eq__
-            return False
+        return (
+            _same_argument(value.func, other.func)
+            and _same_value(value.args, other.args)
+            and _same_value(value.keywords, other.keywords)
+        )
     if _same_hook_code(value, other):
         return True
     if type(value) is not type(other) or getattr(value, "__code__", None) is not None:
         return False
-    try:
-        return bool(value == other)
-    except Exception:  # an exotic __eq__: not the same
-        return False
+    return bool(value == other)
 
 
 #: The kind of a type IRI's registrations, as messages name it.
@@ -1543,16 +1694,28 @@ def check_representations(specs, *, label: str | None = None) -> None:
             _refuse_other_representation(spec, label)
 
 
+@dataclass(eq=False)
+class _Claim:
+    """One registration's claim on the type `iri`, for the API version
+    `label` (``None``: unversioned), as `_claiming` records it: what the
+    registration leaves pending (`register_or_defer`) is forgotten when
+    the claim is withdrawn (`_forget_pending`)."""
+
+    iri: str
+    label: str | None
+
+
 @contextmanager
 def _claiming_representation(spec: TypeSpec, label: str | None):
     """Record `spec`'s claim on its type IRI (`_claiming`), registered for
     the API version `label` (``None``: unversioned), for the duration of
-    the registration the block runs; none for a built-in type's spec."""
+    the registration the block runs, yielding it (`_Claim`); none for a
+    built-in type's spec (``None``)."""
     if spec._built_in:
-        yield
+        yield None
         return
-    with _claiming(spec.resource_type_uri, spec.slug, spec.kind, spec, label):
-        yield
+    with _claiming(spec.resource_type_uri, spec.slug, spec.kind, spec, label) as claim:
+        yield claim
 
 
 @contextmanager
@@ -1564,9 +1727,14 @@ def _claiming(iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str 
     the block runs: ``ImproperlyConfigured`` first, when the type was
     registered with another kind or representation
     (`_refuse_other_representation`, `_refuse_other_claim`), and the claim
-    withdrawn when the block raises, but no other: `label` stays a
-    registrant while any claim of its stands (registered before, or
-    running in another thread)."""
+    withdrawn when the block raises (any exception), but no other: `label`
+    stays a registrant while any claim of its stands (registered before,
+    or running in another thread). The block gets the claim (`_Claim`),
+    with which the registration records what it leaves pending
+    (`register_or_defer`); withdrawn, the claim takes that with it
+    (`_forget_pending`), and a registration of the type still standing
+    stays pending."""
+    claim = _Claim(iri, label)
     with _REPRESENTATIONS_LOCK:
         if spec is None:
             _refuse_other_claim(iri, slug, kind, None, label)
@@ -1576,10 +1744,11 @@ def _claiming(iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str 
         entry.registrants.setdefault(label, slug)
         entry.claims[label] = entry.claims.get(label, 0) + 1
     try:
-        yield
+        yield claim
     except BaseException:
         with _REPRESENTATIONS_LOCK:
             _withdraw_claim(entry, iri, label)
+            _forget_pending(claim)
         raise
     if kind == "json":
         with _REPRESENTATIONS_LOCK:
@@ -1604,42 +1773,52 @@ def _withdraw_claim(entry: _Representation, iri: str, label: str | None) -> None
             del _REPRESENTATIONS[iri]
 
 
-def _withdraw_claims(specs) -> None:
-    """Withdraw the unversioned claim each of `specs` registered
-    (`TypeSpec.register`) on its type IRI, and no other: ``api()``
-    withdraws those of an unversioned build that fails after registering
-    them, so that a corrected one may register another schema or context,
-    while the claims of an earlier build of the type (or a concurrent one)
-    stand. What else the failed build recorded (its hooks, row and catalog
-    entry) stays until replaced (follow-up ``failed-build-leftovers``). A
-    built-in type's spec claims none. A claim that does not stand is a bug
-    of the claims' bookkeeping (``AssertionError``, naming the type), never
+def _withdraw_claims(claims) -> None:
+    """Withdraw each of `claims` (`_Claim`s, as `TypeSpec._register`
+    collects them), and no other: ``api()`` withdraws those of an
+    unversioned build that fails after registering its types, so that a
+    corrected one may register another schema or context, while the claims
+    of an earlier build of the type (or a concurrent one) stand. What a
+    claim's registration left pending is forgotten with it
+    (`_forget_pending`: its retry would write the failed build's row over
+    a corrected one's), a standing registration's staying pending. What
+    else the failed build recorded (its hooks, its row when written, and
+    its catalog entry) stays until replaced (follow-up
+    ``failed-build-leftovers``). A claim that does not stand is a bug of
+    the claims' bookkeeping (``AssertionError``, naming the type), never
     skipped."""
     with _REPRESENTATIONS_LOCK:
-        for spec in specs:
-            if spec._built_in:
-                continue
-            iri = spec.resource_type_uri
+        for claim in claims:
+            iri = claim.iri
             entry = _REPRESENTATIONS.get(iri)
-            if entry is None or entry.claims.get(None, 0) < 1:
+            if entry is None or entry.claims.get(claim.label, 0) < 1:
                 raise AssertionError(
-                    f"The unversioned claim on the type {iri!r} that a failed "
-                    "build registered does not stand."
+                    f"The claim on the type {iri!r} that a failed build "
+                    "registered does not stand."
                 )
-            _withdraw_claim(entry, iri, None)
+            _withdraw_claim(entry, iri, claim.label)
+            _forget_pending(claim)
 
 
 def _forget_representations(label: str) -> None:
     """Forget that the API version `label` registers the types it
     registers (``scrud_django.ninja.api._forget_version``): a type no other
     API registers may then be registered with another kind or
-    representation."""
+    representation. What its registrations left pending is forgotten with
+    them (as `_forget_pending` does), a standing registration of the type
+    being pending in its place."""
     with _REPRESENTATIONS_LOCK:
         for iri, entry in list(_REPRESENTATIONS.items()):
             entry.registrants.pop(label, None)
             entry.claims.pop(label, None)
             if not entry.registrants:
                 del _REPRESENTATIONS[iri]
+        with _PENDING_LOCK:
+            _drop_deferrals(
+                lambda deferral: (
+                    deferral.claim is not None and deferral.claim.label == label
+                )
+            )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1664,13 +1843,15 @@ def _register_type(
     register_service,
     urls_func,
     label=None,
+    claim=None,
 ):
     """Register the type `resource_type_uri` (`TypeSpec.register`): record
     its hooks `options` (unless ``None``), then store its row with
     `register_row`, ``(force=False) -> ResourceTypeRegistration``
     (`register_or_defer`, which retries it with ``force=True``). With a
     `label`, the hooks and the catalog entry (when `register_service`)
-    are that version's, under `slug`, whatever slug the row keeps. Returns
+    are that version's, under `slug`, whatever slug the row keeps. What it
+    leaves pending is recorded with its `claim` (`_Claim`). Returns
     ``urls_func(slug)``, or ``[]`` without `urls_func`."""
     if options is not None:
         register_type_options(resource_type_uri, options, slug=slug, label=label)
@@ -1699,6 +1880,7 @@ def _register_type(
         retry=functools.partial(register_row, force=True),
         urls_func=urls,
         label=label,
+        claim=claim,
     )
 
 
@@ -1998,7 +2180,7 @@ def computed_resource_type(
         return ResourceTypeRegistration(**arguments, build_urls=False)
 
     # It claims its IRI as a computed type all the same.
-    with _claiming(resource_type_uri, slug, "computed", None, None):
+    with _claiming(resource_type_uri, slug, "computed", None, None) as claim:
         return _register_type(
             resource_type_uri,
             slug,
@@ -2006,6 +2188,7 @@ def computed_resource_type(
             register_row,
             register_service=False,
             urls_func=urls_func,
+            claim=claim,
         )
 
 

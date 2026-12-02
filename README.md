@@ -1073,11 +1073,15 @@ writes to governed models go through the workflow (see
   that fails withdraws its claim, and so does an `api()` build that fails
   after registering its types (a router factory raising, say), so that a
   corrected one may register another schema or context; an earlier
-  registration's claim stands. The rest of what the failed one recorded
-  stays until a registration replaces it (follow-up
+  registration's claim stands. A row write the failed one left pending
+  on a database error (run on the type's next read) is dropped with its
+  claim, so it never writes the failed schema over a corrected one's,
+  while a standing registration's stays pending. The rest of what the
+  failed one recorded stays until a registration replaces it (follow-up
   `failed-build-leftovers`): its hooks and its service-catalog entry, and
-  a failed `api()` build's `ResourceType` row (a version's failed first
-  build forgets the label whole). Other hooks are refused against those
+  a failed `api()` build's `ResourceType` row, which stays even for a
+  version's failed first build (that build forgets the label's hooks,
+  catalog, documents and claims). Other hooks are refused against those
   as against a standing registration's: by a version, or unversioned
   under another slug (unversioned under the same slug, they replace them,
   with a warning). A `ResourceTypeRegistration` constructed

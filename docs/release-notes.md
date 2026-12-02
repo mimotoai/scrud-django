@@ -153,8 +153,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `api()` refuses it before it registers anything, and an `api()` build
   that fails after registering its types withdraws their claims, so that
   a corrected build may register another schema or context (an earlier
-  build's claims stand; the hooks, row and catalog entry the failed build
-  recorded stay, and a version's other hooks, or another slug's, are
+  build's claims stand; the row writes the failed build left pending go
+  with its claims, Fixed below; the hooks, written row and catalog entry
+  it recorded stay, and a version's other hooks, or another slug's, are
   refused against them: follow-up `failed-build-leftovers`). In 0.18.0 two
   unversioned registrations of one IRI with different documents (two
   `api()`s, or `api()` beside `json_resource_type`) both built, and the one
@@ -183,7 +184,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   same method of the same object (`SCHEMA.copy`), or a callable object of the
   same type that is equal by its own `__eq__` (one without an `__eq__`,
   built again, is another representation); two separately written
-  functions returning the same document (two lambdas) are not. A
+  functions returning the same document (two lambdas) are not, nor are a
+  function and none, whatever the function's `__eq__` says, nor two
+  arguments whose comparison raises (never an error out of `api()`). A
   function's module globals, and anything it reads when called (settings,
   say), are not compared: the same function executed again under other
   globals counts as the same. Hooks keep
@@ -625,6 +628,19 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `save` returns is now given the stored value of each key it holds
   equal to the stored one in another form, so the update is accepted; a
   key the `save` itself changes to another value is still refused.
+* **A failed registration's pending row write no longer reverts a
+  corrected one's row.** A registration whose row write hit a database
+  error (the database unreachable while a URLconf was imported) is left
+  pending, to write the row on the type's next read. When that
+  registration, or its `api()` build, then failed (a router factory
+  raising, say), the pending write stayed, and the next read of the type
+  (by a version, by its IRI) wrote the failed schema over the row a
+  corrected registration had stored since. It is now dropped with the
+  failed registration's claim, or with its label when a version's failed
+  first build is forgotten; a standing registration of the type stays
+  pending in its place, and a registration that stores the row drops
+  the type's writes pending by the row's slug or IRI once its
+  transaction commits.
 
 ## 0.18.0
 

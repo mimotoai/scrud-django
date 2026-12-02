@@ -3862,17 +3862,49 @@ def test_a_drf_type_left_out_of_the_catalog_beside_a_ninja_spec(isolated_registr
         register_service=False,
     )
     try:
+        assert iri not in services.services
         scrud_django.ninja.api(
             types=[_register_service_spec(iri, "drf-out-of-catalog")],
             ui_types=False,
             urls_namespace="drf-register-service-u",
         )
+        # The unversioned ninja API lists the type, as it asked.
+        assert iri in services.services
         scrud_django.ninja.api(
             label=label,
             types=[_register_service_spec(iri, "drf-out-of-catalog")],
             ui_types=False,
         )
         assert label in versions()
+        assert iri in services.versioned[label]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_a_drf_type_left_out_of_the_catalog_after_a_ninja_version(
+    isolated_registries,
+):
+    iri, label = "tests://DrfRegisterServiceLater", "drf-register-service-later"
+    scrud_django.ninja.api(
+        label=label,
+        types=[_register_service_spec(iri, "drf-out-of-catalog-later")],
+        ui_types=False,
+    )
+    try:
+        assert iri in services.versioned[label]
+        assert iri not in services.services
+        registration.json_resource_type(
+            iri,
+            "drf-out-of-catalog-later",
+            schema_func=_register_service_schema,
+            register_service=False,
+        )
+        # Each catalog as its API asked: the version's lists the type, the
+        # unversioned one does not.
+        assert iri in services.versioned[label]
+        assert iri not in services.services
     finally:
         _reset_version(label)
 
@@ -4041,3 +4073,457 @@ def test_a_failed_build_forgets_its_documents(isolated_registries):
         assert label not in documents.versions_documents(iri)
     finally:
         _reset_version(label)
+
+
+class _RaisingContext:
+    """A callable context_func object whose ``__eq__`` raises (as a numpy
+    array's does), against anything."""
+
+    __hash__ = object.__hash__
+
+    def __call__(self):
+        return {"@context": {"name": "tests://name"}}
+
+    def __eq__(self, other):
+        raise ValueError("ambiguous")
+
+
+@pytest.mark.django_db
+def test_an_argument_whose_eq_raises_against_none_is_another_representation(
+    isolated_registries,
+):
+    iri = "tests://RaisingAgainstAbsent"
+    with_context = registration.json_resource_type_spec(
+        iri, "raising", context_func=_RaisingContext()
+    )
+    without = registration.json_resource_type_spec(iri, "raising")
+    for label, first, second in (
+        ("raising-first", with_context, without),
+        ("raising-second", without, with_context),
+    ):
+        scrud_django.ninja.api(label=label, types=[first], ui_types=False)
+        try:
+            # Not the same (fails closed), rather than the ValueError
+            # escaping the URLconf's import.
+            with pytest.raises(ImproperlyConfigured) as raised:
+                scrud_django.ninja.api(label=label, types=[second], ui_types=False)
+            assert "context_func" in str(raised.value)
+        finally:
+            _reset_version(label)
+    assert registration.representation_differences(with_context, without) == [
+        "context_func"
+    ]
+
+
+class _RaisingValue:
+    """An argument that is not callable, whose ``__eq__`` raises."""
+
+    __hash__ = object.__hash__
+
+    def __eq__(self, other):
+        raise ValueError("ambiguous")
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (_RaisingValue(), None),
+        (None, _RaisingValue()),
+        (_RaisingValue(), _RaisingValue()),
+        (_RaisingContext(), _RaisingContext()),
+    ],
+    ids=["value-none", "none-value", "values", "callables"],
+)
+def test_arguments_whose_comparison_raises_are_two_representations(first, second):
+    iri = "tests://RaisingArguments"
+    # Never an error out of the comparison: not the same.
+    assert registration.representation_differences(
+        registration.json_resource_type_spec(iri, "raising", schema_resource=first),
+        registration.json_resource_type_spec(iri, "raising", schema_resource=second),
+    ) == ["schema_resource"]
+
+
+class _AlwaysEqualContext:
+    """A callable context_func object equal to anything, ``None`` included."""
+
+    __hash__ = object.__hash__
+
+    def __call__(self):
+        return {"@context": {"name": "tests://name"}}
+
+    def __eq__(self, other):
+        return True
+
+
+@pytest.mark.django_db
+def test_a_function_and_no_function_are_two_representations_whatever_eq_says(
+    isolated_registries,
+):
+    iri = "tests://AlwaysEqualAgainstAbsent"
+    with_context = registration.json_resource_type_spec(
+        iri, "always-equal", context_func=_AlwaysEqualContext()
+    )
+    without = registration.json_resource_type_spec(iri, "always-equal")
+    assert _AlwaysEqualContext() == None  # noqa: E711
+    assert registration.representation_differences(with_context, without) == [
+        "context_func"
+    ]
+    assert registration.representation_differences(without, with_context) == [
+        "context_func"
+    ]
+
+
+def _schema_with_marker(iri, marker=None):
+    """A schema that requires ``name``, whatever `marker` is."""
+    return _schema_named(iri, "name")
+
+
+@pytest.mark.django_db
+def test_a_partial_with_an_equal_but_other_typed_keyword_is_refused(
+    isolated_registries,
+):
+    # Its keywords are compared type-strictly (`_same_value`), not with
+    # ``==``, where ``1 == True``.
+    iri, label = "tests://PartialOtherTypedKeyword", "partial-other-typed-keyword"
+    scrud_django.ninja.api(
+        label=label,
+        types=[
+            _hooked_spec(
+                iri, "typed", functools.partial(_schema_with_marker, iri, marker=1)
+            )
+        ],
+        ui_types=False,
+    )
+    try:
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[
+                    _hooked_spec(
+                        iri,
+                        "typed",
+                        functools.partial(_schema_with_marker, iri, marker=True),
+                    )
+                ],
+                ui_types=False,
+            )
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+
+
+class _Partial(functools.partial):
+    """A ``functools.partial`` subclass, which may call otherwise."""
+
+
+@pytest.mark.django_db
+def test_a_partial_subclass_and_a_plain_partial_are_two_representations(
+    isolated_registries,
+):
+    iri = "tests://PartialSubclass"
+    for label, first, second in (
+        (
+            "partial-subclass-first",
+            _Partial(_schema_with_marker, iri),
+            functools.partial(_schema_with_marker, iri),
+        ),
+        (
+            "plain-partial-first",
+            functools.partial(_schema_with_marker, iri),
+            _Partial(_schema_with_marker, iri),
+        ),
+    ):
+        scrud_django.ninja.api(
+            label=label, types=[_hooked_spec(iri, "subclassed", first)], ui_types=False
+        )
+        try:
+            with pytest.raises(ImproperlyConfigured) as raised:
+                scrud_django.ninja.api(
+                    label=label,
+                    types=[_hooked_spec(iri, "subclassed", second)],
+                    ui_types=False,
+                )
+            assert "schema_func" in str(raised.value)
+        finally:
+            _reset_version(label)
+
+
+def _interrupting_factory(ctx):
+    raise KeyboardInterrupt
+
+
+def _interrupting_urls(slug):
+    raise KeyboardInterrupt
+
+
+@pytest.mark.django_db
+def test_an_interrupted_unversioned_build_leaves_no_claim(isolated_registries):
+    # Any exception, not only an ``Exception``, withdraws the build's claims.
+    iri = "tests://InterruptedBuild"
+    with pytest.raises(KeyboardInterrupt):
+        scrud_django.ninja.api(
+            types=[_named_spec(iri, "interrupted", "name")],
+            routers={"stop/": _interrupting_factory},
+            ui_types=False,
+            urls_namespace="interrupted-build",
+        )
+    assert iri not in registration._REPRESENTATIONS
+
+
+@pytest.mark.django_db
+def test_an_interrupted_registration_withdraws_its_claim(isolated_registries):
+    iri = "tests://InterruptedRegistration"
+    with pytest.raises(KeyboardInterrupt):
+        _named_spec(iri, "interrupted", "name").register(urls_func=_interrupting_urls)
+    assert iri not in registration._REPRESENTATIONS
+
+
+@pytest.mark.django_db
+def test_an_interrupted_first_build_of_a_version_leaves_nothing(isolated_registries):
+    iri, label = "tests://InterruptedVersion", "interrupted-version"
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            scrud_django.ninja.api(
+                label=label,
+                types=[_named_spec(iri, "interrupted", "name")],
+                routers={"stop/": _interrupting_factory},
+                ui_types=False,
+            )
+        assert label not in versions()
+        assert iri not in registration._REPRESENTATIONS
+    finally:
+        _reset_version(label)
+
+
+@pytest.fixture
+def isolated_pending(isolated_registries, monkeypatch):
+    """`isolated_registries`, with the pending registrations (by slug and by
+    IRI) and the database probes empty for the test and restored after it."""
+    monkeypatch.setattr(registration, "_PENDING_REGISTRATIONS", {})
+    monkeypatch.setattr(registration, "_PENDING_IRIS", {})
+    monkeypatch.setattr(registration, "_PROBED", {})
+
+
+def _deferring_rows_of(monkeypatch, iri, times=1):
+    """`TypeSpec._register_row` raising a database error for the type
+    `iri`, its first `times` calls (the database unreachable while it
+    registers): the registration is left pending."""
+    real = registration.TypeSpec._register_row
+    left = [times]
+
+    def register_row(self, force=False, *, versioned=False):
+        if self.resource_type_uri == iri and left[0]:
+            left[0] -= 1
+            raise OperationalError("could not connect to server: Connection refused")
+        return real(self, force, versioned=versioned)
+
+    monkeypatch.setattr(registration.TypeSpec, "_register_row", register_row)
+
+
+@pytest.mark.django_db
+def test_a_failed_builds_pending_registration_does_not_revert_a_corrected_one(
+    isolated_pending, monkeypatch, django_capture_on_commit_callbacks
+):
+    iri, slug = "tests://PendingFailedBuild", "pending-failed-build"
+    # The failed build's row write hits a database error: left pending.
+    _deferring_rows_of(monkeypatch, iri)
+    with pytest.raises(RuntimeError, match="the router factory fails"):
+        scrud_django.ninja.api(
+            types=[_named_spec(iri, slug, "name")],
+            routers={"boom/": _failing_factory},
+            ui_types=False,
+            urls_namespace="pending-failed-build-a",
+        )
+    # Its pending registration went with its claim.
+    assert slug not in registration._PENDING_REGISTRATIONS
+    scrud_django.ninja.api(
+        types=[_named_spec(iri, slug, "title")],
+        ui_types=False,
+        urls_namespace="pending-failed-build-b",
+    )
+    assert _stored_required(iri) == ["title"]
+    # The next read writes nothing of the failed build back.
+    with django_capture_on_commit_callbacks(execute=True):
+        registration.get_resource_type_for(slug)
+    assert _stored_required(iri) == ["title"]
+
+
+@pytest.mark.django_db
+def test_a_failed_versions_pending_registration_does_not_revert_a_corrected_one(
+    isolated_pending, monkeypatch, django_capture_on_commit_callbacks
+):
+    iri, slug, label = (
+        "tests://PendingFailedVersion",
+        "pending-failed-version",
+        "pending-failed-version",
+    )
+    _deferring_rows_of(monkeypatch, iri)
+    try:
+        with pytest.raises(RuntimeError, match="the router factory fails"):
+            scrud_django.ninja.api(
+                label=label,
+                types=[_named_spec(iri, slug, "name")],
+                routers={"boom/": _failing_factory},
+                ui_types=False,
+            )
+        # The label's first build failed, and is forgotten whole: its
+        # pending registration with it.
+        assert iri not in registration._PENDING_IRIS
+        scrud_django.ninja.api(
+            label=label, types=[_named_spec(iri, slug, "title")], ui_types=False
+        )
+        assert _stored_required(iri) == ["title"]
+        with django_capture_on_commit_callbacks(execute=True):
+            registration.retry_registration_of(iri)
+        assert _stored_required(iri) == ["title"]
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("label", [None, "pending-failed-registration"])
+def test_a_failed_registrations_pending_row_does_not_revert_a_corrected_one(
+    isolated_pending, monkeypatch, django_capture_on_commit_callbacks, label
+):
+    iri, slug = "tests://PendingFailedRegistration", "pending-failed-registration"
+    _deferring_rows_of(monkeypatch, iri)
+    try:
+        # Its row write deferred, then its routes fail.
+        with pytest.raises(RuntimeError, match="its routes fail"):
+            _named_spec(iri, slug, "name").register(
+                urls_func=_failing_urls, label=label
+            )
+        assert slug not in registration._PENDING_REGISTRATIONS
+        assert iri not in registration._PENDING_IRIS
+        _named_spec(iri, slug, "title").register(label=label)
+        assert _stored_required(iri) == ["title"]
+        with django_capture_on_commit_callbacks(execute=True):
+            if label is None:
+                registration.get_resource_type_for(slug)
+            else:
+                registration.retry_registration_of(iri)
+        assert _stored_required(iri) == ["title"]
+    finally:
+        if label is not None:
+            _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_failed_registration_leaves_a_standing_ones_pending_row(
+    isolated_pending, monkeypatch, django_capture_on_commit_callbacks
+):
+    iri, slug = "tests://PendingStanding", "pending-standing"
+    # Both registrations' row writes are deferred; the second, of the same
+    # representation, then fails.
+    _deferring_rows_of(monkeypatch, iri, times=2)
+    _named_spec(iri, slug, "name").register()
+    standing = registration._PENDING_REGISTRATIONS[slug]
+    with pytest.raises(RuntimeError, match="its routes fail"):
+        _named_spec(iri, slug, "name").register(urls_func=_failing_urls)
+    # The standing registration is pending still: its row is written on the
+    # next read.
+    assert registration._PENDING_REGISTRATIONS[slug] is standing
+    with django_capture_on_commit_callbacks(execute=True):
+        registered = registration.get_resource_type_for(slug)
+    assert registered.type_uri == iri
+    assert _stored_required(iri) == ["name"]
+    assert slug not in registration._PENDING_REGISTRATIONS
+
+
+@pytest.mark.django_db
+def test_a_forgotten_versions_pending_row_gives_way_to_a_standing_versions(
+    isolated_pending, monkeypatch, django_capture_on_commit_callbacks
+):
+    iri = "tests://PendingStandingVersions"
+    first, later = "pending-first-version", "pending-later-version"
+    _deferring_rows_of(monkeypatch, iri, times=2)
+    spec = _named_spec(iri, "first-slug", "name")
+    try:
+        spec.register(label=first)
+        spec.with_slug("later-slug").register(label=later)
+        # The first version's registration is pending (its slug is the
+        # row's), until that version is forgotten: then the later one's.
+        _reset_version(first)
+        assert iri in registration._PENDING_IRIS
+        with django_capture_on_commit_callbacks(execute=True):
+            registered = registration.get_resource_type_for_iri(iri)
+        assert registered.slug == "later-slug"
+        assert iri not in registration._PENDING_IRIS
+    finally:
+        _reset_version(first)
+        _reset_version(later)
+
+
+class _Refused(Exception):
+    """A write refused after it registered a type."""
+
+
+@pytest.mark.django_db
+def test_a_written_row_drops_the_types_pending_registrations_once_committed(
+    isolated_pending, monkeypatch, django_capture_on_commit_callbacks
+):
+    from django.db import transaction
+
+    iri, slug, label = "tests://PendingWritten", "pending-written", "pending-written"
+    _deferring_rows_of(monkeypatch, iri, times=2)
+    try:
+        # Pending, by its slug and by its IRI.
+        _named_spec(iri, slug, "name").register()
+        _named_spec(iri, slug, "name").register(label=label)
+        assert slug in registration._PENDING_REGISTRATIONS
+        assert iri in registration._PENDING_IRIS
+        # A registration writing the row in a transaction rolled back leaves
+        # them pending: the row is not stored.
+        with django_capture_on_commit_callbacks(execute=True) as callbacks:
+            with pytest.raises(_Refused), transaction.atomic():
+                _named_spec(iri, slug, "name").register()
+                raise _Refused
+        assert callbacks == []
+        assert not ResourceType.objects.filter(type_uri=iri).exists()
+        assert slug in registration._PENDING_REGISTRATIONS
+        assert iri in registration._PENDING_IRIS
+        # Committed, it drops them: the row is stored.
+        with django_capture_on_commit_callbacks(execute=True):
+            _named_spec(iri, slug, "name").register()
+        assert _stored_required(iri) == ["name"]
+        assert slug not in registration._PENDING_REGISTRATIONS
+        assert iri not in registration._PENDING_IRIS
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_withdrawn_claim_leaves_a_pending_registration_not_its_own(
+    isolated_pending, monkeypatch
+):
+    iri, slug = "tests://PendingNotItsOwn", "pending-not-its-own"
+    _deferring_rows_of(monkeypatch, iri)
+
+    def other():
+        raise AssertionError("not run")
+
+    def replaced_then_failing(slug):
+        # Meanwhile, another registration is pending under the slug.
+        registration._PENDING_REGISTRATIONS[slug] = other
+        raise RuntimeError("its routes fail")
+
+    with pytest.raises(RuntimeError, match="its routes fail"):
+        _named_spec(iri, slug, "name").register(urls_func=replaced_then_failing)
+    # The failed registration's claim takes only its own pending entry.
+    assert registration._PENDING_REGISTRATIONS[slug] is other
+
+
+@pytest.mark.django_db
+def test_a_registration_no_longer_pending_never_comes_back(
+    isolated_pending, monkeypatch
+):
+    iri, slug = "tests://PendingNoLonger", "pending-no-longer"
+    _deferring_rows_of(monkeypatch, iri, times=2)
+    _named_spec(iri, slug, "name").register()
+    # Forgotten as pending (as a retry that commits forgets it).
+    del registration._PENDING_REGISTRATIONS[slug]
+    # A later registration, deferred, then failing, leaves nothing pending:
+    # not the one forgotten before it.
+    with pytest.raises(RuntimeError, match="its routes fail"):
+        _named_spec(iri, slug, "name").register(urls_func=_failing_urls)
+    assert slug not in registration._PENDING_REGISTRATIONS

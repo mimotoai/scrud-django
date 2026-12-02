@@ -161,8 +161,9 @@ kind: `registration.TypeSpec.register`, `check_representations`, before
 `api()` registers anything; a built-in type's spec claims nothing, and
 neither does a direct `ResourceTypeRegistration`; a failed
 registration, or unversioned `api()` build, withdraws its own claims,
-while its hooks and catalog entry (and a failed build's row) stay,
-follow-up `failed-build-leftovers`;
+and with them the row writes it left pending on a database error
+(`registration._DEFERRALS`), while its hooks and catalog entry (and a
+failed build's written row) stay, follow-up `failed-build-leftovers`;
 between unversioned registrations alone hooks
 keep `register_type_options`' rules), so E016 sees them only should that
 check be bypassed, and inside a version no lookup answers from another
