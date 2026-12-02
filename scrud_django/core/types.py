@@ -33,10 +33,16 @@ import gc
 import importlib
 import logging
 import struct
+import sys
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from types import MappingProxyType, SimpleNamespace
+from types import (
+    GetSetDescriptorType,
+    MappingProxyType,
+    MemberDescriptorType,
+    SimpleNamespace,
+)
 from typing import Any, Protocol
 
 from django.conf import settings
@@ -342,9 +348,10 @@ _PROXIED = frozenset(
 def _same_value(old, new) -> bool:
     """Whether two values are the same, compared type-strictly: ``1`` is not
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
-    is not a ``set`` (``==`` says they are equal). It raises nothing: an
-    exception while comparing (an ``==`` that raises, a value that refers
-    to itself, a ``RecursionError``) means not the same.
+    is not a ``set`` (``==`` says they are equal). It raises nothing: a
+    comparison that raises (an ``==`` that raises) or never ends (two
+    distinct values each referring to itself, a ``RecursionError``) means
+    not the same; one value against itself is the same (``is``).
 
     Values of two types are not the same, so neither is a value of a class
     defined again (an ``IntEnum`` member or a ``namedtuple`` whose class a
@@ -360,7 +367,9 @@ def _same_value(old, new) -> bool:
     ``functools.partial`` objects of one type by their functions so, their
     arguments, keywords and attributes; a ``ChainMap`` by its maps; a
     ``range`` or ``slice`` by its start, stop and step; a mapping proxy by
-    the mapping it wraps (its one referent, ``gc.get_referents``) when both
+    the mapping it wraps (not by its ``copy()``: a dict subclass's is a
+    plain ``dict``), found as its one referent (`_proxied`, which relies on
+    CPython: on another implementation no proxy is the same), when both
     are of one class among ``dict``, ``OrderedDict``, ``defaultdict`` and
     ``ChainMap`` exactly, and otherwise it is not the same (a proxy over a
     ``UserDict``, a dict subclass or another ``Mapping``, even built again
@@ -374,8 +383,11 @@ def _same_value(old, new) -> bool:
     A dataclass instance is the same only when it is equal by its own
     ``==``, every field (``compare=False`` ones too) is the same, and so is
     its instance state (its ``vars()`` and its ``__slots__`` values, so an
-    attribute set from an ``InitVar`` counts): one with ``eq=False``, or
-    an ``__eq__`` of its own that is identity, built again is not the same.
+    attribute set from an ``InitVar`` counts, read through the descriptors
+    its class's bases define, never a ``__dict__`` property or a
+    ``__getattribute__`` of its own: state hidden so is not the same): one
+    with ``eq=False``, or an ``__eq__`` of its own that is identity, built
+    again is not the same.
     A subclass of one of the types above (a ``namedtuple``, a ``Counter``,
     a ``float`` subclass) is compared by its own ``==``, by its instance
     state so, and by what its base type holds, read through the base type
@@ -480,34 +492,76 @@ def _factory(value):
 
 
 def _proxied(proxy):
-    """The mapping a mapping proxy wraps (its one referent), else
-    ``_EMPTY``."""
+    """The mapping a mapping proxy wraps, else ``_EMPTY``. The mapping, not
+    the proxy's ``copy()``, which is the mapping's own: ``dict.copy()`` of a
+    dict subclass is a plain ``dict``, without its class's ``__missing__``.
+    Python has no API for it: on CPython a ``mappingproxy`` traverses its
+    mapping alone, so that is its one referent (``gc.get_referents``); on
+    another implementation, or with another count of referents, none is
+    found, and the proxy is not the same as any other (fail closed)."""
+    if sys.implementation.name != "cpython":
+        return _EMPTY
     referents = gc.get_referents(proxy)
     return referents[0] if len(referents) == 1 else _EMPTY
+
+
+# State a class hides from `_same_state` (a ``__dict__`` property, a slot
+# whose descriptor is gone): never the same.
+_UNREADABLE = object()
+# A class's own attributes and bases, read past any metaclass of its own.
+_CLASS_DICT = type.__dict__["__dict__"].__get__
+_CLASS_MRO = type.__dict__["__mro__"].__get__
+_CLASS_NAME = type.__dict__["__name__"].__get__
+_DICT_OFFSET = type.__dict__["__dictoffset__"].__get__
+_STATE_DESCRIPTORS = (GetSetDescriptorType, MemberDescriptorType)
 
 
 def _same_state(old, new) -> bool:
     """Whether two objects' instance state is the same: their ``vars()``
     (when they have a ``__dict__``) and every ``__slots__`` value (an unset
-    slot only against an unset one)."""
-    return _same_value(
-        getattr(old, "__dict__", _EMPTY), getattr(new, "__dict__", _EMPTY)
-    ) and _same_items(_slot_values(old), _slot_values(new))
+    slot only against an unset one), read through the descriptors their
+    class's bases define (`_instance_dict`, `_slot_values`); state one
+    hides from those is not the same."""
+    old_state = [_instance_dict(old), *_slot_values(old)]
+    new_state = [_instance_dict(new), *_slot_values(new)]
+    if any(value is _UNREADABLE for value in (*old_state, *new_state)):
+        return False
+    return _same_items(old_state, new_state)
+
+
+def _instance_dict(value):
+    """A value's instance ``__dict__``, read through the ``__dict__``
+    descriptor of the first class in its MRO that defines a ``__dict__``
+    (not through a ``__getattribute__`` of its own): ``_EMPTY`` when it has
+    none, ``_UNREADABLE`` when it has one its class hides (a ``__dict__``
+    property)."""
+    cls = type(value)
+    for base in _CLASS_MRO(cls):
+        found = _CLASS_DICT(base).get("__dict__")
+        if found is not None:
+            if isinstance(found, _STATE_DESCRIPTORS):
+                return found.__get__(value, cls)
+            break
+    return _UNREADABLE if _DICT_OFFSET(cls) else _EMPTY
 
 
 def _slot_values(value) -> list:
     values = []
-    for cls in type(value).__mro__:
-        slots = cls.__dict__.get("__slots__", ())
+    for cls in _CLASS_MRO(type(value)):
+        attributes = _CLASS_DICT(cls)
+        slots = attributes.get("__slots__", ())
         for name in (slots,) if isinstance(slots, str) else slots:
             if name in ("__dict__", "__weakref__"):
                 continue
-            owner = cls.__name__.lstrip("_")
+            owner = _CLASS_NAME(cls).lstrip("_")
             if name.startswith("__") and not name.endswith("__") and owner:
                 name = f"_{owner}{name}"  # a private slot's mangled name
-            get = getattr(cls.__dict__.get(name), "__get__", None)
+            slot = attributes.get(name)
+            if not isinstance(slot, MemberDescriptorType):
+                values.append(_UNREADABLE)
+                continue
             try:
-                values.append(get(value, cls) if get else getattr(value, name))
+                values.append(slot.__get__(value, cls))
             except AttributeError:  # a slot never set
                 values.append(_EMPTY)
     return values

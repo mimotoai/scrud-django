@@ -2379,6 +2379,59 @@ an earlier registration stands, restore that registration's options and
 `entry.spec` (keep what each claim replaced, and put it back on
 withdrawal).
 
+<a id="same-value-equality-fallback"></a>
+## same-value-equality-fallback: a value `_same_value` does not look inside is compared by its own `==`
+
+`core.types._same_value` compares the values a hook closes over
+type-strictly by looking inside the types it knows (tuples, lists,
+`deque`s, sets, dicts and their subclasses, `defaultdict`, `ChainMap`,
+`range`, `slice`, mapping proxies over a `dict`, `OrderedDict`,
+`defaultdict` or `ChainMap`, `SimpleNamespace`, dataclasses, `int`,
+`float`, `complex`, `Decimal`, `str` and `bytes`). Anything else falls back to its own `==`: a
+`collections.UserDict` (directly, or as one of a `ChainMap`'s maps), a
+`bytearray` subclass, or any other class. There a loose `==` is accepted:
+`UserDict(a=1)` against `UserDict(a=True)` is the same, and so is a
+`ChainMap` over each, while a mapping proxy over a `UserDict` is refused
+(fail closed). So two hooks closing over such values that differ only
+where that `==` does not look are the same, and a version built again
+with the other one keeps the first one's hooks without an error.
+
+Test (in `tests/test_versioned_registries.py`):
+`_same_value(collections.UserDict(a=1), collections.UserDict(a=True))`
+and `_same_value(collections.ChainMap(collections.UserDict(a=1)),
+collections.ChainMap(collections.UserDict(a=True)))` are `True` today;
+under the fix below they are `False`. Fix: compare an allowlist of types
+structurally (the ones above) and anything else only by identity (`is`),
+as functions are. This refuses more URLconfs imported again: any hook
+closing over a value of another class built afresh (a `UserDict`, a
+`pathlib.Path`, a `datetime`, an app's own value object) would be
+another hook, so the allowlist would need to grow (immutable standard
+types compared by value) before it is safe to adopt.
+
+<a id="same-slug-warning-lambdas"></a>
+## same-slug-warning-lambdas: the same-slug replacement WARNING misses a swap between two lambdas of one scope
+
+An unversioned registration replacing a type's hooks under the same slug
+logs a WARNING unless every hook is the same
+(`core.types.register_type_options`: `_same_hooks` with
+`same=_same_hook_values`).
+`_same_hook_values` compares a hook by its name (`__module__`,
+`__qualname__`), the values it closes over and its defaults, not by its
+code, so two different lambdas written in one scope with no cells (both
+`build.<locals>.<lambda>`) are the same: replacing `lambda r, t, b, c:
+True` with `lambda r, t, b, c: False` under one slug logs no WARNING.
+What is registered is right (the replacement); only the WARNING is
+missing. This predates the versioning work, which compares with
+`_same_hook_code` (code included) on every path that refuses.
+
+Test (in `tests/test_type_registration.py`, with `caplog`): register
+`TypeOptions(checks=(allow,))` for `"tests://Lambdas"` under slug
+`"lambdas"`, then `TypeOptions(checks=(deny,))` under the same slug,
+where `allow` and `deny` are `lambda r, t, b, c: True` and `lambda r, t,
+b, c: False` built by one function (`(lambda ...: True) if flag else
+(lambda ...: False)`); no WARNING is logged today, one should be. Fix:
+use `_same_hook_code` for the WARNING too.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

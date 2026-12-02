@@ -2500,6 +2500,125 @@ def test_a_hook_whose_attributes_raise_is_not_the_same():
     assert not types._same_hook_code(_ExoticHook(), _ExoticHook())
 
 
+class _DictPropertyFloat(float):
+    """A float subclass hiding its instance dict behind a property."""
+
+    __dict__ = property(lambda self: {})
+
+
+@dataclasses.dataclass(frozen=True)
+class _DictPropertyGuard:
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "_allowed", role == "admin")
+
+    @property
+    def __dict__(self):
+        return {}
+
+
+class _GetattributeFloat(float):
+    """A float subclass whose ``__getattribute__`` hides its instance dict."""
+
+    def __getattribute__(self, name):
+        if name == "__dict__":
+            return {}
+        return super().__getattribute__(name)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (
+            _with_mode(_DictPropertyFloat(1.5), 1),
+            _with_mode(_DictPropertyFloat(1.5), True),
+        ),
+        (_DictPropertyGuard("admin"), _DictPropertyGuard("anyone")),
+        (
+            _with_mode(_GetattributeFloat(1.5), 1),
+            _with_mode(_GetattributeFloat(1.5), True),
+        ),
+    ],
+    ids=["dict-property-float", "dict-property-initvar", "getattribute-float"],
+)
+def test_instance_state_a_class_hides_is_not_read_through_what_it_shows(old, new):
+    assert old == new
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_instance_state_hidden_by_a_dict_property_is_not_the_same_built_again():
+    # Fail closed: the dict cannot be read past the property, so even
+    # alike, it is not the same.
+    assert not _same_value(
+        _with_mode(_DictPropertyFloat(1.5), 1), _with_mode(_DictPropertyFloat(1.5), 1)
+    )
+    # Read past `__getattribute__`, alike is the same.
+    assert _same_value(
+        _with_mode(_GetattributeFloat(1.5), int("1000")),
+        _with_mode(_GetattributeFloat(1.5), int("1000")),
+    )
+
+
+def test_a_slot_whose_descriptor_is_gone_is_not_the_same():
+    class Slotted(float):
+        __slots__ = ("mode",)
+
+    old, new = _with_mode(Slotted(1.5), 1), _with_mode(Slotted(1.5), True)
+    del Slotted.mode  # the slot's values stay, unreachable by name
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_a_proxy_is_not_the_same_off_cpython(monkeypatch):
+    def build():
+        return types_module.MappingProxyType({"a": int("1000")})
+
+    assert _same_value(build(), build())
+    monkeypatch.setattr(
+        types,
+        "sys",
+        types_module.SimpleNamespace(
+            implementation=types_module.SimpleNamespace(name="pypy")
+        ),
+    )
+    assert not _same_value(build(), build())
+
+
+class _StoredAside:
+    """A data descriptor keeping each instance's value outside it (in a
+    class-level dict keyed by ``id``: equal instances would share one key
+    of a ``WeakKeyDictionary``), so neither ``vars()`` nor a slot holds
+    it."""
+
+    values = {}
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            return self
+        return self.values[id(instance)]
+
+    def __set__(self, instance, value):
+        self.values[id(instance)] = value
+
+
+@dataclasses.dataclass(frozen=True)
+class _AsideGuard:
+    """A guard whose one field, not compared by its ``==``, is stored
+    outside its instance state."""
+
+    allowed: object = dataclasses.field(default=_StoredAside(), compare=False)
+
+
+def test_a_dataclass_field_stored_outside_its_state_is_compared():
+    old, new = _AsideGuard(1), _AsideGuard(True)
+    assert old == new and vars(old) == vars(new) == {}
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert _same_value(_AsideGuard(int("1000")), _AsideGuard(int("1000")))
+
+
 def _either_lambda(flag):
     return collections.defaultdict((lambda: True) if flag else (lambda: False))
 
