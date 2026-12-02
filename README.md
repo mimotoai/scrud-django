@@ -621,10 +621,11 @@ def destroy_article(request, pk: str, obj):
   own `save()` derives its natural key (from other fields, say) should
   have the route put that key in `values`, so that a clash with a stored
   row is the client's 400 rather than the 500 of a save that updated a
-  row no key named. A database router that picks the alias from the
-  instance (`db_for_write(model, instance=obj)`) gets `CheckedBodyMismatch`
-  on every create: the workflow checks the save against
-  `router.db_for_write(model)`, so a save to another alias is refused. The
+  row no key named. The workflow checks the save against
+  `router.db_for_write(model)`: a create whose instance a database router
+  sends to another alias (one picking it from the instance,
+  `db_for_write(model, instance=obj)`) gets `CheckedBodyMismatch`, while
+  a router that reads the instance and answers the same alias passes. The
   rollback covers that database only (the transaction is opened on it), so
   a route's `save` must not go to another alias: its row may stay there.
   That check sees the workflow model's own row only:

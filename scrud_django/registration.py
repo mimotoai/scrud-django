@@ -1495,8 +1495,8 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     and, bound to an object, by that object (the same one, or an equal
     one), as `register_type_options` compares an unversioned and a
     versioned registration of a stored type (`_same_hook_code`). A
-    comparison that raises means they differ (`_same_hooks`,
-    `_same_argument`): it never raises."""
+    comparison that raises an ``Exception`` means they differ
+    (`_same_hooks`, `_same_argument`): it raises no ``Exception``."""
     names = []
     if not _same_hooks(spec.options, other.options, same=_same_hook_code):
         names.append("options")
@@ -1535,8 +1535,8 @@ def _same_argument(value, other) -> bool:
     and ``None``, for one not given) are never one, whatever ``__eq__``
     says; two other arguments (strings, resources, ``None``) by ``==``.
     Fails closed: anything unsure is different, and a comparison that
-    raises (an ``__eq__`` raising) means not the same, never an error out
-    of ``api()``."""
+    raises an ``Exception`` (an ``__eq__`` raising) means not the same,
+    never an ``Exception`` out of ``api()``."""
     try:
         return _compared_argument(value, other)
     except Exception:  # arguments referring to themselves, an exotic __eq__

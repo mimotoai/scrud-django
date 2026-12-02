@@ -187,7 +187,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   built again, is another representation); two separately written
   functions returning the same document (two lambdas) are not, nor are a
   function and none, whatever the function's `__eq__` says, nor two
-  arguments whose comparison raises (never an error out of `api()`). A
+  arguments whose comparison raises an `Exception` (never one out of
+  `api()`). A
   function's module globals, and anything it reads when called (settings,
   say), are not compared: the same function executed again under other
   globals counts as the same. Hooks keep
@@ -462,37 +463,39 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   subclass) is also compared by its own `==` and by its instance state, and
   what it holds is read through its base type. A value is classified by its
   own type, not by the `__class__` it answers: a lazy object (Django's
-  `SimpleLazyObject`) is compared by its own `==`. A comparison that raises,
-  or never ends (two distinct values each referring to itself), is not the
-  same. A value of a class defined again (an `IntEnum` member or a
-  `namedtuple` whose class a URLconf module executed again defines) is not
-  the same, since its class is new. A NaN built again (a distinct
-  `float("nan")` of the same sign), directly or inside a plain tuple, list,
-  `deque`, `slice` or as a dict's value, is now the same, where `==` said it
-  differed. In 0.18.0 this comparison only decided whether an unversioned
-  registration replacing a type's hooks under the same slug logged its
-  WARNING: that WARNING now also fires for values only `==` called equal
-  (and no longer for such a NaN); what is registered is unchanged. Where
-  this release requires hooks to be the same, the comparison is type-strict
-  and a difference is refused: a version's hooks for a stored type against
-  its unversioned registration's, a version registering a type again, the
-  one-representation check wherever a version registers the type (Breaking
-  changes: "A stored type has one representation in the process", whose
-  document functions, `schema_func` and the like, are compared this way
-  between unversioned registrations too) and a version governing a model
-  again (its `state_of` and `contexts_for`). Two unversioned registrations
-  under different slugs still need the very same hook objects, as in 0.18.0.
-  Comparing two sets of hooks never raises: an option compared with `==`
-  whose comparison raises (a `content_filter` that is no bool, with such an
-  `__eq__`), or a hook whose code cannot be read, makes them other hooks, so
-  an unversioned registration under the same slug replaces them with the
-  WARNING and a version refuses them (0.18.0 raised such a
-  `content_filter`'s error out of the unversioned registration). Code is
-  compared only for a plain function (itself, or wrapped in a bound method,
-  `staticmethod` or `classmethod`): any other hook, a callable object
-  answering a `__code__` of its own included, is one only with itself; a
-  `defaultdict` factory that is a `functools.partial` is read through the
-  `partial` type, not a subclass's own properties.
+  `SimpleLazyObject`) is compared by its own `==`. A comparison that raises
+  an `Exception`, or never ends (two distinct values each referring to
+  itself), is not the same. A value of a class defined again (an `IntEnum`
+  member or a `namedtuple` whose class a URLconf module executed again
+  defines) is not the same, since its class is new. A NaN built again (a
+  distinct `float("nan")` of the same sign), directly or inside a plain
+  tuple, list, `deque`, `slice` or as a dict's value, is now the same, where
+  `==` said it differed. In 0.18.0 this comparison only decided whether an
+  unversioned registration replacing a type's hooks under the same slug
+  logged its WARNING: that WARNING now also fires for values only `==`
+  called equal (and no longer for such a NaN); what is registered is
+  unchanged. Where this release requires hooks to be the same, the
+  comparison is type-strict and a difference is refused: a version's hooks
+  for a stored type against its unversioned registration's, a version
+  registering a type again, the one-representation check wherever a version
+  registers the type (Breaking changes: "A stored type has one
+  representation in the process", whose document functions, `schema_func`
+  and the like, are compared this way between unversioned registrations too)
+  and a version governing a model again (its `state_of` and `contexts_for`).
+  Two unversioned registrations under different slugs still need the very
+  same hook objects, as in 0.18.0. Comparing two sets of hooks raises no
+  `Exception` (a `KeyboardInterrupt` or `SystemExit` from an `__eq__` still
+  propagates): an option compared with `==` whose comparison raises one (a
+  `content_filter` that is no bool, with such an `__eq__`), or a hook whose
+  code cannot be read, makes them other hooks, so an unversioned
+  registration under the same slug replaces them with the WARNING and a
+  version refuses them (0.18.0 raised such a `content_filter`'s error out of
+  the unversioned registration). Code is compared only for a plain function
+  (itself, or wrapped in a bound method, `staticmethod` or `classmethod`):
+  any other hook, a callable object answering a `__code__` of its own
+  included, is one only with itself; a `defaultdict` factory that is a
+  `functools.partial` is read through the `partial` type, not a subclass's
+  own properties.
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).

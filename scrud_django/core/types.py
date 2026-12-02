@@ -356,62 +356,32 @@ _PROXIED = frozenset(
 def _same_value(old, new) -> bool:
     """Whether two values are the same, compared type-strictly: ``1`` is not
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
-    is not a ``set`` (``==`` says they are equal). It raises nothing: a
-    comparison that raises (an ``==`` that raises) or never ends (two
-    distinct values each referring to itself, a ``RecursionError``) means
-    not the same; one value against itself is the same (``is``).
+    is not a ``set``, though ``==`` calls them equal. Values of two types
+    are not the same (nor is a value of a class defined again: the class is
+    new), and a value is classified by its own type, not by the
+    ``__class__`` it answers. The release notes' entry "Hooks are compared
+    type-strictly" lists what it looks inside and how.
 
-    Values of two types are not the same, so neither is a value of a class
-    defined again (an ``IntEnum`` member or a ``namedtuple`` whose class a
-    URLconf module executed again defines: the class is new). At any depth
-    of what it looks inside: a tuple, list or ``deque`` (and its
-    ``maxlen``) is compared item by item; a set by its elements and a dict
-    by its keys and values, from both sides (as many, and each element or
-    key of either has a type-strict partner in the other, so a loose
-    ``==``, a ``Counter``'s ignoring zero counts, hides none); a plain
-    dict's order is not compared, an ``OrderedDict``'s is (by its own
-    ``==``); a ``defaultdict``'s factory as a hook is (`_same_hook_code`: a
-    lambda built again is the same, another lambda is not), or two
-    ``functools.partial`` objects of one type by their functions so, their
-    arguments, keywords and attributes; a ``ChainMap`` by its instance
-    state (its maps, and whatever is set on it); a
-    ``range`` or ``slice`` by its start, stop and step; a mapping proxy by
-    the mapping it wraps (not by its ``copy()``: a dict subclass's is a
-    plain ``dict``), found as its one referent (`_proxied`, which relies on
-    CPython: on another implementation no proxy is the same), when both
-    are of one class among ``dict``, ``OrderedDict``, ``defaultdict`` and
-    ``ChainMap`` exactly, and otherwise it is not the same (a proxy over a
-    ``UserDict``, a dict subclass or another ``Mapping``, even built again
-    alike: fail closed); a ``types.SimpleNamespace`` by its ``__dict__``.
-    A ``float`` is compared by its IEEE 754 bytes (a NaN built again is the
-    same; a NaN's sign counts, as ``-0.0``'s does) and a ``complex`` by its
-    two parts so; a ``Decimal`` by sign, digits and exponent
-    (``Decimal("-0")`` is not ``Decimal("0")``, ``Decimal("1.0")`` is not
-    ``Decimal("1")``); an ``int``, ``str`` or ``bytes`` by its value.
+    A set or a dict is compared from both sides: as many elements or keys,
+    each of either with a type-strict partner in the other. A dataclass, a
+    ``SimpleNamespace``, a ``ChainMap`` and a subclass of a type it looks
+    inside are also compared by their instance state (`_same_state`: their
+    ``vars()`` and slot values, read through the descriptors the classes
+    of their MRO define for themselves, not through a ``__getattribute__``
+    of their own); state a class hides from those reads is not the same.
+    Known limit: a slot whose descriptor is deleted and whose name is
+    dropped from a reassigned ``__slots__`` too is not found
+    (`_slot_values`). A mapping proxy is compared by the mapping it wraps,
+    found through CPython's garbage collector (`_proxied`): on another
+    implementation no proxy is the same.
 
-    A dataclass instance is the same only when it is equal by its own
-    ``==``, every field (``compare=False`` ones too, read with
-    ``object.__getattribute__``) is the same, and so is its instance state
-    (`_same_state`: its ``vars()`` and its slot values, so an attribute set
-    from an ``InitVar`` counts, read through the descriptors the classes of
-    its MRO define for themselves, not through a ``__getattribute__`` of
-    its own; state a class hides from those reads, behind a ``__dict__``
-    property or a slot whose descriptor is gone, is not the same, except a
-    slot whose descriptor is deleted and dropped from ``__slots__`` too,
-    which `_slot_values` cannot find): one with ``eq=False``, or an
-    ``__eq__`` of its own that is identity, built again is not the same.
-    A subclass of one of the types above (a ``namedtuple``, a ``Counter``,
-    a ``float`` subclass) is compared by its own ``==``, by its instance
-    state so, and by what its base type holds, read through the base type
-    (not through methods of its own, its ``__iter__`` or ``items``).
-
-    Distinct NaNs of equal bits are the same except where an ``==``
-    compares them: as a set element or a dict key (found by hash and
-    ``==``), or where a value's own ``==`` reads them (a dataclass field,
-    an item of a tuple or list subclass); there a value holding one is not
-    the same (fail closed). Any other value, a plain class with its own
-    ``__eq__`` for one, is compared with ``==``, so ``1`` against ``True``
-    inside it is not caught, nor is state its ``__eq__`` does not read."""
+    It fails closed: an ``Exception`` while comparing (an ``==`` that
+    raises, a ``RecursionError`` from two distinct values each referring
+    to itself) means not the same, and it raises no ``Exception``. Any
+    other value, a plain class with its own ``__eq__`` for one, is compared
+    with ``==``, so ``1`` against ``True`` inside it is not caught, nor is
+    state its ``__eq__`` does not read (follow-up
+    ``same-value-equality-fallback``)."""
     try:
         return _same(old, new)
     except Exception:  # an exotic __eq__, a value referring to itself
@@ -784,10 +754,12 @@ def _same_hook_values(old, new) -> bool:
 def _same_hooks(old: TypeOptions, new: TypeOptions, *, same) -> bool:
     """Whether two sets of hooks are the same: their hook callables by
     `same` (`_same_hook_code`, `_same_hook_values` or `_identical`, none of
-    which raises), their other options (``content_filter``, ``methods``,
-    ``ui_authorization``) by ``==`` (`_equal`: a comparison that raises, as
-    a ``content_filter`` that is no bool may, means not the same). It never
-    raises."""
+    which raises an ``Exception``), their other options
+    (``content_filter``, ``methods``, ``ui_authorization``) by ``==``
+    (`_equal`: an ``Exception`` from the comparison, as from a
+    ``content_filter`` that is no bool, means not the same). It raises no
+    ``Exception`` (a ``KeyboardInterrupt`` or ``SystemExit`` from an
+    ``__eq__`` still propagates)."""
 
     def pairs(a, b):
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b, strict=True))
