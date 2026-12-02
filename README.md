@@ -1085,8 +1085,9 @@ writes to governed models go through the workflow (see
   unversioned, are each one's own, follow-up
   `versioned-computed-row-churn`; one version registering it again with
   another spec is `ImproperlyConfigured`, its declaration being fixed.)
-  `api()` refuses either before it registers anything; the same spec built again (a URLconf imported
-  again, or one spec served by several APIs) is accepted. A registration
+  `api()` refuses either before it registers anything; the same spec
+  built again (a URLconf imported again, or one spec served by several
+  APIs) is accepted. A registration
   that fails withdraws its claim, and so does an `api()` build that fails
   after registering its types (a router factory raising, say), so that a
   corrected one may register another schema or context; an earlier
@@ -1228,7 +1229,11 @@ registers (`ctx.register_documents`). They are at
 under the version's mount (the routes `type-json-schema` and `type-json-ld`),
 and the type's `Link` headers name them, not the type's stored row and not
 scoped-rbac's global `semantic/` routes. A stored type's documents are its
-stored row's, served under each version's mount. HTTP Schema Resources are
+stored row's, served under each version's mount. A type the version serves
+through a type spec (stored, computed or built-in) has only its spec's
+documents: a factory's `ctx.register_documents` for it is
+`ImproperlyConfigured`, and so is a type spec of the version for a type
+whose documents one of its factories registered. HTTP Schema Resources are
 per version, and name only the version's routes. No storage and no migration
 is involved.
 

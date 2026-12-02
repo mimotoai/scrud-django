@@ -27,6 +27,7 @@ from scrud_django.core.versions import ApiVersion, serving_as
 from scrud_django.registration import (
     _KIND_NAMES,
     TypeSpec,
+    claim_router_documents,
     representation_differences,
 )
 
@@ -99,10 +100,15 @@ class ApiContext:
         (``type-json-schema``, ``type-json-ld``), the slug being that of
         the prefix the router is mounted at (``"posts/"``: ``posts``;
         ``ImproperlyConfigured`` outside a factory ``api()`` calls, or for
-        a prefix that is not one URL segment). An unversioned API's are
-        scoped-rbac's, served by its global ``semantic/`` routes
-        (``scoped_rbac.semantic.register_schema(..., front_end="ninja")``
-        and ``register_context``), as before versions."""
+        a prefix that is not one URL segment). A type the version serves
+        through a type spec (stored, computed or built-in) has its spec's
+        documents: registering others for it is ``ImproperlyConfigured``,
+        and a type spec of a type registered here is refused in the
+        version after (`registration.claim_router_documents`). An
+        unversioned API's are scoped-rbac's, served by its global
+        ``semantic/`` routes (``scoped_rbac.semantic.register_schema(...,
+        front_end="ninja")`` and ``register_context``), as before
+        versions."""
         if self.label is None:
             if schema is not None:
                 semantic.register_schema(iri, schema, front_end="ninja")
@@ -124,14 +130,15 @@ class ApiContext:
                 f"{prefix!r} of the API version {self.label!r} has no slug "
                 "of one URL segment to serve its type's documents under."
             )
-        documents.register_documents(
-            self.label,
-            iri,
-            slug=slug,
-            schema=schema,
-            context=context,
-            input_schema=input_schema,
-        )
+        with claim_router_documents(self.label, iri):
+            documents.register_documents(
+                self.label,
+                iri,
+                slug=slug,
+                schema=schema,
+                context=context,
+                input_schema=input_schema,
+            )
 
     def schema_link(self, iri: str):
         """The ``@scrudful`` ``schema_link_or_func`` of the type `iri`, a

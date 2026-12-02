@@ -288,7 +288,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   a type with another spec (hooks, schema or context function, ...; a
   computed type's `schema_func`, `context_func` and slug too, compared
   with the label's earlier spec by value before anything is registered,
-  so the documents its first build registered stay served) or a
+  so the documents its first build registered stay served; as for a
+  stored type, a computed `schema_func` that is a bound method of an
+  object without an `__eq__` of its own, built again, is another) or a
   governed model with another state (its
   `contexts_for` and `state_of` compared by the same by-value rule as
   hooks), is `ImproperlyConfigured`, and a label's first build that fails
@@ -303,7 +305,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   context of its computed and own-model types as its own code generates
   them, at `type-documents/<slug>/json-schema/` and
   `type-documents/<slug>/json-ld/` under its mount, and their `Link`s name
-  them (`scrud_django.core.documents`).
+  them (`scrud_django.core.documents`). A type the version serves through
+  a type spec (stored, computed or built-in) has its spec's documents: an
+  own-model router factory registering documents for it
+  (`ApiContext.register_documents`) is `ImproperlyConfigured`, and so is
+  a type spec of the version for a type whose documents a factory of it
+  registered.
 * **Deprecation headers.** A deprecated version's responses carry
   `Deprecation` (RFC 9745), `Sunset` (RFC 8594) and `Link` relations
   `deprecation` and `sunset` (appended to the relations a response already

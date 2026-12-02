@@ -495,7 +495,8 @@ def test_with_slug_copies_the_spec_under_another_slug():
 
 def _empty_registries(monkeypatch):
     """`scrud_django.core.types`' registries, unversioned and versioned,
-    and the stored types' representations (`registration._REPRESENTATIONS`)
+    and the stored types' representations (`registration._REPRESENTATIONS`,
+    with the router factories' document claims, `_ROUTER_DOCUMENTS`)
     empty for the test and restored after it."""
     for name in (
         "_OPTIONS",
@@ -507,6 +508,7 @@ def _empty_registries(monkeypatch):
     ):
         monkeypatch.setattr(types, name, {})
     monkeypatch.setattr(registration, "_REPRESENTATIONS", {})
+    monkeypatch.setattr(registration, "_ROUTER_DOCUMENTS", set())
 
 
 def _deny(request, resource_type, body, context):
@@ -5062,6 +5064,127 @@ def test_labels_serving_a_computed_type_with_their_own_documents_build(
     finally:
         _reset_version(first)
         _reset_version(second)
+
+
+def _documenting(iri, required, documenting):
+    """A router factory that registers the type `iri`'s documents, a
+    schema requiring `required`, while `documenting` holds a true value."""
+    import ninja
+
+    def factory(ctx):
+        if documenting:
+            ctx.register_documents(iri, schema=_schema_named(iri, required))
+        return ninja.Router()
+
+    return factory
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("kind", "prefix"),
+    [
+        ("computed", "spec-docs/"),
+        ("computed", "spec-docs-other/"),
+        ("stored", "spec-docs-other/"),
+    ],
+)
+def test_a_router_factory_cannot_register_a_type_specs_documents(
+    isolated_registries, kind, prefix
+):
+    # A type the version serves through a TypeSpec has its spec's
+    # documents: a factory registering others would replace them under
+    # every URLconf routing the version.
+    iri, label, slug = "tests://SpecDocuments", "spec-documents", "spec-docs"
+    if kind == "computed":
+        spec = _computed_spec_with(iri, slug, "name", "ex")
+    else:
+        spec = _named_spec(iri, slug, "name")
+    documenting = []
+    try:
+        scrud_django.ninja.api(
+            label=label,
+            types=[spec],
+            routers={prefix: _documenting(iri, "title", documenting)},
+            ui_types=False,
+        )
+        before = documents.documents_for(label, iri)
+        if kind == "computed":
+            assert documents.resolved(before.schema)["required"] == ["name"]
+        else:
+            assert before is None
+        documenting.append(True)
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[spec],
+                routers={prefix: _documenting(iri, "title", documenting)},
+                ui_types=False,
+            )
+        message = str(raised.value)
+        assert iri in message and f"'{label}'" in message, message
+        assert "spec" in message, message
+        # The first build's documents stay served.
+        assert documents.documents_for(label, iri) == before
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_type_spec_cannot_take_a_router_factorys_documents(isolated_registries):
+    # Whichever comes first: an IRI an own-model router factory registered
+    # documents for in a version is refused as a type spec of it there.
+    iri, label = "tests://FactoryDocuments", "factory-documents"
+    try:
+        scrud_django.ninja.api(
+            label=label,
+            types=[],
+            routers={"own-docs/": _documenting(iri, "name", [True])},
+            ui_types=False,
+        )
+        served = documents.documents_for(label, iri)
+        assert documents.resolved(served.schema)["required"] == ["name"]
+        assert served.slug == "own-docs"
+        for spec in (
+            _computed_spec_with(iri, "own-docs", "title", "ex"),
+            _named_spec(iri, "own-docs", "title"),
+        ):
+            with pytest.raises(ImproperlyConfigured) as raised:
+                registration.check_representations([spec], label=label)
+            assert "router" in str(raised.value), raised.value
+            with pytest.raises(ImproperlyConfigured):
+                spec.register(label=label)
+        assert documents.documents_for(label, iri) == served
+        assert (label, iri) not in types._VERSIONED_OPTIONS
+        # An IRI that is not a plain str is refused (hashed, it would miss
+        # the claims).
+
+        class _Iri(str):
+            __hash__ = object.__hash__
+
+        with pytest.raises(ImproperlyConfigured, match="not a non-empty str"):
+            scrud_django.ninja.api(
+                label="factory-documents-not-plain",
+                types=[],
+                routers={"own-docs/": _documenting(_Iri(iri), "name", [True])},
+                ui_types=False,
+            )
+        # The factory, built again, still registers its documents; another
+        # label may serve the IRI through a spec.
+        scrud_django.ninja.api(
+            label=label,
+            types=[],
+            routers={"own-docs/": _documenting(iri, "name", [True])},
+            ui_types=False,
+        )
+        scrud_django.ninja.api(
+            label="factory-documents-spec",
+            types=[_computed_spec_with(iri, "own-docs", "title", "ex")],
+            ui_types=False,
+        )
+    finally:
+        _reset_version(label)
+        _reset_version("factory-documents-spec")
+        _reset_version("factory-documents-not-plain")
 
 
 @pytest.mark.django_db

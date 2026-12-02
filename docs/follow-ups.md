@@ -1755,14 +1755,14 @@ context functions under one IRI (by several API versions, as
 unversioned registrations, which both build: computed registrations of
 one IRI by different labels, or unversioned, are not compared; one
 label's are, `versioned-redeclared-documents`) has one `ResourceType`
-row, whose schema and JSON-LD context are one `Resource` each. Each registration
-(`TypeSpec.register(label=...)`, `ResourceTypeRegistration` with the
-spec's `schema_func` and `context_func`) writes its own documents into
-those Resources (`register_json_file`, which updates them through
-`ResourceRegistration.update_locked`): each worker start rewrites them
-twice, the first registration's documents and then the second's (the
-second one's schema and context win), a new ETag each time, as does
-every re-registration. The `ResourceType` row itself is not
+row, whose schema and JSON-LD context are one `Resource` each. Each
+registration (`TypeSpec.register(label=...)`, `ResourceTypeRegistration`
+with the spec's `schema_func` and `context_func`) writes its own
+documents into those Resources (`register_json_file`, which updates
+them through `ResourceRegistration.update_locked`): each worker start
+rewrites them twice, the first registration's documents and then the
+second's (the second one's schema and context win), a new ETag each
+time, as does every re-registration. The `ResourceType` row itself is not
 rewritten: its foreign keys to those Resources do not change. The JSON
 Schema and JSON-LD document types keep reversion history
 (`uses_reversion`; the computed type itself is always stored with
@@ -1838,17 +1838,26 @@ check: `unrouted` is reported before the reload and not after.
 
 A label's declaration is fixed for the process (its served set, its
 `ApiVersion`, its governance, its types' hooks and its computed types'
-specs are compared, and a different one is `ImproperlyConfigured`). A
-computed type's documents are covered: a later registration of its IRI
-under the same label whose `schema_func`, `context_func` (by
+specs are compared, and a different one is `ImproperlyConfigured`).
+The documents of a type the version serves through a type spec are
+covered. A later registration of a computed type's IRI under the same
+label whose `schema_func`, `context_func` (by
 `registration._same_argument`) or slug differs from the label's earlier
 spec is refused before anything is registered
-(`registration._refuse_other_computed`; through `api()` another slug is
-another served set, which `check_served` refuses first), and the first
-build's documents stay served (`tests/test_versioned_registries.py`,
-`test_a_label_declared_again_with_a_computed_types_other_documents_is_refused`).
-Still open: the documents its own-model
-router factories register (`ApiContext.register_documents`,
+(`registration._refuse_other_computed`; when `api()` built the label
+before, another slug is also another served set, which `check_served`
+refuses first). A router factory registering documents
+(`ApiContext.register_documents`) for a type the version serves through
+a type spec (stored, computed or built-in) is refused, and so is a type
+spec of a type whose documents a factory of the version registered,
+whichever comes first (`registration.claim_router_documents`). A build
+refused either way leaves the documents registered before in place
+(`tests/test_versioned_registries.py`,
+`::test_a_label_declared_again_with_a_computed_types_other_documents_is_refused`,
+`::test_a_router_factory_cannot_register_a_type_specs_documents`,
+`::test_a_type_spec_cannot_take_a_router_factorys_documents`).
+Still open: the documents an own-model router factory registers for its
+own model's type (`ApiContext.register_documents`,
 `core.documents.register_documents`) are not compared: a second URLconf
 declaring the same label alike, whose factory under the same prefix
 registers another schema or context callable for the same IRI, replaces
@@ -3508,7 +3517,10 @@ the other kind is `ImproperlyConfigured` naming the IRI, both
 registrations and both kinds, whoever registers them (two unversioned
 APIs, an unversioned API and a version, two versions), in either order,
 before `api()` registers anything (`check_representations`). Two computed
-registrations of one IRI are not compared (`versioned-computed-row-churn`).
+registrations of one IRI by different labels, or unversioned, are not
+compared (`versioned-computed-row-churn`); one label's are since the
+commit "fix: a label declared again with a computed type's other
+documents is refused" (`versioned-redeclared-documents`).
 `register_type_options` keeps its own rules. A failed unversioned claim
 now withdraws only itself (claims are counted per registrant). Tests in
 `tests/test_versioned_registries.py`:

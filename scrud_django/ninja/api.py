@@ -357,9 +357,17 @@ def api(
     computed type), is ``ImproperlyConfigured`` before anything is
     registered (`scrud_django.registration.check_representations`): its
     one ``ResourceType`` row holds one schema and context, which every API
-    serving it checks writes against. Between unversioned registrations
-    alone, hooks keep `scrud_django.core.types.register_type_options`'
-    rules. An unversioned build that fails after registering its types
+    serving it checks writes against. So is a version's computed type
+    whose ``schema_func``, ``context_func`` or slug differs from the spec
+    this label registered it with before
+    (`scrud_django.registration._refuse_other_computed`): the version's
+    documents of it are its declaration's. An own-model router factory
+    registering documents for a type the version serves through a type
+    spec is ``ImproperlyConfigured`` too
+    (`scrud_django.registration.claim_router_documents`). Between
+    unversioned registrations alone, hooks keep
+    `scrud_django.core.types.register_type_options`' rules. An unversioned
+    build that fails after registering its types
     withdraws their claims, and with them the registrations it left
     pending on a database error (which would write its row on the type's
     next read), so that a corrected one may register another schema or

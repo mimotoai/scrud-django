@@ -1619,6 +1619,10 @@ class _Representation:
 # by API versions alike (`_claiming_representation`).
 _REPRESENTATIONS: dict[str, _Representation] = {}
 _REPRESENTATIONS_LOCK = threading.Lock()
+# The type IRIs whose documents an API version's own-model router factories
+# register (`claim_router_documents`), as (label, IRI) pairs: no type spec
+# of the version may serve them. Guarded by `_REPRESENTATIONS_LOCK`.
+_ROUTER_DOCUMENTS: set[tuple[str, str]] = set()
 
 
 def _registrant(label: str | None, slug: str) -> str:
@@ -1674,11 +1678,22 @@ def _refuse_other_claim(
     registrations of one IRI, by different labels or unversioned, are each
     one's own (follow-up ``versioned-computed-row-churn``); registered
     again for the label `label`, a computed type's spec is compared with
-    the one the label registered it with (`_refuse_other_computed`). An
-    IRI or slug that is not a non-empty plain ``str`` is refused first (`_refuse_names_not_plain`:
-    hashed otherwise, it would miss the claims registered before it). Run
-    holding `_REPRESENTATIONS_LOCK`."""
+    the one the label registered it with (`_refuse_other_computed`). A
+    type whose documents a router factory of the version `label`
+    registered is refused as a spec there (`claim_router_documents`). An
+    IRI or slug that is not a non-empty plain ``str`` is refused first
+    (`_refuse_names_not_plain`: hashed otherwise, it would miss the claims
+    registered before it). Run holding `_REPRESENTATIONS_LOCK`."""
     _refuse_names_not_plain("A registration of a type", iri, slug)
+    if label is not None and (label, iri) in _ROUTER_DOCUMENTS:
+        name = _registrant(label, slug)
+        raise ImproperlyConfigured(
+            f"{name[:1].upper()}{name[1:]} registers a type spec of {iri!r}, "
+            "whose documents a router factory of the version registered "
+            "(ApiContext.register_documents): the version would serve two "
+            "sets of documents for one type. Serve the type through its "
+            "spec or through the own-model router, not both."
+        )
     first = _REPRESENTATIONS.get(iri)
     if first is None:
         return
@@ -1765,6 +1780,53 @@ def _refuse_other_computed(
         "URLconf routing the version. Declare the type alike wherever the "
         "label is built, or give the other declaration a label of its own."
     )
+
+
+@contextmanager
+def claim_router_documents(label: str, iri: str):
+    """Claim the type `iri`'s documents in the API version `label` for an
+    own-model router factory (``ApiContext.register_documents``), for the
+    block registering them: ``ImproperlyConfigured`` when the version
+    serves the type through a type spec (a stored or computed type it
+    registered, whose documents are its spec's; a built-in type, which
+    every version serves), before anything is registered. Claimed, the
+    type is the factory's in the version: a type spec of it registered
+    later for `label` is refused (`_refuse_other_claim`). A claim new to
+    the block is withdrawn when the block raises; the label's are
+    forgotten with it (`_forget_representations`). An IRI that is not a
+    non-empty plain ``str`` is refused first, as a type spec's is
+    (hashed otherwise, it would miss the claims registered before it)."""
+    if type(iri) is not str or not iri:
+        shown = repr(iri) if type(iri) is str else f"a {type(iri).__qualname__}"
+        raise ImproperlyConfigured(
+            f"A router factory of the API version {label!r} registers "
+            f"documents of a type whose IRI is not a non-empty str: {shown}."
+        )
+    with _REPRESENTATIONS_LOCK:
+        entry = _REPRESENTATIONS.get(iri)
+        if (entry is not None and label in entry.registrants) or iri in {
+            built_in.arguments["resource_type_uri"] for built_in in _BUILT_INS.values()
+        }:
+            raise ImproperlyConfigured(
+                f"A router factory of the API version {label!r} registers "
+                f"documents of the type {iri!r}, which the version serves "
+                "through a type spec: its documents are the spec's (a "
+                "computed type's schema_func and context_func, a stored "
+                "type's row), and others would replace them under every "
+                "URLconf routing the version. Register documents only for "
+                "an own-model router's type, or give it a type IRI of its "
+                "own."
+            )
+        key = (label, iri)
+        new = key not in _ROUTER_DOCUMENTS
+        _ROUTER_DOCUMENTS.add(key)
+    try:
+        yield
+    except BaseException:
+        if new:
+            with _REPRESENTATIONS_LOCK:
+                _ROUTER_DOCUMENTS.discard(key)
+        raise
 
 
 def _refuse_other_kind(
@@ -1931,6 +1993,8 @@ def _forget_representations(label: str) -> None:
             entry.computed_specs.pop(label, None)
             if not entry.registrants:
                 del _REPRESENTATIONS[iri]
+        for key in [key for key in _ROUTER_DOCUMENTS if key[0] == label]:
+            _ROUTER_DOCUMENTS.discard(key)
         with _PENDING_LOCK:
             _drop_deferrals(
                 lambda deferral: (

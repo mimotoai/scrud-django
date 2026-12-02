@@ -78,7 +78,8 @@ RESOURCE_ENDPOINT_LIST_NAME = f"{RESOURCE_ENDPOINT_PREFIX}-list"
 def isolate_representations(monkeypatch):
     """The representations and kind claims registered in the process
     (`scrud_django.registration._REPRESENTATIONS`, one per type IRI: a
-    stored type's representation, or a computed type's claim) as they
+    stored type's representation, or a computed type's claim), and the
+    router factories' document claims (`_ROUTER_DOCUMENTS`), as they
     are, for a test registering its own type IRIs with representations
     of its own, test by test: what it registers is forgotten after it."""
     from scrud_django import registration
@@ -95,6 +96,9 @@ def isolate_representations(monkeypatch):
             )
             for iri, entry in registration._REPRESENTATIONS.items()
         },
+    )
+    monkeypatch.setattr(
+        registration, "_ROUTER_DOCUMENTS", set(registration._ROUTER_DOCUMENTS)
     )
 
 
