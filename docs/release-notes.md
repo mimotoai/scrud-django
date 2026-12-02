@@ -434,15 +434,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   field, `compare=False` ones too, its instance state, `vars()` and
   `__slots__` values, so an attribute set from an `InitVar` counts, and the
   instance equal by its own `==`: one with `eq=False` built again is not the
-  same; an `__eq__` that `dataclasses` generated is not called, the fields
-  it compares being compared type-strictly instead, and a field it
-  compares unset is not the same, as it raises; it is still called when
-  `dataclasses.fields` does not answer every field it compares (a
-  `__dataclass_fields__` on a subclass or an instance shadowing them), or
-  when a class of the dataclass's MRO defines its own `__getattribute__`,
-  `__getattr__` or `__class__`, the generic ones of `object` and of the
-  types listed here aside). Instance state counts whatever it
-  holds: a
+  same). Instance state counts whatever it holds: a
   `functools.cached_property` populated on one instance and not on the other
   (or populated with values not the same), or a function built in
   `__post_init__`, makes a value built again not the same, and a version
@@ -490,14 +482,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   whose class a URLconf module executed again defines) is not the same,
   since its class is new. A NaN built again (a distinct `float("nan")` of
   the same sign), directly or inside a plain tuple, list, `deque`, `slice`,
-  as a dict's value, as a dataclass's field or inside a subclass compared
-  without its `==` (a `namedtuple`), and a `float` subclass's NaN built
-  again, are now the same, where `==` said they differed. In 0.18.0 this
-  comparison only decided whether an unversioned registration replacing
-  a type's hooks under the same slug
-  logged its WARNING: that WARNING now also fires for values only `==`
-  called equal (and no longer for such a NaN); what is registered is
-  unchanged. Where this release requires hooks to be the same, the
+  as a dict's value or inside a subclass compared without its `==` (a
+  `namedtuple`), and a `float` subclass's NaN built again, are now the
+  same, where `==` said they differed. In 0.18.0 this comparison only
+  decided whether an unversioned registration replacing a type's hooks
+  under the same slug logged its WARNING: that WARNING now also fires for
+  values only `==` called equal (and no longer for such a NaN); what is
+  registered is unchanged. Where this release requires hooks to be the same, the
   comparison is type-strict and a difference is refused: a version's hooks
   for a stored type against its unversioned registration's, a version
   registering a type again, the one-representation check wherever a version

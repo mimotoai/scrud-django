@@ -1973,14 +1973,10 @@ def test_a_dataclass_whose_equality_raises_is_not_the_same():
     assert not _same_value(first, second)
 
 
-def test_equal_dataclasses_holding_distinct_nans_built_again_are_the_same():
-    # Its generated __eq__, which compares the NaNs with ==, is not called:
-    # the fields are compared type-strictly, a float by its bytes, as in a
-    # tuple.
+def test_equal_dataclasses_holding_distinct_nans_are_not_the_same():
     old, new = _FrozenGuard(float("nan")), _FrozenGuard(float("nan"))
-    assert old != new
-    assert _same_value(old, new)
-    assert _same_value(_FrozenGuard((float("nan"),)), _FrozenGuard((float("nan"),)))
+    assert old != new  # its generated __eq__ compares the NaNs with ==
+    assert not _same_value(old, new)
 
 
 def test_dataclasses_holding_nans_of_other_signs_are_not_the_same():
@@ -2602,38 +2598,6 @@ class _Probe:
         return type(other) is _Probe
 
 
-@dataclasses.dataclass(frozen=True)
-class _Leaf:
-    value: object
-    probe: object
-
-
-def _shared_dataclasses(depth, leaf):
-    """`_Fork`s holding one value twice, `depth` times over (``v = _Fork(v,
-    v)``) around `leaf`."""
-    value = leaf
-    for _ in range(depth):
-        value = _Fork(value, value)
-    return value
-
-
-def test_same_value_compares_shared_dataclasses_once(monkeypatch):
-    # A dataclass's generated __eq__ compares its fields with their own ==,
-    # remembering nothing: 2 ** depth comparisons of the leaf for a
-    # dataclass holding one value twice at every level. `_same_value`
-    # compares the fields type-strictly instead, each pair once.
-    depth = 30
-    probed = [0]
-
-    def build(value):
-        return _shared_dataclasses(depth, _Leaf(value, _Probe(probed, 20 * depth)))
-
-    _counting_same(monkeypatch, 20 * depth)
-    assert _same_value(build(1), build(1))
-    assert not _same_value(build(1), build(True))
-    assert probed[0] <= 2
-
-
 _SharedPair = collections.namedtuple("_SharedPair", "left right")
 
 
@@ -2645,7 +2609,7 @@ def test_same_value_compares_shared_namedtuples_once(monkeypatch):
     probed = [0]
 
     def build(value):
-        shared = _Leaf(value, _Probe(probed, 20 * depth))
+        shared = (value, _Probe(probed, 20 * depth))
         for _ in range(depth):
             shared = _SharedPair(shared, shared)
         return shared
@@ -2777,98 +2741,6 @@ def test_a_deque_or_chain_map_subclass_is_compared_by_its_equality_too(outside, 
 def test_a_deque_or_chain_map_subclass_built_again_alike_is_the_same():
     assert _same_value(_OutsideDeque([1]), _OutsideDeque([1]))
     assert _same_value(_PlainChainMap({"k": 1}), _PlainChainMap({"k": 1}))
-
-
-@dataclasses.dataclass
-class _RoleBase:
-    role: object
-
-
-class _OutsideRole(_RoleBase):
-    """A dataclass subclass keeping its field outside the object, behind a
-    property, so that its instance state does not show it."""
-
-    @property
-    def role(self):
-        return _OUTSIDE[id(self)]
-
-    @role.setter
-    def role(self, value):
-        _OUTSIDE[id(self)] = value
-
-
-class _ClassShadowedFields(_OutsideRole):
-    __dataclass_fields__ = {}
-
-
-class _InstanceShadowedFields(_OutsideRole):
-    def __init__(self, role):
-        super().__init__(role)
-        self.__dict__["__dataclass_fields__"] = {}
-
-
-@pytest.mark.parametrize(
-    "cls", [_ClassShadowedFields, _InstanceShadowedFields], ids=["class", "instance"]
-)
-def test_a_dataclass_whose_fields_are_shadowed_is_compared_by_its_equality(
-    outside, cls
-):
-    # `dataclasses.fields` answers none: the fields its generated __eq__
-    # compares are not compared type-strictly, so that __eq__ is called.
-    assert not _same_value(cls("admin"), cls("anyone"))
-    assert _same_value(cls("admin"), cls("admin"))
-
-
-@dataclasses.dataclass(frozen=True)
-class _NeverEqual:
-    value: object
-
-    def __eq__(self, other):
-        return False
-
-    __hash__ = object.__hash__
-
-
-@dataclasses.dataclass(frozen=True)
-class _EqualParent:
-    first: object
-
-
-@dataclasses.dataclass(frozen=True, eq=False)
-class _InheritedEqualChild(_EqualParent):
-    second: object = 0
-
-
-def test_a_dataclass_with_an_equality_of_its_own_is_still_compared_by_it():
-    assert _NeverEqual(1) != _NeverEqual(1)
-    assert not _same_value(_NeverEqual(1), _NeverEqual(1))
-
-
-def test_a_dataclass_inheriting_a_generated_equality_is_compared_by_its_fields():
-    # `eq=False` keeps the parent's generated __eq__, which compares the
-    # parent's fields only: `_same_value` compares every field instead.
-    assert _InheritedEqualChild(1, 2) == _InheritedEqualChild(1, 3)
-    assert _same_value(_InheritedEqualChild(1, 2), _InheritedEqualChild(1, 2))
-    assert not _same_value(_InheritedEqualChild(1, 1), _InheritedEqualChild(1, True))
-    assert not _same_value(_InheritedEqualChild(1, 2), _InheritedEqualChild(True, 2))
-
-
-@dataclasses.dataclass(frozen=True)
-class _AnsweringOtherwise:
-    """A dataclass whose attribute reads answer another value than it
-    holds: a NaN built afresh, which its generated __eq__ reads."""
-
-    value: object
-
-    def __getattribute__(self, name):
-        if name == "value":
-            return float("nan")
-        return object.__getattribute__(self, name)
-
-
-def test_a_dataclass_hooking_attribute_reads_is_compared_by_its_equality():
-    assert _AnsweringOtherwise(1) != _AnsweringOtherwise(1)
-    assert not _same_value(_AnsweringOtherwise(1), _AnsweringOtherwise(1))
 
 
 def _partial_factory(value):

@@ -403,22 +403,13 @@ def _same_value(old, new) -> bool:
     state its ``__eq__`` does not read (follow-up
     ``same-value-equality-fallback``).
 
-    A dataclass whose ``__eq__`` is the one ``dataclasses`` generated
-    (`_generated_equality`, which says when), and whose fields
-    ``dataclasses.fields`` answers are every one that ``__eq__`` compares
-    (`_unshadowed_fields`: no ``__dataclass_fields__`` shadows them), is
-    compared by its fields and instance state without it: its fields' own ``==``, which it calls,
-    remembers nothing and costs exponential time on shared values. A field
-    it compares unset is still not the same (its ``==`` raises); a field
-    holding a NaN built again (the same bytes) is the same, as inside a
-    tuple, though that ``==`` does not call it equal. A subclass of a type
-    it looks inside whose ``__eq__`` is that type's own (`_base_equality`:
-    a ``namedtuple``; not a ``deque`` or ``ChainMap`` subclass, whose
-    type's ``==`` reads through methods it may override) is compared
-    without it too, by what it holds, read
-    through that type, and by its instance state; a NaN built again inside
-    one, or a ``float`` subclass's, is then the same. A class's own
-    ``__eq__`` of any other kind (a ``Counter``'s) is called.
+    A subclass of a type it looks inside whose ``__eq__`` is that type's
+    own (`_base_equality`: a ``namedtuple``; not a ``deque`` or
+    ``ChainMap`` subclass, whose type's ``==`` reads through methods it may
+    override) is compared without it, by what it holds, read through that
+    type, and by its instance state; a NaN built again inside one, or a
+    ``float`` subclass's, is then the same. A class's own ``__eq__`` of any
+    other kind (a ``Counter``'s, a dataclass's) is called.
 
     Within one call, a pair of values found the same is not compared again
     (`_SAME_PAIRS`), so nested and shared values (a dataclass's fields and
@@ -464,15 +455,16 @@ def _same(old, new) -> bool:
         )
     dataclass = dataclasses.is_dataclass(cls) and not issubclass(cls, type)
     subclass = issubclass(cls, (*_STRUCTURAL, SimpleNamespace)) and cls not in _EXACT
-    owner = _generated_equality(cls) if dataclass and not subclass else None
-    generated = owner is not None and _unshadowed_fields(old, new, owner)
     inherited = subclass and _base_equality(cls)
     if dataclass or subclass:
-        # Its own equality (but a generated one, or its base type's), every
-        # field, then its instance state (below).
-        if not (generated or inherited) and not _equal(old, new):
+        # Its own equality (but its base type's), every field, then its
+        # instance state (below).
+        if not inherited and not _equal(old, new):
             return False
-        if dataclass and not _same_fields(old, new, generated=generated):
+        if dataclass and not all(
+            _same_value(_field(old, f.name), _field(new, f.name))
+            for f in dataclasses.fields(old)
+        ):
             return False
     if dataclass or subclass or issubclass(cls, _STATEFUL):
         if not _same_state(old, new):
@@ -483,23 +475,8 @@ def _same(old, new) -> bool:
     return _same_held(old, new)
 
 
-def _same_fields(old, new, *, generated) -> bool:
-    """Whether two dataclasses' fields, every one ``dataclasses.fields``
-    answers (``compare=False`` ones too), are the same type-strictly. When
-    their generated ``__eq__`` is not called (`generated`, only when those
-    are its fields: `_unshadowed_fields`), a field it compares unset in
-    either is not the same, as that ``__eq__`` raises reading it."""
-    for f in dataclasses.fields(old):
-        old_value, new_value = _field(old, f.name), _field(new, f.name)
-        if generated and f.compare and (old_value is _EMPTY or new_value is _EMPTY):
-            return False
-        if not _same_value(old_value, new_value):
-            return False
-    return True
-
-
 # Class attributes through which a class answers attribute reads (the ones
-# a generated ``__eq__`` makes) otherwise than from its instance state.
+# its base type's ``==`` could make) otherwise than from its instance state.
 _ATTRIBUTE_HOOKS = ("__getattribute__", "__getattr__", "__class__")
 
 
@@ -532,69 +509,6 @@ def _base_equality(cls) -> bool:
         if "__eq__" in _CLASS_DICT(base):
             return False
     return False
-
-
-def _generated_equality(cls):
-    """The class whose ``__eq__``, the one that applies to `cls`, is the
-    one ``dataclasses`` generated, read past any metaclass, else ``None``:
-    the first class of its MRO defining ``__eq__`` itself, when that class
-    has its own ``__dataclass_params__`` with ``eq`` true and the
-    ``__eq__`` is a plain function named ``<that class's
-    __qualname__>.__eq__`` whose code was executed from a string (as
-    ``dataclasses`` builds its methods on 3.11 to 3.13). ``None`` when it
-    hooks attribute reads (`_hooks_attribute_reads`): the values that
-    ``__eq__`` reads may then not be the fields'."""
-    if _hooks_attribute_reads(cls):
-        return None
-    for base in _CLASS_MRO(cls):
-        attributes = _CLASS_DICT(base)
-        if "__eq__" in attributes:
-            found = attributes["__eq__"]
-            params = attributes.get("__dataclass_params__")
-            generated = (
-                params is not None
-                and getattr(params, "eq", False) is True
-                and type(found) is FunctionType
-                and found.__qualname__ == f"{_CLASS_QUALNAME(base)}.__eq__"
-                and found.__code__.co_filename == "<string>"
-            )
-            return base if generated else None
-    return None
-
-
-def _unshadowed_fields(old, new, owner) -> bool:
-    """Whether ``dataclasses.fields`` answers, for both values, every field
-    the generated ``__eq__`` of `owner` compares, so that `_same_fields`
-    compares them in its stead: neither value's instance ``__dict__``
-    holds a ``__dataclass_fields__`` (nor is hidden), the first class of
-    their MRO holding one is `owner` or a dataclass of its own (its own
-    ``__dataclass_params__``) holding each of `owner`'s fields (the same
-    objects), both plain dicts, and the fields ``dataclasses.fields``
-    answers are that class's. Otherwise that ``__eq__`` is called."""
-    for value in (old, new):
-        state = _instance_dict(value)
-        if state is _UNREADABLE or (
-            state is not _EMPTY
-            and (type(state) is not dict or "__dataclass_fields__" in state)
-        ):
-            return False
-    for source in _CLASS_MRO(type(old)):
-        attributes = _CLASS_DICT(source)
-        if "__dataclass_fields__" in attributes:
-            break
-    else:
-        return False
-    if source is not owner and "__dataclass_params__" not in attributes:
-        return False
-    fields = attributes["__dataclass_fields__"]
-    compared = _CLASS_DICT(owner).get("__dataclass_fields__")
-    if type(fields) is not dict or type(compared) is not dict:
-        return False
-    return all(fields.get(name) is f for name, f in compared.items()) and all(
-        fields.get(f.name) is f
-        for value in (old, new)
-        for f in dataclasses.fields(value)
-    )
 
 
 def _same_held(old, new) -> bool:
@@ -672,7 +586,6 @@ _UNREADABLE = object()
 _CLASS_DICT = type.__dict__["__dict__"].__get__
 _CLASS_MRO = type.__dict__["__mro__"].__get__
 _CLASS_NAME = type.__dict__["__name__"].__get__
-_CLASS_QUALNAME = type.__dict__["__qualname__"].__get__
 _DICT_OFFSET = type.__dict__["__dictoffset__"].__get__
 _STATE_DESCRIPTORS = (GetSetDescriptorType, MemberDescriptorType)
 # Built-in classes whose own member descriptors hold what `_same_value`
