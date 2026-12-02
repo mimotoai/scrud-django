@@ -24,6 +24,7 @@ from django.utils import timezone
 from scrud_django import services
 from scrud_django.core.types import (
     TypeOptions,
+    _partial_parts,
     _same_hook_code,
     _same_hooks,
     _same_value,
@@ -1519,13 +1520,14 @@ _ABSENT = object()
 
 def _same_argument(value, other) -> bool:
     """Whether two arguments a type is stored with are one. Functions are
-    one by `_same_hook_code`; two ``functools.partial`` objects, when their
-    functions are one by these rules (``functools.partial(SCHEMA.copy)``
-    built again is the same) and their arguments and keywords are the
-    same type-strictly (`_same_value`: a URLconf imported again builds
-    equal partials; arguments referring to themselves, or whose comparison
-    raises, are not the same);
-    any other callable object, a built-in method
+    one by `_same_hook_code`; two ``functools.partial`` objects of one
+    type, when their functions are one by these rules
+    (``functools.partial(SCHEMA.copy)`` built again is the same) and their
+    arguments and keywords, read through the ``partial`` type
+    (`_partial_parts`), are the same type-strictly (`_same_value`: a
+    URLconf imported again builds equal partials; arguments referring to
+    themselves, or whose comparison raises, are not the same); any other
+    callable object, a built-in method
     (``SCHEMA.copy``: the same method of the same object, by Python's
     ``==``) included, when it is of the same type and equal by its own
     ``__eq__`` (an object with none, built again, is another
@@ -1547,13 +1549,17 @@ def _compared_argument(value, other) -> bool:
         return False
     if not callable(value):
         return bool(value == other)
-    if isinstance(value, functools.partial) or isinstance(other, functools.partial):
+    if issubclass(type(value), functools.partial) or issubclass(
+        type(other), functools.partial
+    ):
         if type(value) is not type(other):
             return False
-        return (
-            _same_argument(value.func, other.func)
-            and _same_value(value.args, other.args)
-            and _same_value(value.keywords, other.keywords)
+        (func, *arguments), (other_func, *other_arguments) = (
+            _partial_parts(value),
+            _partial_parts(other),
+        )
+        return _same_argument(func, other_func) and _same_value(
+            arguments, other_arguments
         )
     if _same_hook_code(value, other):
         return True

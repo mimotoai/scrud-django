@@ -180,7 +180,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   built again alike (a URLconf imported again), is the same, and so is a
   `functools.partial` whose function is the same by these rules
   (`functools.partial(SCHEMA.copy)` built again) and whose arguments
-  and keywords are the same type-strictly, a built-in method that is the
+  and keywords (read through the `partial` type, not a subclass's own
+  properties) are the same type-strictly, a built-in method that is the
   same method of the same object (`SCHEMA.copy`), or a callable object of the
   same type that is equal by its own `__eq__` (one without an `__eq__`,
   built again, is another representation); two separately written
@@ -481,11 +482,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   under different slugs still need the very same hook objects, as in 0.18.0.
   Comparing two sets of hooks never raises: an option compared with `==`
   whose comparison raises (a `content_filter` that is no bool, with such an
-  `__eq__`), or a hook whose code cannot be read or is no code object (a
-  callable object answering a `__code__` of its own), makes them other
-  hooks, so an unversioned registration under the same slug replaces them
-  with the WARNING and a version refuses them (0.18.0 raised such a
-  `content_filter`'s error out of the unversioned registration).
+  `__eq__`), or a hook whose code cannot be read, makes them other hooks, so
+  an unversioned registration under the same slug replaces them with the
+  WARNING and a version refuses them (0.18.0 raised such a
+  `content_filter`'s error out of the unversioned registration). Code is
+  compared only for a plain function (itself, or wrapped in a bound method,
+  `staticmethod` or `classmethod`): any other hook, a callable object
+  answering a `__code__` of its own included, is one only with itself; a
+  `defaultdict` factory that is a `functools.partial` is read through the
+  `partial` type, not a subclass's own properties.
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).

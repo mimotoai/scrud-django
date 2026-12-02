@@ -38,10 +38,11 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import (
-    CodeType,
+    FunctionType,
     GetSetDescriptorType,
     MappingProxyType,
     MemberDescriptorType,
+    MethodType,
     SimpleNamespace,
 )
 from typing import Any, Protocol
@@ -650,18 +651,36 @@ def _same_factory(old, new) -> bool:
     """Whether two ``defaultdict`` factories are one: as hooks are
     (`_same_hook_code`: by name, closure, defaults and code), or two
     ``functools.partial`` objects of one type by their functions so and
-    their arguments, keywords and attributes (`_same_value`)."""
+    their arguments, keywords (`_partial_parts`) and attributes
+    (`_same_value`)."""
     if old is new:
         return True
-    if isinstance(old, functools.partial) or isinstance(new, functools.partial):
+    if issubclass(type(old), functools.partial) or issubclass(
+        type(new), functools.partial
+    ):
+        if type(old) is not type(new):
+            return False
+        (old_func, *old_arguments), (new_func, *new_arguments) = (
+            _partial_parts(old),
+            _partial_parts(new),
+        )
         return (
-            type(old) is type(new)
-            and _same_factory(old.func, new.func)
-            and _same_value(old.args, new.args)
-            and _same_value(old.keywords, new.keywords)
+            _same_factory(old_func, new_func)
+            and _same_value(old_arguments, new_arguments)
             and _same_state(old, new)
         )
     return _same_hook_code(old, new)
+
+
+def _partial_parts(value) -> tuple:
+    """A ``functools.partial``'s function, arguments and keywords, read
+    through the ``partial`` type (not through properties a subclass of it
+    defines)."""
+    return (
+        functools.partial.func.__get__(value),
+        functools.partial.args.__get__(value),
+        functools.partial.keywords.__get__(value),
+    )
 
 
 def _equal(old, new) -> bool:
@@ -797,25 +816,34 @@ def _same_hook_code(old, new) -> bool:
     default to (a bound method's by its object too), and by their code
     (`_same_hook_values`, and equal code objects): a URLconf imported again
     builds new, equal closures, while two functions of one name (two
-    lambdas) are not one hook. A hook with no code (a callable object, a
-    ``functools.partial``, a built-in) is one only with itself, as is one
-    whose ``__code__`` is no code object (a callable object answering one
-    of its own, which is never compared) or cannot be read (its lookup
-    raising). It never raises."""
+    lambdas) are not one hook. Code is compared only for a plain function
+    (`_hook_function`: a ``types.FunctionType``, itself or wrapped in a
+    bound method, ``staticmethod`` or ``classmethod``); any other hook (a
+    callable object, whatever ``__code__`` it answers, a
+    ``functools.partial``, a built-in) is one only with itself. It raises
+    no ``Exception``: one raised while comparing means not the same."""
     if old is new:
         return True
     if not _same_hook_values(old, new):
         return False
     try:
-        old_code = getattr(getattr(old, "__func__", old), "__code__", None)
-        new_code = getattr(getattr(new, "__func__", new), "__code__", None)
+        old_function, new_function = _hook_function(old), _hook_function(new)
         return (
-            type(old_code) is CodeType
-            and type(new_code) is CodeType
-            and bool(old_code == new_code)
+            old_function is not None
+            and new_function is not None
+            and old_function.__code__ == new_function.__code__
         )
-    except Exception:  # an exotic __getattr__: not the same
+    except Exception:  # an exotic hook: not the same
         return False
+
+
+def _hook_function(hook):
+    """The plain function a hook is (``types.FunctionType``), or wraps as a
+    bound method, ``staticmethod`` or ``classmethod`` (read through that
+    type's ``__func__``), else ``None``."""
+    if type(hook) in (MethodType, staticmethod, classmethod):
+        hook = type(hook).__func__.__get__(hook)
+    return hook if type(hook) is FunctionType else None
 
 
 def _stored(options: TypeOptions) -> bool:

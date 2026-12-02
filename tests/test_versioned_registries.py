@@ -2897,6 +2897,77 @@ def test_a_chain_map_with_attributes_built_again_alike_is_the_same():
     assert _same_value(_proxy_of(build()), _proxy_of(build()))
 
 
+class _CodeFakingHook:
+    """A callable object that answers a function's name (`__getattr__`)
+    and carries a real code object as a class attribute ``__code__``."""
+
+    __code__ = (lambda request, resource_type, body, context: True).__code__
+
+    def __init__(self, allowed):
+        self.allowed = allowed
+
+    def __getattr__(self, name):
+        if name == "__qualname__":
+            return "_CodeFakingHook"
+        raise AttributeError(name)
+
+    def __call__(self, request, resource_type, body, context):
+        return self.allowed
+
+
+def test_a_callable_object_with_a_code_attribute_is_one_hook_only_with_itself():
+    old, new = _CodeFakingHook(1), _CodeFakingHook(True)
+    assert not types._same_hook_code(old, new)
+    assert not types._same_hook_code(new, old)
+    assert types._same_hook_code(old, old)
+    assert not registration._same_argument(old, new)
+
+
+class _MaskedPartial(functools.partial):
+    """A partial whose ``func``, ``args`` and ``keywords`` properties hide
+    what it calls."""
+
+    func = property(lambda self: dict)
+    args = property(lambda self: ())
+    keywords = property(lambda self: {})
+
+
+def _masked_lambda(flag):
+    return _MaskedPartial((lambda: True) if flag else (lambda: False))
+
+
+def _allow_all(*args, **kwargs):
+    return True
+
+
+def _allow_none(*args, **kwargs):
+    return False
+
+
+def test_a_partial_subclass_is_read_through_the_partial_type():
+    assert not _same_value(
+        collections.defaultdict(_masked_lambda(True)),
+        collections.defaultdict(_masked_lambda(False)),
+    )
+    assert not registration._same_argument(
+        _MaskedPartial(_allow_all), _MaskedPartial(_allow_none)
+    )
+    assert not registration._same_argument(
+        _MaskedPartial(_allow_all, 1), _MaskedPartial(_allow_all, True)
+    )
+    assert not registration._same_argument(
+        _MaskedPartial(_allow_all, x=1), _MaskedPartial(_allow_all, x=True)
+    )
+    # Built again alike, it is the same.
+    assert _same_value(
+        collections.defaultdict(_masked_lambda(True)),
+        collections.defaultdict(_masked_lambda(True)),
+    )
+    assert registration._same_argument(
+        _MaskedPartial(_allow_all, int("1000")), _MaskedPartial(_allow_all, int("1000"))
+    )
+
+
 def _either_lambda(flag):
     return collections.defaultdict((lambda: True) if flag else (lambda: False))
 
