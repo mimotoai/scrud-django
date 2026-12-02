@@ -2843,6 +2843,26 @@ def _create_ticket(values):
 @pytest.mark.django_db
 @VERSIONED
 @KEY_NAMES
+@pytest.mark.parametrize("form", ["uuid", "text"])
+def test_a_create_naming_a_stored_uuid_key_is_refused(
+    served, ticket_received, key, form
+):
+    # A plain model (no ancestor) with a client-suppliable primary key: the
+    # lookup of the model's own row gives the 400 before the save, whose
+    # insert would otherwise fail on the unique key (a 500).
+    stored = _mine_ticket()
+    before = _tickets()
+    value = stored.pk if form == "uuid" else str(stored.pk)
+    with pytest.raises(RequestFieldsInvalidError) as refused:
+        _create_ticket({key: value, "title": "t", "rbac_context": "a"})
+    _refused(refused.value, key, _STORED_KEY_MESSAGE)
+    assert _tickets() == before
+    assert ticket_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+@KEY_NAMES
 def test_a_create_naming_a_defaulted_key_none_creates(
     served, ticket_received, caplog, key
 ):

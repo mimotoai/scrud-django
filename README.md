@@ -596,8 +596,9 @@ def destroy_article(request, pk: str, obj):
   that row, and when none is the row is created. The lookup takes no
   lock, and only gives the friendlier 400: a row a concurrent write
   stores with the key after it is caught by the check after `save`
-  below (the model's own row only), or by the database's unique
-  constraint (the insert fails). A composite primary key (Django 5.2's
+  below (the model's own row only: an ancestor's is the follow-up
+  `checked-create-mti-parent-race`), or by the database's unique
+  constraint (the insert fails: a clash on the model's own table). A composite primary key (Django 5.2's
   `CompositePrimaryKey`) named as `pk` (a tuple) is named and looked up
   like any key the client chooses (untested); a create naming a stored
   one by its member fields (`a` and `b` of `CompositePrimaryKey("a",
@@ -619,7 +620,11 @@ def destroy_article(request, pk: str, obj):
   own `save()` derives its natural key (from other fields, say) should
   have the route put that key in `values`, so that a clash with a stored
   row is the client's 400 rather than the 500 of a save that updated a
-  row no key named. That check sees the workflow model's own row only:
+  row no key named. A database router that picks the alias from the
+  instance (`db_for_write(model, instance=obj)`) gets `CheckedBodyMismatch`
+  on every create: the workflow checks the save against
+  `router.db_for_write(model)`, so a save elsewhere fails closed (nothing
+  is written wrongly). That check sees the workflow model's own row only:
   when a multi-table child is saved, Django updates or inserts each
   ancestor's row without a signal of its own, so a save that writes onto
   a stored ancestor row is not seen. Never let a `save`, a create's or

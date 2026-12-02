@@ -2169,7 +2169,7 @@ blocks another transaction's insert of that key until the checked
 create commits, on the ancestor tables it looks up too: a possible
 partial fix on that configuration only (two such checked creates of one
 key would deadlock, and one be rolled back). A reviewer's
-suggestion for creates: on Django 5.2, `save(force_insert=(Model,
+suggestion for creates: on Django 5.0 or later, `save(force_insert=(Model,
 *parents))` forces an INSERT on every table of the chain, so an
 existing ancestor row fails the insert (its unique key) instead of being
 updated. A create save the library owns (`save=None` meaning
