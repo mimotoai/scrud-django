@@ -66,7 +66,7 @@ from scrud_django.core.versions import (
     version_for_namespace,
     versions,
 )
-from scrud_django.models import ResourceType
+from scrud_django.models import Resource, ResourceType
 from scrud_django.ninja.api import _reset_version
 from scrud_django.ninja.versions import representation_conflicts
 
@@ -6097,6 +6097,38 @@ def test_a_failed_versions_pending_registration_does_not_revert_a_corrected_one(
         assert _stored_required(iri) == ["title"]
     finally:
         _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_versions_pending_built_in_registration_is_retried_by_its_slug(
+    isolated_pending, monkeypatch, django_capture_on_commit_callbacks
+):
+    """A version registers a built-in type while the database is
+    unreachable: its registration is pending by IRI, and the type's first
+    read in the version, by its slug (a collection document's, a UI page's),
+    registers it rather than answer 404."""
+    (spec,) = [
+        spec
+        for spec in registration.built_in_type_specs()
+        if spec.slug == "workflow-policies"
+    ]
+    iri = spec.resource_type_uri
+    # The retry registers it again (force): its module-level cache is
+    # restored after the test, with the row the test's rollback restores.
+    for name in ("WORKFLOW_POLICY_RESOURCE_TYPE_", "WORKFLOW_POLICY_REGISTRATION_"):
+        monkeypatch.setattr(registration, name, getattr(registration, name))
+    # Not stored yet (in the test's transaction): its policies, then its row.
+    Resource.objects.filter(resource_type__type_uri=iri).delete()
+    ResourceType.objects.filter(type_uri=iri).delete()
+    _deferring_rows_of(monkeypatch, iri)
+    spec.register(urls_func=lambda s: [s], label="r1")
+    assert list(registration._PENDING_IRIS) == [iri]
+    assert not ResourceType.objects.filter(type_uri=iri).exists()
+    with serving_as("r1"), django_capture_on_commit_callbacks(execute=True):
+        registered = registration.get_resource_type_for("workflow-policies")
+    assert registered.type_uri == iri
+    assert ResourceType.objects.filter(type_uri=iri).exists()
+    assert iri not in registration._PENDING_IRIS
 
 
 @pytest.mark.django_db

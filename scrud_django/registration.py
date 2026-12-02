@@ -182,7 +182,9 @@ def get_resource_type_for(slug, using=None):
 
     A type whose registration is pending (`register_or_defer`: it failed with
     a database error when its routes were built) is registered first
-    (`retry_registration`), and that registration's error raised if it fails
+    (`retry_registration`; a version's, pending by IRI, as
+    `get_resource_type_for_iri` retries it, a built-in type's read by its
+    slug included), and that registration's error raised if it fails
     again.
 
     Run as an API version (`scrud_django.core.versions.serving_label`: the
@@ -212,6 +214,11 @@ def get_resource_type_for(slug, using=None):
         if found is None:
             raise Http404("No ResourceType matches the given query.")
         return found
+    built_in = _BUILT_INS.get(slug) if label is not None else None
+    if built_in is not None:
+        # A version's registration of a built-in type is pending by its IRI
+        # (`register_or_defer` with a label), not by its slug.
+        retry_registration_of(built_in.arguments["resource_type_uri"])
     retry_registration(slug)
     queryset = latest_revision_first(ResourceType.objects.filter(slug=slug))
     if using is not None:

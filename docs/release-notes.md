@@ -288,6 +288,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   built-in type `TypeOptions()`, and raises `LookupError` only for another
   type IRI that neither the version nor any unversioned API registered
   (its routing answers 404 first), never answering with no hooks.
+  A version's registration that hit a database error (the database
+  unreachable when the URLconf was imported) is pending by the type's
+  IRI, and the type's next read in the version registers it, a built-in
+  type's read by its slug included.
   A label's declaration is fixed for the process: building it again with
   another served set (its types' IRIs by slug, its routers' prefixes) is
   `ImproperlyConfigured` before anything is registered, and built again
