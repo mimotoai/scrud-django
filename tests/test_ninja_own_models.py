@@ -680,6 +680,22 @@ def test_check_stored_runs_on_the_locked_row_before_the_write(reported):
     assert reported == []
 
 
+@pytest.mark.parametrize("method", ["put", "delete"])
+def test_the_routers_stored_check_refuses_any_reserved_context(method):
+    # tests.own_models' stored_check (the README's) refuses, as
+    # ModelWorkflow's own object check does, a row any of whose contexts
+    # (contexts_for's: here object_contexts reading an rbac_contexts
+    # attribute) is reserved, even to a superuser the object check would
+    # allow (it drops reserved contexts).
+    article = draft_in_a()
+    request = put_request(UserFactory(is_staff=True, is_superuser=True), method)
+    check = own_models().stored_check(request)
+    check(article)  # The control: allowed in "a".
+    article.rbac_contexts = ["a", "__reserved"]
+    with pytest.raises(access.ObjectNotFound):
+        check(article)
+
+
 def test_a_create_with_a_stored_check_is_a_type_error(calls, reported):
     # A create has no stored row to run check_stored on: a route passing
     # its object check to a create meant it to run, so the call is refused

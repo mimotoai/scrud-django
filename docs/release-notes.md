@@ -350,8 +350,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   the same errors untranslated. An update's or delete's object check reads
   the row as stored, read again and locked in the write's transaction, never
   the instance the route passes, which it may have changed or read before
-  another write moved the row. A call refused before the save or delete (a
-  404 for a row the user may not read included) leaves that instance as
+  another write moved the row. A row in a reserved context, by its
+  `rbac_context` column or by any context its `contexts_for` gives (one a
+  relation gives included), is `ObjectNotFound` to every user, a superuser
+  included, and is neither saved nor deleted; the README's own-model
+  router's `stored_check` refuses it the same way. A call refused before
+  the save or delete (a 404 for a row the user may not read included)
+  leaves that instance as
   passed; one refused after it (scoped-rbac's post-save check,
   `CheckedBodyMismatch`) is rolled back in the database but not on the
   instance. They evaluate no

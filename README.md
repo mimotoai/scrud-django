@@ -423,15 +423,15 @@ def stored_check(request):
     permission = Permission(access.action_iri_for(request.method), ARTICLE)
 
     def check(stored):
-        if access.stored_in_reserved_context(stored):
+        contexts = contexts_of(ARTICLE_WORKFLOW.contexts_for, stored)
+        # A row in a reserved context is missing, even to a superuser: its
+        # column, or any of its contexts (the object check drops those).
+        if access.stored_in_reserved_context(stored) or any(
+            access.is_reserved_context(context) for context in contexts
+        ):
             raise access.ObjectNotFound()
         with ARTICLE_WORKFLOW.covering(request, item=True):
-            access.check_object_access(
-                request,
-                permission,
-                stored,
-                contexts_of(ARTICLE_WORKFLOW.contexts_for, stored),
-            )
+            access.check_object_access(request, permission, stored, contexts)
 
     return check
 
@@ -1495,7 +1495,9 @@ def legacy_posts(workflow):
   the legacy routes do.
 * **The errors**, raised untranslated, with nothing saved or sent:
   * an RBAC refusal: `scoped_rbac.access.AccessDenied` (403); a row the
-    user may not read, or that another request deleted meanwhile, is
+    user may not read, one in a reserved context (its `rbac_context`
+    column, or any context `contexts_for` gives, a superuser included) or
+    one another request deleted meanwhile, is
     `scoped_rbac.access.ObjectNotFound` (404), and a body naming a
     reserved context `scoped_rbac.access.ReservedContext`, and a list
     `rbac_context` holding an array or object

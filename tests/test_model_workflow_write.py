@@ -579,6 +579,35 @@ def _item_policies():
 
 @pytest.mark.django_db
 @VERSIONED
+def test_a_superuser_cannot_write_or_delete_a_row_whose_relation_is_reserved(
+    served, item_workflow, item_received
+):
+    """The reserved-context guard reads the contexts ``contexts_for`` gives,
+    not only the row's own column: an item of a checklist stored in a
+    reserved context (which only an ORM or admin write can store) is
+    missing to a superuser's write and delete, as a column-contexted row
+    is, and nothing is saved, deleted or sent."""
+    from .models import ChecklistItem
+
+    superuser = UserFactory(is_staff=True, is_superuser=True)
+    item = _item_in("__reserved")
+    obj = ChecklistItem.objects.get(pk=item.pk)
+    values = {"title": "edited"}
+    with pytest.raises(access.ObjectNotFound):
+        item_workflow.write(
+            _request(superuser, "post"),
+            instance=obj,
+            values=values,
+            save=_updater(obj, values),
+        )
+    with pytest.raises(access.ObjectNotFound):
+        item_workflow.delete(_request(superuser, "delete"), instance=obj)
+    assert ChecklistItem.objects.get(pk=item.pk).title == "t"
+    assert item_received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
 @PARENTS
 def test_a_write_and_delete_of_a_relation_contexted_row_are_allowed_where_it_is(
     served, item_workflow, item_received, prepare

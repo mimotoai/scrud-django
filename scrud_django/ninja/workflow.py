@@ -1159,10 +1159,13 @@ class ModelWorkflow:
         ``scoped_rbac.ninja.rbac_load`` makes it after its lookup, for
         `_save_checked` and `_delete_checked` to run on the row they have
         read again and locked, in the write's transaction:
-        ``access.ObjectNotFound`` for a row in a reserved context, else
-        ``access.check_object_access`` in its contexts (the governing
-        ``contexts_for``, read through ``core.transitions.contexts_of``: one
-        that is no ``str`` is a ``TypeError``), inside `covering`."""
+        ``access.ObjectNotFound`` for a row in a reserved context (its
+        ``rbac_context`` column, or any of its contexts, the governing
+        ``contexts_for``'s, so a row whose contexts come from a relation in
+        one is missing too, even to a superuser), else
+        ``access.check_object_access`` in its contexts (read through
+        ``core.transitions.contexts_of``: one that is no ``str`` is a
+        ``TypeError``), inside `covering`."""
         permission = self._permission(request)
 
         def check(stored: Model) -> None:
@@ -1172,6 +1175,11 @@ class ModelWorkflow:
             # Read as the workflow check reads them (contexts_of): a
             # non-str context is a TypeError, never a check without it.
             contexts = contexts_of(contexts_for, stored)
+            # The object check drops reserved contexts (usable_contexts), so
+            # a superuser would be allowed on a row with no other: refuse it
+            # here, as the column's reserved context is.
+            if any(access.is_reserved_context(context) for context in contexts):
+                raise access.ObjectNotFound()
             with self.covering(request, item=True):
                 access.check_object_access(request, permission, stored, contexts)
 

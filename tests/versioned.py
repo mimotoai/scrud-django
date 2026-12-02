@@ -337,15 +337,13 @@ def _read_router(
         permission = Permission(access.action_iri_for(request.method), iri)
 
         def check(stored):
-            if access.stored_in_reserved_context(stored):
+            contexts = contexts_of(workflow.contexts_for, stored)
+            if access.stored_in_reserved_context(stored) or any(
+                access.is_reserved_context(context) for context in contexts
+            ):
                 raise access.ObjectNotFound()
             with workflow.covering(request, item=True):
-                access.check_object_access(
-                    request,
-                    permission,
-                    stored,
-                    contexts_of(workflow.contexts_for, stored),
-                )
+                access.check_object_access(request, permission, stored, contexts)
 
         return check
 
