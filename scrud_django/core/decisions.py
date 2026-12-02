@@ -7,8 +7,9 @@ superuser's override of a policy that refuses it (`override_transition`).
 A `WorkflowDecision` is what a workflow check decided about one write, as
 immutable data: it holds snapshots of the stored and proposed content, so that
 it describes the write as checked however the caller changes them later. This
-module imports only `scrud_django.workflow`, `scrud_django.exceptions` and the
-standard library: `core.workflow` and `core.transitions` import it.
+module imports only `scrud_django.workflow`, `scrud_django.exceptions`,
+`scrud_django.core.versions` (which imports no scrud module) and the standard
+library: `core.workflow` and `core.transitions` import it.
 
 A checked write's decision reaches the save that writes it through
 `applying` (`core.writes.save_checked` runs the save in it) and
@@ -24,6 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
+from scrud_django.core.versions import check_api_label
 from scrud_django.exceptions import (
     DefaultPolicyReference,
     StoredPolicyReference,
@@ -164,7 +166,8 @@ class WorkflowDecision:
     and `contexts` the decision in each context concerned. `api_label` is
     the API version that carried the write (``"v1"``; ``None``: an
     unversioned API, or server code), for audit only: it never changes what
-    is decided."""
+    is decided. It is checked as ``audit_as`` checks it (``ValueError``,
+    `scrud_django.core.versions.check_api_label`): the outbox records it."""
 
     type_iri: str
     stored_pk: object | None
@@ -177,6 +180,8 @@ class WorkflowDecision:
     api_label: str | None = None
 
     def __post_init__(self):
+        if self.api_label is not None:
+            check_api_label(self.api_label)
         object.__setattr__(self, "prior", snapshot_content(self.prior))
         object.__setattr__(self, "proposed", snapshot_content(self.proposed))
         object.__setattr__(self, "contexts_after", tuple(self.contexts_after))

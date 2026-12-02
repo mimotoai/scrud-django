@@ -16,29 +16,59 @@ from types import MappingProxyType
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.http import http_date
 
-#: What a version label looks like.
-LABEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+#: What a version label looks like, matched whole (``fullmatch``; ``\Z``,
+#: not ``$``, which also matches before a final newline).
+LABEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
 
 #: The longest label: the outbox records a write's label
 #: (``OutboxEvent.api_label``) in a column of this many characters.
 MAX_LABEL_LENGTH = 64
 
-#: What a header's ``Link`` target may not hold: a CR or LF (Django refuses
-#: the header, ``BadHeaderError``, on every response) or an angle bracket
-#: (which would end the ``<...>`` target early).
-_LINK_FORBIDDEN = re.compile(r"[\r\n<>]")
+#: What a header's ``Link`` target is made of, matched whole: the
+#: characters a URI holds unencoded (RFC 3986: unreserved, reserved and
+#: ``%``). Any other is percent-encoded: a CR or LF would fail every
+#: response (Django's ``BadHeaderError``), an angle bracket end the
+#: ``<...>`` target early, a space or ``"`` add parameters to it.
+_LINK_CHARACTERS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+\Z")
+
+#: What a short URL namespace may not hold: a ``:`` (which separates an
+#: outer ``include``'s namespace), whitespace or a control character.
+_NAMESPACE_FORBIDDEN = re.compile(r"[:\s\x00-\x1f\x7f]")
+
+
+def is_label(value) -> bool:
+    """Whether `value` is a label an API version could have: a plain
+    ``str`` (not a subclass) matching `LABEL_PATTERN` whole, of at most
+    `MAX_LABEL_LENGTH` characters."""
+    return (
+        type(value) is str
+        and len(value) <= MAX_LABEL_LENGTH
+        and LABEL_PATTERN.fullmatch(value) is not None
+    )
+
+
+def is_short_namespace(value) -> bool:
+    """Whether `value` is a short URL namespace a version can be routed
+    in: a plain non-empty ``str`` (not a subclass) without ``:``,
+    whitespace or a control character."""
+    return (
+        type(value) is str
+        and bool(value)
+        and _NAMESPACE_FORBIDDEN.search(value) is None
+    )
 
 
 def check_api_label(label) -> None:
     """``ValueError`` unless `label`, a write's ``api_label``
-    (``ModelWorkflow.write``, ``.delete``), is a non-empty ``str`` of at
-    most `MAX_LABEL_LENGTH` characters, which the outbox can record. A
-    hand-written route's label need not match `LABEL_PATTERN` (it names no
-    scrud version)."""
-    if not isinstance(label, str) or not 0 < len(label) <= MAX_LABEL_LENGTH:
+    (``ModelWorkflow.write``, ``.delete``, `audit_as`, a
+    ``WorkflowDecision``'s), is a label an API version could have
+    (`is_label`), a hand-written route's own (``"v0"``) included: the
+    outbox records it in a column of `MAX_LABEL_LENGTH` characters."""
+    if not is_label(label):
         raise ValueError(
-            f"api_label {label!r} must be a non-empty str of at most "
-            f"{MAX_LABEL_LENGTH} characters."
+            f"api_label {label!r} must be a str matching "
+            f"{LABEL_PATTERN.pattern} of at most {MAX_LABEL_LENGTH} "
+            "characters."
         )
 
 
@@ -47,12 +77,16 @@ class ApiVersion:
     """One served version: its `label` (``v1``), the short URL namespace
     (`urls_namespace`) its routes are named in, and, once deprecated, when
     (`deprecated`, then `sunset`: both timezone-aware ``datetime``s) and
-    where it is explained (`deprecation_link`, `sunset_link`). A label
-    matches `LABEL_PATTERN` and has at most `MAX_LABEL_LENGTH`
-    characters; `urls_namespace` is a short name (non-empty, no ``:``, which
-    separates an outer ``include``'s namespace); a link holds no CR, LF,
-    ``<`` or ``>`` and is ASCII (percent-encoded). ``ImproperlyConfigured``
-    otherwise."""
+    where it is explained (`deprecation_link`, `sunset_link`). A label is
+    one a version could have (`is_label`: a plain ``str`` matching
+    `LABEL_PATTERN` whole, of at most `MAX_LABEL_LENGTH` characters);
+    `urls_namespace` is a short name (`is_short_namespace`: a plain
+    non-empty ``str`` without ``:``, which separates an outer
+    ``include``'s namespace, whitespace or a control character); a link
+    holds only the characters a URI holds unencoded (RFC 3986), any other
+    percent-encoded (an IDN host in its punycode form); and the headers
+    the dates make can be written (`headers` is built once here).
+    ``ImproperlyConfigured`` otherwise."""
 
     label: str
     urls_namespace: str
@@ -63,9 +97,10 @@ class ApiVersion:
 
     def __post_init__(self):
         label = self.label
-        if not isinstance(label, str) or not LABEL_PATTERN.match(label):
+        if type(label) is not str or LABEL_PATTERN.fullmatch(label) is None:
             raise ImproperlyConfigured(
-                f"API version label {label!r} must match {LABEL_PATTERN.pattern}."
+                f"API version label {label!r} must be a str matching "
+                f"{LABEL_PATTERN.pattern}."
             )
         if len(label) > MAX_LABEL_LENGTH:
             raise ImproperlyConfigured(
@@ -73,27 +108,24 @@ class ApiVersion:
                 f"{MAX_LABEL_LENGTH} characters."
             )
         namespace = self.urls_namespace
-        if not isinstance(namespace, str) or not namespace or ":" in namespace:
+        if not is_short_namespace(namespace):
             raise ImproperlyConfigured(
                 f"API version {label!r}: urls_namespace {namespace!r} must be "
-                "a non-empty short namespace, without ':' (an outer include "
-                "names the namespaces around it)."
+                "a non-empty short namespace (a str) without ':' (an outer "
+                "include names the namespaces around it), whitespace or a "
+                "control character."
             )
         for name in ("deprecation_link", "sunset_link"):
             link = getattr(self, name)
             if link is not None and (
-                not isinstance(link, str) or not link or _LINK_FORBIDDEN.search(link)
+                type(link) is not str or _LINK_CHARACTERS.fullmatch(link) is None
             ):
                 raise ImproperlyConfigured(
-                    f"API version {label!r}: {name} {link!r} must be a URL "
-                    "without CR, LF, '<' or '>' (it is written in a Link "
-                    "header)."
-                )
-            if link is not None and not link.isascii():
-                raise ImproperlyConfigured(
-                    f"API version {label!r}: {name} {link!r} must be ASCII "
-                    "(it is written in a Link header): percent-encode it "
-                    "(an IDN host in its punycode form)."
+                    f"API version {label!r}: {name} {link!r} must be a URL of "
+                    "the characters a URI holds unencoded (RFC 3986), as it "
+                    "is written in a Link header: percent-encode any other "
+                    "(a space, '\"', '<', '>', a control or non-ASCII "
+                    "character; an IDN host in its punycode form)."
                 )
         for name in ("deprecated", "sunset"):
             value = getattr(self, name)
@@ -125,6 +157,16 @@ class ApiVersion:
             raise ImproperlyConfigured(
                 f"API version {label!r}: a sunset_link needs a sunset date."
             )
+        # Every response of the version writes them: dates they cannot
+        # write (a sunset late on 31 December 9999 west of UTC is in the
+        # year 10000 in GMT) are refused here, not on each response.
+        try:
+            self.headers()
+        except (ValueError, OverflowError, OSError) as error:
+            raise ImproperlyConfigured(
+                f"API version {label!r}: its deprecated or sunset date "
+                f"cannot be written in a header ({error})."
+            ) from error
 
     def headers(self) -> list[tuple[str, str]]:
         """The deprecation headers of a response of this version:
@@ -231,17 +273,14 @@ def serving_as(label: str | None) -> Iterator[None]:
     """Name `label` (``None``: none) as the version serving the work run
     inside, in this thread or task: the per-version lookups (slugs, hooks,
     the catalog, documents, links) read it. It is reset however the block
-    ends. ``ValueError`` for a label no version could have (one not
-    matching `LABEL_PATTERN`, or longer than `MAX_LABEL_LENGTH`); a label
-    a write records for audit only is `audit_as`'s."""
-    if label is not None and not (
-        isinstance(label, str)
-        and LABEL_PATTERN.match(label)
-        and len(label) <= MAX_LABEL_LENGTH
-    ):
+    ends. ``ValueError`` for a label no version could have (`is_label`:
+    not a plain ``str`` matching `LABEL_PATTERN` whole, or longer than
+    `MAX_LABEL_LENGTH`); a label a write records for audit only is
+    `audit_as`'s."""
+    if label is not None and not is_label(label):
         raise ValueError(
-            f"Cannot be serving {label!r}: an API version label matches "
-            f"{LABEL_PATTERN.pattern} and has at most {MAX_LABEL_LENGTH} "
+            f"Cannot be serving {label!r}: an API version label is a str "
+            f"matching {LABEL_PATTERN.pattern} of at most {MAX_LABEL_LENGTH} "
             "characters."
         )
     token = _SERVING.set(label)
@@ -263,8 +302,8 @@ def audit_as(label: str | None) -> Iterator[None]:
     outbox event), in this thread or task, without changing
     `serving_label`, which the lookups read: a hand-written route's
     ``"v0"`` (``ModelWorkflow.write(api_label=...)``). ``None``: the
-    serving label is recorded. ``ValueError`` (`check_api_label`) for one
-    the outbox cannot record. It is reset however the block ends."""
+    serving label is recorded. ``ValueError`` (`check_api_label`) for a
+    label no version could have. It is reset however the block ends."""
     if label is not None:
         check_api_label(label)
     token = _AUDIT.set(label)

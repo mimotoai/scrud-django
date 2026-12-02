@@ -597,3 +597,19 @@ def test_several_unversioned_apis_keep_the_first_that_reverses():
         "ninja-a:partner-profiles-list"
     )
     assert _e003() == []
+
+
+def test_unbound_is_one_object_under_copy_and_pickle():
+    """`types.md` M5: `UNBOUND` is compared by identity (``is UNBOUND``),
+    so a copied or unpickled one (a cached answer, say) is the same
+    object."""
+    import copy
+    import pickle
+
+    from scrud_django.ui.conf import UNBOUND
+
+    assert copy.copy(UNBOUND) is UNBOUND
+    assert copy.deepcopy(UNBOUND) is UNBOUND
+    assert copy.deepcopy({"bound": [UNBOUND]})["bound"][0] is UNBOUND
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        assert pickle.loads(pickle.dumps(UNBOUND, protocol)) is UNBOUND

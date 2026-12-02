@@ -23,7 +23,14 @@ from scoped_rbac import semantic
 from scrud_django import reverse as scrud_reverse
 from scrud_django.core import documents
 from scrud_django.core import urls as core_urls
-from scrud_django.core.versions import ApiVersion, serving_as
+from scrud_django.core.versions import (
+    LABEL_PATTERN,
+    MAX_LABEL_LENGTH,
+    ApiVersion,
+    is_label,
+    is_short_namespace,
+    serving_as,
+)
 from scrud_django.registration import (
     _KIND_NAMES,
     TypeSpec,
@@ -40,8 +47,12 @@ class ApiContext:
     nest it, `full_namespace`). ``api()`` always names one; ``None`` is
     only the context of an unversioned router built outside any API
     (``routers.type_router(spec)``: links reversed outside any namespace).
-    A version's context names its namespace (``ImproperlyConfigured``
-    otherwise): its links are reversed in it, never outside.
+    A version's context names a label a version could have
+    (`scrud_django.core.versions.is_label`) and its short namespace
+    (``is_short_namespace``: a plain non-empty ``str`` without ``:``,
+    whitespace or a control character), ``ImproperlyConfigured``
+    otherwise: its links are reversed in it, never outside. An unversioned
+    context's namespace is a plain ``str`` or ``None``.
 
     An own-model router factory registers its type's schema and JSON-LD
     context with it (`register_documents`) and links to them
@@ -52,11 +63,26 @@ class ApiContext:
     urls_namespace: str | None
 
     def __post_init__(self):
-        if self.label is not None and not self.urls_namespace:
+        label, namespace = self.label, self.urls_namespace
+        if label is None:
+            if namespace is not None and type(namespace) is not str:
+                raise ImproperlyConfigured(
+                    f"ApiContext(urls_namespace={namespace!r}) needs a str "
+                    "namespace, or None."
+                )
+            return
+        if not is_label(label):
             raise ImproperlyConfigured(
-                f"ApiContext(label={self.label!r}) needs the version's "
-                f"urls_namespace, not {self.urls_namespace!r}: its links are "
-                "reversed in it."
+                f"ApiContext(label={label!r}) needs a label a version could "
+                f"have: a str matching {LABEL_PATTERN.pattern} of at most "
+                f"{MAX_LABEL_LENGTH} characters."
+            )
+        if not is_short_namespace(namespace):
+            raise ImproperlyConfigured(
+                f"ApiContext(label={label!r}) needs the version's "
+                f"urls_namespace, a non-empty short namespace (a str without "
+                f"':', whitespace or a control character), not "
+                f"{namespace!r}: its links are reversed in it."
             )
 
     def full_namespace(self) -> str:

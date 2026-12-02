@@ -275,6 +275,17 @@ def test_a_second_namespace_for_a_label_is_refused():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("label", ["v1\n", "v1\x00", "V1"])
+def test_a_label_no_version_could_have_is_refused_before_anything(label):
+    # `types.md` I1: ``api(label="v1\n")`` built a version (in the
+    # namespace "scrud-v1\n") beside ``api(label="v1")``.
+    before = dict(versions())
+    with pytest.raises(ImproperlyConfigured, match="label"):
+        scrud_django.ninja.api(label=label, ui_types=False)
+    assert dict(versions()) == before
+
+
+@pytest.mark.django_db
 @VERSIONED
 def test_the_versioned_urls_are_not_a_version_error():
     assert check_api_versions(None) == []

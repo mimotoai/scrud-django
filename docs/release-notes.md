@@ -214,7 +214,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 ### Added
 
 * **Versioned APIs.** `scrud_django.ninja.api()` takes `label` (a version,
-  identified by its label: matching `^[a-z0-9][a-z0-9._-]*$`, of at most
+  identified by its label: a plain `str` (not a subclass) matching
+  `^[a-z0-9][a-z0-9._-]*\Z` whole (no trailing newline), of at most
   64 characters; the namespace `scrud-<label>` unless `urls_namespace`
   names one; `version=` stays django-ninja's OpenAPI `info.version`),
   `routers` (own-model router factories, `callable(ctx) -> Router`, by
@@ -223,9 +224,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `add_routers`, `replace` and `remove`, and `deprecated`, `sunset`
   (timezone-aware `datetime`s; a `date` is `ImproperlyConfigured`),
   `deprecation_link` and `sunset_link` (`ImproperlyConfigured` for a
-  link holding a CR, LF, `<`, `>` or a character that is not ASCII
-  (percent-encode it), an empty `urls_namespace` or one
-  with a `:`, and a namespace another label already uses). A stored type
+  link holding a character a URI does not hold unencoded (RFC 3986: a
+  space, `"`, `<`, `>`, a control or non-ASCII character; percent-encode
+  it; a query string and a fragment are kept), a date the headers cannot
+  write (a `sunset` late on 31 December 9999 west of UTC), a
+  `urls_namespace` that is not a plain non-empty `str` or holds a `:`,
+  whitespace or a control character, and a namespace another label
+  already uses). A stored type
   is served under a
   slug of its own in a version with `TypeSpec.with_slug(slug)`.
   `based_on` carries the base's types and router factories only, neither
@@ -236,7 +241,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   README's "Versioned APIs".
 * **`ApiContext`.** `scrud_django.ninja.versions.ApiContext`, the context a
   router factory is called with: `label`, `urls_namespace` (which a
-  version's context requires),
+  version's context requires; `ImproperlyConfigured` for a label no
+  version could have, or a version's namespace that is not a plain
+  non-empty `str` without `:`, whitespace or a control character),
   `full_namespace()`, `reverse(...)`, `register_documents(...)`,
   `schema_link(iri)` and `context_link(iri)`; `full_namespace()` and
   `reverse(...)` read the URLconf in use, as Django's `reverse` does (a
@@ -371,9 +378,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   workflow actions a write schedules run, on commit, serving its version
   and recording its label, even under `ATOMIC_REQUESTS`, so the saves they
   make record it. `write` and `delete` refuse an `api_label` that is not a
-  non-empty `str` of at most 64 characters (the outbox column's width) with
-  a `ValueError`, before any check; `serving_as` refuses a label no
-  version could have.
+  label a version could have (a plain `str` matching the label pattern
+  whole, of at most 64 characters, the outbox column's width) with a
+  `ValueError`, before any check, and so do `audit_as` and a
+  `WorkflowDecision` built with one; `serving_as` refuses such a label
+  too.
 * **`label=` on the registration helpers.** `TypeSpec.register(label=...)`,
   `scrud_django.services.add_service(..., label=...)` and
   `scrud_django.registration.register_role_services(label=...)` register a

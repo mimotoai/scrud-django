@@ -113,7 +113,14 @@ def _routes_bare(slug) -> bool:
 
 
 class _Unbound:
+    __slots__ = ()
+
     def __repr__(self):
+        return "UNBOUND"
+
+    def __reduce__(self):
+        # The module global: ``copy``, ``deepcopy`` and ``pickle`` answer
+        # the one `UNBOUND`, which callers compare by identity.
         return "UNBOUND"
 
 

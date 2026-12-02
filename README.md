@@ -838,10 +838,12 @@ urlpatterns = [
 ]
 ```
 
-* `label` names the version: it matches `^[a-z0-9][a-z0-9._-]*$`, has at
+* `label` names the version: it is a plain `str` (not a subclass) matching
+  `^[a-z0-9][a-z0-9._-]*\Z` whole (so no trailing newline), has at
   most 64 characters and is unique in the process. The version's URL
   namespace is `scrud-<label>` (`scrud-v1`) unless `urls_namespace` names
-  one, never `scrud`, the unversioned API's (`ImproperlyConfigured`). A
+  one (a plain non-empty `str` without `:`, whitespace or a control
+  character), never `scrud`, the unversioned API's (`ImproperlyConfigured`). A
   label's declaration is fixed for the process: declaring it again alike
   (the same types under the same slugs, the same router prefixes and the
   same namespace: a URLconf imported twice, or a second URLconf routing
@@ -1265,8 +1267,15 @@ Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/h
 
 * `deprecated` and `sunset` are timezone-aware datetimes (RFC 9745 has no
   "deprecated, no date"); a `date`, a naive datetime, a `sunset` without
-  `deprecated`, a `sunset` before it, or a link without its date is
-  `ImproperlyConfigured`. They need a `label` (`TypeError`).
+  `deprecated`, a `sunset` before it, a date the headers cannot write (a
+  `sunset` late on 31 December 9999 west of UTC is in the year 10000 in
+  GMT), or a link without its date is `ImproperlyConfigured`. They need a
+  `label` (`TypeError`).
+* A link holds only the characters a URI holds unencoded (RFC 3986: a
+  query string and a fragment included); any other (a space, `"`, `<`,
+  `>`, a control or non-ASCII character) is `ImproperlyConfigured`:
+  percent-encode it (an IDN host in its punycode form), as it is written
+  in a `Link` header.
 * Two answers do not carry the headers, as no route of the version answers
   them: Django's 404 for a path under the version's prefix that matches none
   of its routes, and an exception that escapes the view as a 500 outside
@@ -1523,9 +1532,10 @@ def legacy_posts(workflow):
   one, they carry the label of the version serving the request, if any. It
   is an audit label only: the lookups (slugs, hooks, the catalog) still read
   the version serving the request, never the one the label names
-  (`scrud_django.core.versions.audit_as`, beside `serving_as`). A label is a
-  non-empty `str` of at most 64 characters, which the outbox's column holds;
-  any other is a `ValueError` before any check.
+  (`scrud_django.core.versions.audit_as`, beside `serving_as`). A label is
+  one a version could have (a plain `str` matching `^[a-z0-9][a-z0-9._-]*\Z`
+  whole, of at most 64 characters, which the outbox's column holds), as
+  `"v0"` is; any other is a `ValueError` before any check.
 * **No conditional request.** `write` and `delete` evaluate no
   precondition: no `If-Match` (412) and no required precondition (428),
   which scrudful's routes evaluate. Two clients that read the same row and
