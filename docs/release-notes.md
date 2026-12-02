@@ -634,13 +634,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   pending, to write the row on the type's next read. When that
   registration, or its `api()` build, then failed (a router factory
   raising, say), the pending write stayed, and the next read of the type
-  (by a version, by its IRI) wrote the failed schema over the row a
-  corrected registration had stored since. It is now dropped with the
-  failed registration's claim, or with its label when a version's failed
-  first build is forgotten; a standing registration of the type stays
-  pending in its place, and a registration that stores the row drops
-  the type's writes pending by the row's slug or IRI once its
-  transaction commits.
+  (by its slug, or by a version by its IRI) wrote the failed schema over
+  the row a corrected registration had stored since. It is now dropped
+  with the failed registration's claim, or with its label when a
+  version's failed first build is forgotten; a standing registration of
+  the type stays pending in its place, and a registration of a stored or
+  computed type (not a built-in type's) that stores the row drops the
+  type's writes pending by the row's slug or IRI once its transaction
+  commits. A read already running the failed write in another thread
+  still writes it (follow-up `failed-build-leftovers`).
 
 ## 0.18.0
 

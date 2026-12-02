@@ -576,6 +576,37 @@ def test_a_pending_built_in_type_is_registered_again_not_read_from_its_cache(
     assert "json-schema" not in registration._PENDING_REGISTRATIONS
 
 
+@pytest.mark.django_db
+def test_a_cached_built_in_type_leaves_its_pending_registration(
+    forgotten_built_in_types, django_capture_on_commit_callbacks
+):
+    with type_connection().execute_wrapper(unreachable):
+        registration.built_in_resource_type_urls()
+    # Registered since, as another type's document type, in a transaction
+    # that was rolled back: cached, but not stored.
+    ghost = ResourceType(pk=0, type_uri="http://json-schema.org/draft-04/schema")
+    ghost.slug = "json-schema"
+    registration.JSON_SCHEMA_RESOURCE_TYPE_ = ghost
+    registration.JSON_SCHEMA_REGISTRATION_ = SimpleNamespace(
+        resource_type=ghost, urls=[]
+    )
+    (json_schema,) = [
+        spec
+        for spec in registration.built_in_type_specs()
+        if spec.slug == "json-schema"
+    ]
+    # Registered from its cache, it writes nothing: its pending registration,
+    # which registers it again, stays.
+    with django_capture_on_commit_callbacks(execute=True):
+        json_schema.register()
+    assert "json-schema" in registration._PENDING_REGISTRATIONS
+    with django_capture_on_commit_callbacks(execute=True):
+        schema_type = registration.get_resource_type_for("json-schema")
+    assert schema_type.pk == ResourceType.objects.get(slug="json-schema").pk
+    assert registration.JSON_SCHEMA_RESOURCE_TYPE_.pk == schema_type.pk
+    assert "json-schema" not in registration._PENDING_REGISTRATIONS
+
+
 def a_type_row(slug, revision):
     return ResourceType.objects.create(
         type_uri=f"tests://Revisioned{uuid4().hex}",

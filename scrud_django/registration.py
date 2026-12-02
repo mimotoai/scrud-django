@@ -501,7 +501,8 @@ def resource_type_urls(slug, viewset_class):
 # registers each (the last unversioned registration's). A type is registered
 # when it is next read (`retry_registration`, from `get_resource_type_for`)
 # and forgotten here once that registration commits, or once another
-# registration of the type writes its row (`_written`); a registration that
+# claimed registration of the type (not a built-in type's) writes its row
+# (`_written`); a registration that
 # fails after it was left pending is forgotten here with its claim
 # (`_forget_pending`), a standing one of the type pending in its place.
 _PENDING_REGISTRATIONS = {}
@@ -622,9 +623,12 @@ def register_or_defer(
 ):
     """The routes of the resource type `slug` that `register` registers (a
     function returning its `ResourceTypeRegistration`), run in a
-    transaction on `type_db`. Once that transaction commits, the
-    registrations of the type pending by the row's slug or by its IRI are
-    forgotten (`_written`): the row is stored.
+    transaction on `type_db`. Once that transaction commits, a claimed
+    registration (with a `claim`) forgets the registrations of the type
+    pending by the row's slug or by its IRI (`_written`): the row is
+    stored. A built-in type's registration (no claim) forgets none: it
+    may answer from its module-level cache, storing nothing, and its
+    pending registration is what registers it again.
 
     When it fails with a database error (``OperationalError`` or
     ``ProgrammingError``: the database is unreachable, or not migrated yet,
@@ -662,7 +666,10 @@ def register_or_defer(
             registered = register()
             urls = registered.urls
             row = getattr(registered, "resource_type", None)
-            if row is not None:
+            if claim is not None and row is not None:
+                # A claimed registration reads and writes the row; a
+                # built-in type's (no claim) may answer from its cache,
+                # writing nothing, so it drops nothing pending.
                 transaction.on_commit(
                     functools.partial(_written, row.type_uri, row.slug), using=db
                 )
@@ -1486,9 +1493,14 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     builds new, equal closures), by their code (two lambdas are not one)
     and, bound to an object, by that object (the same one, or an equal
     one), as `register_type_options` compares an unversioned and a
-    versioned registration of a stored type (`_same_hook_code`)."""
+    versioned registration of a stored type (`_same_hook_code`). A
+    comparison that raises means they differ: it never raises."""
     names = []
-    if not _same_hooks(spec.options, other.options, same=_same_hook_code):
+    try:
+        same_hooks = _same_hooks(spec.options, other.options, same=_same_hook_code)
+    except Exception:  # an exotic __eq__ (of a content_filter, say): not the same
+        same_hooks = False
+    if not same_hooks:
         names.append("options")
     if spec.document_media_type != other.document_media_type:
         names.append("document_media_type")

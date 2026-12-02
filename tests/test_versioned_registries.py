@@ -4298,9 +4298,11 @@ def test_an_interrupted_first_build_of_a_version_leaves_nothing(isolated_registr
 @pytest.fixture
 def isolated_pending(isolated_registries, monkeypatch):
     """`isolated_registries`, with the pending registrations (by slug and by
-    IRI) and the database probes empty for the test and restored after it."""
+    IRI, and the deferrals behind them) and the database probes empty for
+    the test and restored after it."""
     monkeypatch.setattr(registration, "_PENDING_REGISTRATIONS", {})
     monkeypatch.setattr(registration, "_PENDING_IRIS", {})
+    monkeypatch.setattr(registration, "_DEFERRALS", [])
     monkeypatch.setattr(registration, "_PROBED", {})
 
 
@@ -4527,3 +4529,31 @@ def test_a_registration_no_longer_pending_never_comes_back(
     with pytest.raises(RuntimeError, match="its routes fail"):
         _named_spec(iri, slug, "name").register(urls_func=_failing_urls)
     assert slug not in registration._PENDING_REGISTRATIONS
+
+
+@pytest.mark.django_db
+def test_hooks_whose_comparison_raises_are_another_representation(
+    isolated_registries,
+):
+    iri = "tests://RaisingHooks"
+
+    def spec(**hooks):
+        return registration.json_resource_type_spec(
+            iri, "raising-hooks", schema_func=_register_service_schema, **hooks
+        )
+
+    raising, plain = spec(content_filter=_RaisingValue()), spec()
+    # Never an error out of the comparison: other hooks.
+    assert registration.representation_differences(raising, plain) == ["options"]
+    assert registration.representation_differences(plain, raising) == ["options"]
+    for label, first, second in (
+        ("raising-hooks-first", raising, plain),
+        ("raising-hooks-second", plain, raising),
+    ):
+        scrud_django.ninja.api(label=label, types=[first], ui_types=False)
+        try:
+            with pytest.raises(ImproperlyConfigured) as raised:
+                scrud_django.ninja.api(label=label, types=[second], ui_types=False)
+            assert "options" in str(raised.value)
+        finally:
+            _reset_version(label)

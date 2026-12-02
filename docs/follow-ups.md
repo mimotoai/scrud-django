@@ -2391,6 +2391,28 @@ an earlier registration stands, restore that registration's options and
 `entry.spec` (keep what each claim replaced, and put it back on
 withdrawal).
 
+<a id="register-type-options-raising-hooks"></a>
+## register-type-options-raising-hooks: a hook option whose `==` raises escapes an unversioned re-registration
+
+`registration.representation_differences` counts hooks whose comparison
+raises as other hooks (`"options"`), so `api()` refuses them between a
+version and any other registration. Between unversioned registrations
+alone, hooks are left to `core.types.register_type_options`, whose
+`_same_hooks` compares `content_filter`, `methods` and
+`ui_authorization` with a bare `==` (`core/types.py`, `_same_hooks`).
+`TypeOptions` does not check that `content_filter` is a bool, so two
+unversioned `api()` builds of one type under one slug, one with a
+`content_filter` whose `__eq__` raises and one without, raise that
+error out of the second build (a `ValueError`, say) instead of
+replacing the hooks with the warning. It needs a `content_filter` that
+is not a bool, which nothing in scrud builds. Fix: have `_same_hooks`
+answer `False` when a comparison raises (as `_same_hook_values` does), or
+have `TypeOptions` refuse a `content_filter` that is not a bool. Test:
+build `api(types=[json_resource_type_spec(iri, s, content_filter=X())])`
+then `api(types=[json_resource_type_spec(iri, s)])`, with `X.__eq__`
+raising, unversioned under other namespaces; it should build, with the
+replacement warning.
+
 <a id="same-value-equality-fallback"></a>
 ## same-value-equality-fallback: a value `_same_value` does not look inside is compared by its own `==`
 

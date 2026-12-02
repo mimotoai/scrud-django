@@ -1075,8 +1075,10 @@ writes to governed models go through the workflow (see
   corrected one may register another schema or context; an earlier
   registration's claim stands. A row write the failed one left pending
   on a database error (run on the type's next read) is dropped with its
-  claim, so it never writes the failed schema over a corrected one's,
-  while a standing registration's stays pending. The rest of what the
+  claim, so that a later read does not write the failed schema over a
+  corrected one's (a read already running it in another thread still
+  does: follow-up `failed-build-leftovers`), while a standing
+  registration's stays pending. The rest of what the
   failed one recorded stays until a registration replaces it (follow-up
   `failed-build-leftovers`): its hooks and its service-catalog entry, and
   a failed `api()` build's `ResourceType` row, which stays even for a
