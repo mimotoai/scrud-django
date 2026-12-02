@@ -19,6 +19,7 @@ alike, nothing of it is forgotten; a test redeclares one only after its
 reset (`scrud_django.ninja.api._reset_version`)."""
 
 import collections
+import collections.abc
 import dataclasses
 import decimal
 import functools
@@ -2054,6 +2055,53 @@ def test_a_container_subclass_or_proxy_built_again_is_the_same(build):
     assert old is not new
     assert _same_value(old, new)
     assert _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+class _PlainMapping(collections.abc.Mapping):
+    """A read-only mapping with no ``copy()``."""
+
+    def __init__(self, **items):
+        self._items = dict(items)
+
+    def __getitem__(self, key):
+        return self._items[key]
+
+    def __iter__(self):
+        return iter(self._items)
+
+    def __len__(self):
+        return len(self._items)
+
+
+def test_a_proxy_over_a_mapping_copied_as_another_type_compares_its_items():
+    # `UserDict.copy()` is a UserDict, which `_same_value` does not look
+    # inside: the proxy's items are compared type-strictly instead.
+    old = types_module.MappingProxyType(collections.UserDict(a=1))
+    new = types_module.MappingProxyType(collections.UserDict(a=True))
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert _same_value(
+        old, types_module.MappingProxyType(collections.UserDict(a=int("1")))
+    )
+
+
+def test_a_proxy_over_a_mapping_without_copy_built_again_is_the_same():
+    def build(value):
+        return types_module.MappingProxyType(_PlainMapping(a=value))
+
+    assert _same_value(build(int("1000")), build(int("1000")))
+    assert _same_hook_values(
+        _closing_over(build(int("1000"))), _closing_over(build(int("1000")))
+    )
+    assert not _same_value(build(1), build(True))
+
+
+def test_a_proxy_over_a_defaultdict_compares_its_factory():
+    def build(factory):
+        return types_module.MappingProxyType(collections.defaultdict(factory, {"a": 1}))
+
+    assert not _same_value(build(int), build(list))
+    assert _same_value(build(list), build(list))
 
 
 @pytest.mark.django_db

@@ -333,13 +333,16 @@ def _same_value(old, new) -> bool:
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
     is not a ``set`` (``==`` says they are equal), at any depth of a tuple,
     list, set, dict (whose keys are compared type-strictly too), mapping
-    proxy (compared by a copy of the mapping it wraps, of that mapping's
-    type: a ``defaultdict``'s factory and an ``OrderedDict``'s order
-    count), ``defaultdict`` (and its ``default_factory``), ``deque`` (and
-    its ``maxlen``), ``ChainMap``, ``range``, ``slice`` or dataclass
-    instance. A dataclass instance is the same only when it is equal by
-    its own ``==`` and every field (``compare=False`` ones too) is the
-    same: one with ``eq=False``, or an ``__eq__`` of its own that is
+    proxy (compared by the ``copy()`` of the mapping each wraps when both
+    copies are a ``dict``, of any subclass, or a ``ChainMap``: a
+    ``defaultdict``'s factory and an ``OrderedDict``'s order count, as far
+    as the wrapped class's ``copy()`` keeps its type, ``dict.copy``
+    returning a plain ``dict``; otherwise, a ``copy()`` raising or
+    missing included, by its items as a ``dict``), ``defaultdict`` (and
+    its ``default_factory``), ``deque`` (and its ``maxlen``),
+    ``ChainMap``, ``range``, ``slice`` or dataclass instance. A dataclass
+    instance is the same only when it is equal by its own ``==`` and
+    every field (``compare=False`` ones too) is the same: one with ``eq=False``, or an ``__eq__`` of its own that is
     identity, built again is not the same, whatever its fields hold. A
     subclass of one of those containers (a ``namedtuple``, a dataclass
     subclassing ``dict``) is also compared by its own ``==``, which may
@@ -395,13 +398,17 @@ def _same_value(old, new) -> bool:
             or _same_value(old.default_factory, new.default_factory)
         )
     if isinstance(old, MappingProxyType):
-        # The wrapped mappings' copies, of their own types (a defaultdict's
-        # factory, an OrderedDict's order).
+        # The wrapped mappings' copies when both are dicts (a defaultdict's
+        # factory, an OrderedDict's order) or ChainMaps; else the items.
         try:
             old_copy, new_copy = old.copy(), new.copy()
         except Exception:
-            return False
-        return _same_value(old_copy, new_copy)
+            old_copy = new_copy = None
+        if all(
+            isinstance(x, dict | collections.ChainMap) for x in (old_copy, new_copy)
+        ):
+            return _same_value(old_copy, new_copy)
+        return _same_dict(dict(old), dict(new))
     if isinstance(old, collections.deque):
         return old.maxlen == new.maxlen and _same_items(list(old), list(new))
     if isinstance(old, collections.ChainMap):
