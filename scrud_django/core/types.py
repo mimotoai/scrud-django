@@ -38,6 +38,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import (
+    CodeType,
     GetSetDescriptorType,
     MappingProxyType,
     MemberDescriptorType,
@@ -791,7 +792,9 @@ def _same_hook_code(old, new) -> bool:
     builds new, equal closures, while two functions of one name (two
     lambdas) are not one hook. A hook with no code (a callable object, a
     ``functools.partial``, a built-in) is one only with itself, as is one
-    whose code cannot be read (its lookup raising)."""
+    whose ``__code__`` is no code object (a callable object answering one
+    of its own, which is never compared) or cannot be read (its lookup
+    raising). It never raises."""
     if old is new:
         return True
     if not _same_hook_values(old, new):
@@ -799,9 +802,13 @@ def _same_hook_code(old, new) -> bool:
     try:
         old_code = getattr(getattr(old, "__func__", old), "__code__", None)
         new_code = getattr(getattr(new, "__func__", new), "__code__", None)
+        return (
+            type(old_code) is CodeType
+            and type(new_code) is CodeType
+            and bool(old_code == new_code)
+        )
     except Exception:  # an exotic __getattr__: not the same
         return False
-    return old_code is not None and new_code is not None and old_code == new_code
 
 
 def _stored(options: TypeOptions) -> bool:

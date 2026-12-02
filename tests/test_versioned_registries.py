@@ -4649,3 +4649,71 @@ def test_hooks_whose_code_cannot_be_read_are_other_hooks(monkeypatch):
         iri, "codeless", checks=(_CodelessHook(),)
     )
     assert registration.representation_differences(spec, other) == ["options"]
+
+
+class _UncomparableCodeHook:
+    """A callable object answering its name, and a ``__code__`` whose
+    ``__eq__`` raises."""
+
+    def __call__(self, request, resource_type, body, context):
+        return True
+
+    def __getattr__(self, name):
+        if name == "__code__":
+            return _RaisingValue()
+        if name == "__qualname__":
+            return "_UncomparableCodeHook"
+        raise AttributeError(name)
+
+
+def test_hooks_whose_code_cannot_be_compared_are_other_hooks(monkeypatch):
+    _empty_registries(monkeypatch)
+    iri, label = "tests://UncomparableCodeHooks", "uncomparable-code-hooks"
+    first = TypeOptions(checks=(_UncomparableCodeHook(),))
+    register_type_options(iri, first, slug="uncomparable", label=label)
+    with pytest.raises(ImproperlyConfigured, match="again with other hooks"):
+        register_type_options(
+            iri,
+            TypeOptions(checks=(_UncomparableCodeHook(),)),
+            slug="uncomparable",
+            label=label,
+        )
+    assert type_options(iri, label=label) is first
+    # Against the unversioned registration (of another type) too.
+    other_iri = "tests://UncomparableCodeHooksUnversioned"
+    register_type_options(other_iri, first, slug="uncomparable-u")
+    with pytest.raises(ImproperlyConfigured, match="other hooks than its unversioned"):
+        register_type_options(
+            other_iri,
+            TypeOptions(checks=(_UncomparableCodeHook(),)),
+            slug="uncomparable-u",
+            label="uncomparable-code-hooks-v2",
+        )
+    spec, other = (
+        registration.json_resource_type_spec(
+            iri, "uncomparable", checks=(_UncomparableCodeHook(),)
+        )
+        for _ in range(2)
+    )
+    assert registration.representation_differences(spec, other) == ["options"]
+
+
+class _AnyCodeHook(_UncomparableCodeHook):
+    """A callable object answering a ``__code__`` equal to anything."""
+
+    def __getattr__(self, name):
+        if name == "__code__":
+            return _AlwaysEqualContext()
+        return super().__getattr__(name)
+
+
+def test_hooks_whose_code_is_no_code_object_are_other_hooks():
+    first, second = _AnyCodeHook(), _AnyCodeHook()
+    assert first.__code__ == second.__code__
+    # Not code: one only with itself.
+    assert registration.representation_differences(
+        registration.json_resource_type_spec("tests://AnyCode", "any", checks=(first,)),
+        registration.json_resource_type_spec(
+            "tests://AnyCode", "any", checks=(second,)
+        ),
+    ) == ["options"]

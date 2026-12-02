@@ -480,7 +480,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   under different slugs still need the very same hook objects, as in 0.18.0.
   Comparing two sets of hooks never raises: an option compared with `==`
   whose comparison raises (a `content_filter` that is no bool, with such
-  an `__eq__`), or a hook whose code cannot be read, makes them other
+  an `__eq__`), or a hook whose code cannot be read or is no code object
+  (a callable object answering a `__code__` of its own), makes them other
   hooks, so an unversioned registration under the same slug replaces them
   with the WARNING and a version refuses them (0.18.0 raised such a
   `content_filter`'s error out of the unversioned registration).
