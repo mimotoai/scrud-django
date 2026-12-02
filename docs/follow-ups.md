@@ -2249,17 +2249,19 @@ a `ValidationError` with the same 400. Test: a model with a
 a key of N+1 characters: the 400 keyed by the name used, nothing
 written, on every backend (SQLite included, where it is stored today).
 
-Two more key values the checks do not answer as the database does. A
-natural string key holding a NUL character (`"a\x00b"`) passes
-`_key_value` (a `CharField` takes it), and on PostgreSQL a create's
-lookup of it (`_refuse_stored_key`) fails in the driver, which refuses
-NUL in a string literal (a 500 at the lookup, before the save); refuse
-such a key with the 400 (on every backend, or where the backend cannot
-store it). And the update's key comparison (`_refuse_changed_keys`) is
-Python's, so on MySQL or MariaDB, whose default collations ignore case,
-an update echoing a natural key in another case (`"ABC"` for a stored
-`"abc"`) gets the 400 ("A key cannot be changed.") although the database
-counts the two equal (a save of it would update that same row). Tests: a
+Two more key values the checks are expected not to answer as the
+database does (neither reproduced: the PostgreSQL and MySQL suites were
+not run for them). A natural string key holding a NUL character
+(`"a\x00b"`) passes `_key_value` (a `CharField` takes it), and on
+PostgreSQL a create's lookup of it (`_refuse_stored_key`) is expected to
+fail in the driver, which refuses NUL in a string literal (a 500 at the
+lookup, before the save); refuse such a key with the 400 (on every
+backend, or where the backend cannot store it). And the update's key
+comparison (`_refuse_changed_keys`) is Python's, so on MySQL or MariaDB,
+whose default collations ignore case, an update echoing a natural key in
+another case (`"ABC"` for a stored `"abc"`) is expected to get the 400
+("A key cannot be changed.") although the database counts the two equal
+(a save of it would update that same row). Tests: a
 `Tag` create naming `"a\x00b"` on PostgreSQL (the 400, nothing
 written), and a `Tag` update echoing its slug upper-cased on MySQL
 (decide whether that is accepted or kept as the 400, and pin it).
@@ -2314,11 +2316,12 @@ The key checks of `ModelWorkflow.write` and `.save_checked`
 methods) use only Django and `scrud_django.exceptions`, yet live in the
 ninja adapter, where `CLAUDE.md` puts no domain logic (domain logic is
 `core`'s). Fix: move them to a `core` module, tested on their own (not
-only through `ModelWorkflow.write`), and have
-`core.transitions.checked_save`, the block a checked save already runs
-in, reuse them. Deferred to keep the API-versioning merge request's diff
-reviewable. Test: the moved functions' own tests in `tests/test_core_*`,
-and `tests/test_model_workflow_write.py` passing unchanged.
+only through `ModelWorkflow.write`), as a core function `ModelWorkflow`
+calls (`core.transitions.checked_save`, which only marks a save as
+checked, could call it too should it ever check keys). Deferred to keep
+the API-versioning merge request's diff reviewable. Test: the moved
+functions' own tests in `tests/test_core_*`, and
+`tests/test_model_workflow_write.py` passing unchanged.
 
 # Decided
 

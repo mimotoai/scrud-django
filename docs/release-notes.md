@@ -116,20 +116,20 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   value on an update ("A key cannot be changed."), while a create reads
   `None` for a key its save fills as no key: a route sharing one schema
   for create and update with `id: int | None = None` and sending
-  `payload.dict()` as `values` gives `{"id": None}` on every update whose
-  body leaves the key out, and is refused. Send
-  `payload.dict(exclude_unset=True)`, or leave the key out of the update
-  schema.
+  `payload.model_dump()` as `values` gives `{"id": None}` on every update
+  whose body leaves the key out, and is refused. Send
+  `payload.model_dump(exclude_unset=True)` (pydantic v2; ninja's
+  `payload.dict(exclude_unset=True)` is the same), or leave the key out
+  of the update schema.
 * **A checked create giving `None` for a key its save does not fill is
   refused.** A `write` or `save_checked` create whose `values` give
   `None` for a natural key, or for a primary key with only a
   `db_default`, now gets `RequestFieldsInvalidError` (400, "Not a valid
   primary key.", keyed by the name used) before any lookup or save,
-  where 0.18.0's `save_checked` ran the route's `save` with it: on SQLite
-  a `CharField` natural key given `None` was saved as `""`, and an
-  integer one inserted with a key the database picked, the object
-  returned keeping `None` (other backends, and a `db_default` key, were
-  not tried). `None` for a key the save fills (an `AutoField`-family
+  where 0.18.0's `save_checked` passed it unchecked to the route's
+  `save` (a `Model(**values).save()` stored a `CharField` key as `""`,
+  and an integer key depended on the backend). `None` for a key the save
+  fills (an `AutoField`-family
   primary key, or one with a `default`, such as a UUID's `uuid4`) names
   no key: such a create inserts a row with a fresh key, as 0.18.0's did.
   The `db_default` case is follow-up `checked-create-db-filled-keys`.

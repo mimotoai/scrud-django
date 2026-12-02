@@ -1461,8 +1461,9 @@ def legacy_posts(workflow):
     value its field cannot take, or the natural key of a stored row (a
     create never updates one; see `save_checked` in
     [Your own models with workflow](#your-own-models-with-workflow-ninja)),
-    or an update whose `values` names a key of the row with another value
-    than the stored row's (`None` included), before the save:
+    or an update whose `values` names a key of the row with a value its
+    field cannot take, or with another value than the stored row's (`None`
+    included), before the save:
     `scrud_django.exceptions.RequestFieldsInvalidError` (400, code
     `invalid`, its `errors` keyed by the name `values` gave the key);
   * a save that wrote something other than it checked (a create's save
