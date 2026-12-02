@@ -21,6 +21,7 @@ from scrud_django import registration, services
 from scrud_django.core import types as core_types
 from scrud_django.models import ResourceType
 
+from .fixtures import forget_pending_slugs
 from .resource_types import (
     SUMMARY_CONTEXT,
     SUMMARY_SCHEMA,
@@ -57,7 +58,7 @@ def forgotten_spec_things():
         core_types._IRI_SLUGS.pop(TYPE_URI, None)
         core_types._SLUG_IRIS.pop(SLUG, None)
     services.services.pop(TYPE_URI, None)
-    registration._PENDING_REGISTRATIONS.pop(SLUG, None)
+    forget_pending_slugs(SLUG)
     registration._PROBED.clear()
 
 
@@ -212,7 +213,7 @@ def forgotten_moved_things():
         core_types._IRI_SLUGS.pop(OTHER_URI, None)
         core_types._SLUG_IRIS.pop(OTHER_SLUG, None)
     services.services.pop(OTHER_URI, None)
-    registration._PENDING_REGISTRATIONS.pop(OTHER_SLUG, None)
+    forget_pending_slugs(OTHER_SLUG)
 
 
 @pytest.mark.django_db
@@ -543,7 +544,7 @@ def test_the_drf_path_still_registers_a_slug_with_a_dot():
         )
         assert urls
     finally:
-        registration._PENDING_REGISTRATIONS.pop("v1.notes", None)
+        forget_pending_slugs("v1.notes")
         with core_types._OPTIONS_LOCK:
             core_types._SLUG_IRIS.pop("v1.notes", None)
 
