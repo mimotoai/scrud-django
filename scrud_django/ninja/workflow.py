@@ -767,8 +767,8 @@ class ModelWorkflow:
         """After a create's save: `obj`, what it returned, must be a row
         the save inserted on `db` (a ``post_save`` of the model's concrete
         class, ``created``, with `obj`'s key, among `saves`). Otherwise it
-        is refused, rolling the write back. When the save updated `obj`'s
-        row (a ``post_save`` of the model's concrete class without
+        is refused, rolling the write back on `db`. When the save updated
+        `obj`'s row (a ``post_save`` of the model's concrete class without
         ``created``, with `obj`'s key, on `db`) and a key in `named`
         (`_named_keys` of the values) is `obj`'s, the row was stored
         meanwhile (by a concurrent write, between `_refuse_stored_key`'s
@@ -784,11 +784,12 @@ class ModelWorkflow:
         the race's sign, an update of it: it cannot be told from the race
         inside the transaction, and gets the client's 400, unlogged. A
         database router that picks the alias from the instance gets a
-        ``CheckedBodyMismatch`` on every create: `db` is
-        ``router.db_for_write(model)``, and a save elsewhere fails closed
-        (nothing is written wrongly). It
-        sees the model's own row only: an ancestor row a multi-table save
-        updates sends no ``post_save`` (follow-up
+        ``CheckedBodyMismatch`` on every create: ``db`` is
+        ``router.db_for_write(model)``, and a save to another alias is
+        refused. The rollback covers ``db`` only (the transaction is
+        opened on it), so a route's save must not go to another alias: its
+        row may stay there. It sees the model's own row only: an ancestor row a
+        multi-table save updates sends no ``post_save`` (follow-up
         ``checked-create-mti-parent-race``)."""
         concrete = self.model._meta.concrete_model
         pk = concrete._meta.pk
@@ -826,7 +827,7 @@ class ModelWorkflow:
             "inserted an instance of another model (a subclass included), or "
             "wrote without sending post_save (as a queryset update or "
             "bulk_create does). A checked create inserts the row it returns; "
-            "the write is rolled back."
+            f"the write is rolled back on {db!r} only."
         )
         errors_logger.error("Refused a checked save: %s", mismatch.diagnosis)
         raise mismatch
