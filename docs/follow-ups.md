@@ -2398,27 +2398,68 @@ withdrawal).
 type-strictly by looking inside the types it knows (tuples, lists,
 `deque`s, sets, dicts and their subclasses, `defaultdict`, `ChainMap`,
 `range`, `slice`, mapping proxies over a `dict`, `OrderedDict`,
-`defaultdict` or `ChainMap`, `SimpleNamespace`, dataclasses, `int`,
-`float`, `complex`, `Decimal`, `str` and `bytes`). Anything else falls back to its own `==`: a
-`collections.UserDict` (directly, or as one of a `ChainMap`'s maps), a
-`bytearray` subclass, or any other class. There a loose `==` is accepted:
-`UserDict(a=1)` against `UserDict(a=True)` is the same, and so is a
-`ChainMap` over each, while a mapping proxy over a `UserDict` is refused
-(fail closed). So two hooks closing over such values that differ only
-where that `==` does not look are the same, and a version built again
-with the other one keeps the first one's hooks without an error.
+`defaultdict` or `ChainMap`, `SimpleNamespace`, dataclasses (over a
+`functools.partial`, `bytearray`, `array.array` or `datetime.date` too),
+Django's `LazyObject`s, by the value they wrap, `int`, `float`,
+`complex`, `Decimal`, `str` and `bytes`). Anything else falls back to its
+own `==`: a `collections.UserDict` (directly, or as one of a `ChainMap`'s
+maps), a `bytearray` subclass that is no dataclass, or any other class.
+There a loose `==` is accepted: `UserDict(a=1)` against
+`UserDict(a=True)` is the same, and so is a `ChainMap` over each, while a
+mapping proxy over a `UserDict` is refused (fail closed). So two hooks
+closing over such values that differ only where that `==` does not look
+are the same, and a version built again with the other one keeps the
+first one's hooks without an error.
+
+Proxies and wrappers are the way past the instance-state comparison: a
+class that is no dataclass, with an `==` of its own that forwards to a
+value it wraps (as Django's `LazyObject`s did before `_same_value` looked
+inside them), is compared by that `==` alone, so the wrapped value is
+compared loosely and the wrapper's own state not at all. Cases proved
+the same today, though they differ:
+
+- a pydantic `BaseModel` with an `Any` field, `M(x=1)` against
+  `M(x=True)`, or with a private attribute set to `1` against `True`;
+- a Django model instance against one of the same pk with another field
+  (`User(pk=1, username="a")` against `User(pk=1, username="b")`);
+- datetimes at the same instant in another timezone, or of another
+  `fold` (a dataclass over `datetime` compares both);
+- `memoryview(b"x")` against `memoryview(bytearray(b"x"))`;
+- a callable object compared by its own `==` as an argument
+  (`registration._same_argument`): a dataclass factory with `flag=1`
+  against one with `flag=True`.
+
+State hidden from the instance-state comparison is not compared either
+(`_same_value`'s docstring), in these cases:
+
+- state held outside the object: a guard whose `check` reads a dict keyed
+  by `id(self)`, a frozen dataclass of no fields, is the same as another
+  reading another value there;
+- a function's `__globals__`: a hook reading a module global is the same
+  as the hook a module executed again with another value of that global
+  builds (name, closure, defaults and code are compared, not globals);
+- a classmethod bound to a class whose metaclass `__eq__` calls two
+  classes equal: the classmethod of a class defined again, reading another
+  class attribute, is the same hook;
+- a metaclass `__getattribute__` hiding `__dataclass_fields__`: the
+  dataclass is then compared by its `==` alone, so one whose state is
+  derived from an `InitVar` (`==` being `() == ()`) is the same as another
+  built from another value.
 
 Test (in `tests/test_versioned_registries.py`):
 `_same_value(collections.UserDict(a=1), collections.UserDict(a=True))`
 and `_same_value(collections.ChainMap(collections.UserDict(a=1)),
-collections.ChainMap(collections.UserDict(a=True)))` are `True` today;
-under the fix below they are `False`. Fix: compare an allowlist of types
-structurally (the ones above) and anything else only by identity (`is`),
-as functions are. This refuses more URLconfs imported again: any hook
-closing over a value of another class built afresh (a `UserDict`, a
-`pathlib.Path`, a `datetime`, an app's own value object) would be
-another hook, so the allowlist would need to grow (immutable standard
-types compared by value) before it is safe to adopt.
+collections.ChainMap(collections.UserDict(a=True)))` are `True` today, as
+is `_same_value` (or `_same_hook_code`, `registration._same_argument`) of
+each pair above; under the fix below they are `False`, but for state held
+outside the object or in a function's `__globals__`, which no comparison
+of the values reads (those stay known limits). Fix: compare an allowlist
+of types structurally (the ones above) and anything else only by
+identity (`is`), as functions are. This refuses more URLconfs imported
+again: any hook closing over a value of another class built afresh (a
+`UserDict`, a `pathlib.Path`, a `datetime`, an app's own value object)
+would be another hook, so the allowlist would need to grow (immutable
+standard types compared by value) before it is safe to adopt.
 
 <a id="same-slug-warning-lambdas"></a>
 ## same-slug-warning-lambdas: the same-slug replacement WARNING misses a swap between two lambdas of one scope

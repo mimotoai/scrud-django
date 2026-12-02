@@ -18,9 +18,11 @@ URLconf, `tests.version_declared_urls`), it is refused; declared again
 alike, nothing of it is forgotten; a test redeclares one only after its
 reset (`scrud_django.ninja.api._reset_version`)."""
 
+import array
 import collections
 import collections.abc
 import dataclasses
+import datetime
 import decimal
 import functools
 import importlib
@@ -35,6 +37,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError, connections
 from django.http import Http404
 from django.test import override_settings
+from django.utils.functional import SimpleLazyObject, empty
 
 import scrud_django.ninja
 from scrud_django import registration, services
@@ -3310,11 +3313,344 @@ def test_slots_given_as_a_set_are_read(cls):
     assert not _same_value(_set_mode(cls(1.5), 1), _set_mode(cls(1.5), True))
 
 
-def test_a_lazy_object_built_again_falls_back_to_its_equality():
-    from django.utils.functional import SimpleLazyObject
-
+def test_a_lazy_object_built_again_is_the_same():
     assert _same_value(SimpleLazyObject(lambda: 1), SimpleLazyObject(lambda: 1))
     assert not _same_value(SimpleLazyObject(lambda: 1), SimpleLazyObject(lambda: 2))
+
+
+def _lazy_guard(role):
+    return SimpleLazyObject(lambda: _InitVarGuard(role))
+
+
+class _OtherLazy(SimpleLazyObject):
+    pass
+
+
+class _MisreportingLazy(SimpleLazyObject):
+    """A lazy object whose ``_wrapped``, read through it, is always ``1``
+    (its instance dict's ``_wrapped`` is what it was set up with)."""
+
+    _wrapped = property(lambda self: 1)
+
+
+def _evaluated(value):
+    """`value`, a lazy object, set up (as a read through it sets it up)."""
+    value._setup()
+    assert value.__dict__["_wrapped"] is not empty
+    return value
+
+
+@pytest.mark.parametrize("evaluate", [False, True], ids=["lazy", "evaluated"])
+@pytest.mark.parametrize(
+    "build, other",
+    [
+        (lambda: _lazy_guard("anyone"), lambda: _lazy_guard("admin")),
+        (lambda: SimpleLazyObject(lambda: 1), lambda: SimpleLazyObject(lambda: True)),
+        (lambda: _MisreportingLazy(lambda: 1), lambda: _MisreportingLazy(lambda: True)),
+        (lambda: _OtherLazy(lambda: 1), lambda: SimpleLazyObject(lambda: 1)),
+    ],
+    ids=["initvar-guard", "int-bool", "misreporting", "other-class"],
+)
+def test_a_lazy_object_is_compared_by_the_value_it_wraps(build, other, evaluate):
+    old, new = build(), other()
+    if evaluate:
+        _evaluated(old), _evaluated(new)
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert not _same_hook_values(_closing_over(build()), _closing_over(other()))
+
+
+def test_lazy_objects_whose_equality_calls_them_equal_are_compared_by_what_they_wrap():
+    old, new = _lazy_guard("anyone"), _lazy_guard("admin")
+    assert old == new  # its == forwards to the dataclass's: () == ()
+    assert not _same_value(old, new)
+    assert _MisreportingLazy(lambda: 1) == _MisreportingLazy(lambda: True)
+
+
+@pytest.mark.parametrize("evaluate", [False, True], ids=["lazy", "evaluated"])
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _lazy_guard("".join(["ad", "min"])),
+        lambda: SimpleLazyObject(lambda: (int("1000"), [int("2000")])),
+        lambda: _MisreportingLazy(lambda: int("1000")),
+    ],
+    ids=["initvar-guard", "tuple", "misreporting"],
+)
+def test_a_lazy_object_wrapping_a_value_built_again_alike_is_the_same(build, evaluate):
+    old, new = build(), build()
+    if evaluate:
+        _evaluated(old)
+    assert _same_value(old, new)
+    assert _same_value(new, old)
+    assert _same_hook_values(_closing_over(build()), _closing_over(build()))
+
+
+def test_a_lazy_object_whose_evaluation_raises_is_not_the_same():
+    def build():
+        return SimpleLazyObject(lambda: 1 / 0)
+
+    assert not _same_value(build(), build())
+    assert not _same_value(_lazy_guard("admin"), build())
+
+
+def _closing_over_lazy_guard(role):
+    guard = _lazy_guard(role)
+
+    def check(request, resource_type, body, context):
+        return guard.check(request, resource_type, body, context)
+
+    return check
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_closing_over_a_lazy_guard_of_other_state_is_refused():
+    iri, slug, label = "tests://LazyGuard", "lazy-guards", "lazy-guard"
+    try:
+        _strict_guard_version(iri, slug, label, _closing_over_lazy_guard("admin"))
+        with pytest.raises(ImproperlyConfigured):
+            _strict_guard_version(iri, slug, label, _closing_over_lazy_guard("anyone"))
+        (guard,) = type_options(iri, label=label).checks
+        assert guard(None, None, None, None) is True
+        # A new lazy guard wrapping an equal one is the same version.
+        _strict_guard_version(iri, slug, label, _closing_over_lazy_guard("admin"))
+    finally:
+        _reset_version(label)
+
+
+def _role_is_admin(role, *args):
+    return role == "admin"
+
+
+@dataclasses.dataclass(init=False)
+class _PartialGuard(functools.partial):
+    """A dataclass over ``functools.partial`` with no fields of its own (its
+    ``==`` is ``() == ()``): what it calls is the partial's state."""
+
+    def check(self, request, resource_type, body, context):
+        return self()
+
+
+@dataclasses.dataclass(init=False)
+class _BytesGuard(bytearray):
+    pass
+
+
+@dataclasses.dataclass(init=False)
+class _ArrayGuard(array.array):
+    pass
+
+
+@dataclasses.dataclass(init=False)
+class _DateGuard(datetime.date):
+    pass
+
+
+@dataclasses.dataclass(init=False)
+class _DateTimeGuard(datetime.datetime):
+    pass
+
+
+_UTC = datetime.UTC
+_PLUS_ONE = datetime.timezone(datetime.timedelta(hours=1))
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (
+            _PartialGuard(_role_is_admin, "anyone"),
+            _PartialGuard(_role_is_admin, "admin"),
+        ),
+        (_PartialGuard(_role_is_admin, 1), _PartialGuard(_role_is_admin, True)),
+        (
+            _PartialGuard(_role_is_admin, role="anyone"),
+            _PartialGuard(_role_is_admin, role="admin"),
+        ),
+        (_PartialGuard(_role_is_admin), _PartialGuard(_allow_all)),
+        (_BytesGuard(b"anyone"), _BytesGuard(b"admin")),
+        (_ArrayGuard("i", [1]), _ArrayGuard("i", [2])),
+        # Equal by `array`'s ==, which compares the items' values.
+        (_ArrayGuard("i", [1]), _ArrayGuard("d", [1.0])),
+        (_DateGuard(2026, 1, 1), _DateGuard(2026, 1, 2)),
+        # Equal by `datetime`'s ==: the same instant in another zone.
+        (
+            _DateTimeGuard(2026, 1, 1, 12, tzinfo=_UTC),
+            _DateTimeGuard(2026, 1, 1, 13, tzinfo=_PLUS_ONE),
+        ),
+        (_DateTimeGuard(2026, 1, 1, fold=0), _DateTimeGuard(2026, 1, 1, fold=1)),
+    ],
+    ids=[
+        "partial-args",
+        "partial-int-bool",
+        "partial-keywords",
+        "partial-func",
+        "bytearray",
+        "array",
+        "array-typecode",
+        "date",
+        "datetime-zone",
+        "datetime-fold",
+    ],
+)
+def test_a_dataclass_over_a_built_in_type_is_compared_by_its_state(old, new):
+    assert old == new  # its own ==, of no fields: () == ()
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert not _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _PartialGuard(_role_is_admin, "".join(["ad", "min"]), x=int("1000")),
+        lambda: _BytesGuard(b"admin"),
+        lambda: _ArrayGuard("i", [int("1000")]),
+        lambda: _DateGuard(2026, 1, 1),
+        lambda: _DateTimeGuard(2026, 1, 1, 12, tzinfo=_UTC, fold=1),
+    ],
+    ids=["partial", "bytearray", "array", "date", "datetime"],
+)
+def test_a_dataclass_over_a_built_in_type_built_again_alike_is_the_same(build):
+    old, new = build(), build()
+    assert old is not new
+    assert _same_value(old, new)
+    assert _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+@dataclasses.dataclass(init=False)
+class _BufferingBytesGuard(bytearray):
+    """A ``bytearray`` whose buffer (``__buffer__``, Python 3.12 on), which
+    ``bytearray``'s ``==`` reads, is always the same."""
+
+    def __buffer__(self, flags):
+        return memoryview(b"same")
+
+
+def test_a_dataclass_over_a_bytearray_with_its_own_buffer_is_not_the_same():
+    # Fail closed: its base type's == reads it through `__buffer__`, which
+    # may answer anything, so even alike it is not the same.
+    assert not _same_value(
+        _BufferingBytesGuard(b"anyone"), _BufferingBytesGuard(b"admin")
+    )
+    assert not _same_value(
+        _BufferingBytesGuard(b"admin"), _BufferingBytesGuard(b"admin")
+    )
+
+
+@dataclasses.dataclass
+class _ErrorGuard(Exception):
+    role: str
+
+
+def test_a_dataclass_over_a_built_in_type_without_an_equality_is_not_the_same():
+    # Fail closed: `BaseException` holds state (its `args`, traceback,
+    # context) that no member descriptor reads, and has no `==` of its own.
+    assert not _same_value(_ErrorGuard("admin"), _ErrorGuard("admin"))
+    error = _ErrorGuard("admin")
+    assert _same_value(error, error)
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_with_a_partial_dataclass_guard_of_other_arguments_is_refused():
+    iri, slug, label = (
+        "tests://PartialDataclassGuard",
+        "partial-dataclass-guards",
+        "partial-dataclass-guard",
+    )
+    try:
+        _strict_guard_version(
+            iri, slug, label, _PartialGuard(_role_is_admin, "admin").check
+        )
+        with pytest.raises(ImproperlyConfigured):
+            _strict_guard_version(
+                iri, slug, label, _PartialGuard(_role_is_admin, "anyone").check
+            )
+        (guard,) = type_options(iri, label=label).checks
+        assert guard(None, None, None, None) is True
+        # A new, equal instance is the same version.
+        _strict_guard_version(
+            iri, slug, label, _PartialGuard(_role_is_admin, "admin").check
+        )
+    finally:
+        _reset_version(label)
+
+
+def test_a_slot_whose_descriptor_and_name_are_both_gone_is_not_the_same():
+    class Dropped(float):
+        __slots__ = ("mode",)
+
+    old, new = _set_mode(Dropped(1.5), 1), _set_mode(Dropped(1.5), True)
+    alike = _set_mode(Dropped(1.5), 1)
+    del Dropped.mode  # the slots' values stay, unreachable by name
+    Dropped.__slots__ = ()
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    # Fail closed: its layout holds a slot no descriptor reads, so even
+    # alike it is not the same.
+    assert not _same_value(old, alike)
+
+
+@dataclasses.dataclass(frozen=True)
+class _AllowDenyGuard:
+    """A guard of no fields (``==`` is ``() == ()``) whose state is two
+    slots, either of which may be left unset."""
+
+    __slots__ = ("allow", "deny")
+
+
+def _allow_deny(**slots):
+    value = _AllowDenyGuard()
+    for name, slot in slots.items():
+        object.__setattr__(value, name, slot)
+    return value
+
+
+def test_an_unset_slot_is_compared_as_unset():
+    old, new = _allow_deny(allow="x"), _allow_deny(deny="x")
+    assert old == new
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert _same_value(_allow_deny(allow="x"), _allow_deny(allow="x"))
+
+
+class _EmptyIterTuple(tuple):
+    def __iter__(self):
+        return iter(())
+
+
+class _EmptyIterFrozenset(frozenset):
+    def __iter__(self):
+        return iter(())
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (_EmptyIterTuple((1,)), _EmptyIterTuple((True,))),
+        (_EmptyIterFrozenset({1}), _EmptyIterFrozenset({True})),
+    ],
+    ids=["tuple", "frozenset"],
+)
+def test_a_structural_subclass_is_read_past_its_own_iter(old, new):
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+class _ExtraPartial(functools.partial):
+    pass
+
+
+def _extra_factory(extra):
+    factory = _ExtraPartial(int)
+    factory.extra = extra
+    return collections.defaultdict(factory)
+
+
+def test_a_defaultdict_factory_partials_attributes_are_compared():
+    assert not _same_value(_extra_factory(1), _extra_factory(2))
+    assert not _same_value(_extra_factory(1), _extra_factory(True))
+    assert _same_value(_extra_factory(int("1000")), _extra_factory(int("1000")))
 
 
 class _ClassPropertyFloat(float):

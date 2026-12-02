@@ -434,20 +434,30 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   field, `compare=False` ones too, its instance state, `vars()` and
   `__slots__` values, so an attribute set from an `InitVar` counts, and the
   instance equal by its own `==`: one with `eq=False` built again is not the
-  same). Instance state counts whatever it holds: a
+  same; over a built-in base, what that base holds too: a
+  `functools.partial`'s function, arguments and keywords, and a
+  `bytearray`'s, `array.array`'s or `datetime.date`'s value, compared by
+  that base's own `==` and its getset attributes, such as an `array`'s
+  `typecode` and a `datetime`'s `tzinfo` and `fold`). Instance state
+  counts whatever it holds: a
   `functools.cached_property` populated on one instance and not on the other
   (or populated with values not the same), or a function built in
   `__post_init__`, makes a value built again not the same, and a version
   whose hook closes over one cannot be built twice (fail closed); instance
   state is read through the descriptors the classes of the value's MRO
   define for themselves, not through a `__getattribute__` of its own, and
-  state a class hides from those reads (behind a `__dict__` property,
-  another descriptor stored as `__dict__`, or a slot whose descriptor is
-  gone or renamed) is not the same either; a slot whose descriptor is
-  deleted and whose name is also dropped from a reassigned `__slots__` is
-  not found. A set's elements and a dict's keys are compared from both
-  sides, so a loose `==` (a `Counter`'s, which ignores zero counts) does not
-  hide one; a plain dict's order is not compared, an `OrderedDict`'s is. A
+  state a class hides from those reads is not the same either: behind a
+  `__dict__` property or another descriptor stored as `__dict__`, in a
+  slot whose descriptor is gone or renamed (one whose name is dropped from
+  a reassigned `__slots__` too is found by the size of the instance's
+  layout), in a built-in base without an `==` of its own (an exception's),
+  or behind a `__buffer__` of a `bytearray` subclass's own, which that
+  base's `==` reads. State held elsewhere (outside the object, in a
+  function's `__globals__`) or hidden by a metaclass is not compared
+  (follow-up `same-value-equality-fallback`). A set's elements and a
+  dict's keys are compared from both sides, so a loose `==` (a
+  `Counter`'s, which ignores zero counts) does not hide one; a plain
+  dict's order is not compared, an `OrderedDict`'s is. A
   mapping proxy is compared by the mapping it wraps when that is a `dict`,
   `OrderedDict`, `defaultdict` or `ChainMap` exactly, the same class in
   both; a proxy over any other mapping (a `UserDict`, a dict subclass, a
@@ -469,8 +479,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `__class__` (the generic ones of `object` and of the types listed here
   aside), and not otherwise (a `namedtuple`, a `list` subclass), the base
   type's `==` reading nothing the type-strict comparison does not. A value
-  is classified by its own type, not by the `__class__` it answers: a lazy
-  object (Django's `SimpleLazyObject`) is compared by its own `==`. A
+  is classified by its own type, not by the `__class__` it answers: a
+  Django lazy object (a `LazyObject`, such as `SimpleLazyObject`, whose
+  `==` is its wrapped value's) is the same as another of its class when
+  the values they wrap are the same, each read from the object's own
+  instance dict, not through it, and set up first through its class's
+  `_setup` if it is not yet; one whose setup raises is not the same. A
   comparison that raises an `Exception`, or would never end (two distinct
   values each referring to itself, stopped by Python's recursion limit),
   is not the same. Within one comparison a pair of values found the same is

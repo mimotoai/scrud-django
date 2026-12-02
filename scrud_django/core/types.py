@@ -50,6 +50,7 @@ from typing import Any, Protocol
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.utils.functional import LazyObject, empty
 from scoped_rbac import access
 from scoped_rbac.rbac_contexts import DEFAULT_CONTEXT
 
@@ -388,12 +389,25 @@ def _same_value(old, new) -> bool:
     inside are also compared by their instance state (`_same_state`: their
     ``vars()`` and slot values, read through the descriptors the classes
     of their MRO define for themselves, not through a ``__getattribute__``
-    of their own); state a class hides from those reads is not the same.
-    Known limit: a slot whose descriptor is deleted and whose name is
-    dropped from a reassigned ``__slots__`` too is not found
-    (`_slot_values`). A mapping proxy is compared by the mapping it wraps,
-    found through CPython's garbage collector (`_proxied`): on another
-    implementation no proxy is the same.
+    of their own, a ``functools.partial`` base's function, arguments and
+    keywords included, and what a built-in base holds beyond those, a
+    ``bytearray``'s, ``array.array``'s or ``datetime.date``'s, compared by
+    that base's own ``__eq__`` called directly and its getset descriptors,
+    `_same_layout`). State a class hides from those reads in a way they
+    find (a ``__dict__`` property, a slot whose descriptor is gone, a
+    layout no descriptor reads, `_hides_state`; a built-in base without an
+    ``__eq__`` of its own) is not the same; state held elsewhere (outside
+    the object, in a function's ``__globals__``) or hidden by a metaclass
+    (one whose ``__eq__`` calls two classes equal, so that a classmethod
+    bound to either is one hook; one whose ``__getattribute__`` hides
+    ``__dataclass_fields__``) is not compared (follow-up
+    ``same-value-equality-fallback``). A Django lazy object (a
+    ``LazyObject``, such as ``SimpleLazyObject``) is compared by the value
+    it wraps, read from its instance dict and set up first through its
+    class's ``_setup`` if it is not yet (`_lazy_wrapped`). A mapping proxy
+    is compared by the mapping it wraps, found through CPython's garbage
+    collector (`_proxied`): on another implementation no proxy is the
+    same.
 
     It fails closed: an ``Exception`` while comparing (an ``==`` that
     raises, a ``RecursionError`` from two distinct values each referring
@@ -453,6 +467,13 @@ def _same(old, new) -> bool:
             and type(old_mapping) in _PROXIED
             and _same_value(old_mapping, new_mapping)
         )
+    if issubclass(cls, LazyObject):
+        old_wrapped, new_wrapped = _lazy_wrapped(old), _lazy_wrapped(new)
+        return (
+            old_wrapped is not _EMPTY
+            and new_wrapped is not _EMPTY
+            and _same_value(old_wrapped, new_wrapped)
+        )
     dataclass = dataclasses.is_dataclass(cls) and not issubclass(cls, type)
     subclass = issubclass(cls, (*_STRUCTURAL, SimpleNamespace)) and cls not in _EXACT
     inherited = subclass and _base_equality(cls)
@@ -467,7 +488,7 @@ def _same(old, new) -> bool:
         ):
             return False
     if dataclass or subclass or issubclass(cls, _STATEFUL):
-        if not _same_state(old, new):
+        if not _same_state(old, new, skipped=_HELD_BY_SAME):
             return False
         if not issubclass(cls, _STRUCTURAL):
             return True
@@ -491,6 +512,28 @@ def _hooks_attribute_reads(cls) -> bool:
         if base is not object and base not in _LOOKED_INSIDE
         for name in _ATTRIBUTE_HOOKS
     )
+
+
+def _lazy_wrapped(value):
+    """The value a Django lazy object wraps, read from its instance dict's
+    ``_wrapped`` (not through the object, whose reads are proxied), set up
+    first through the ``_setup`` its class defines (found in its MRO, not
+    read through the object) when it is not yet: ``_EMPTY`` when it has no
+    instance dict, no ``_wrapped`` there or none once set up. An exception
+    while it is set up propagates."""
+    state = _instance_dict(value)
+    if type(state) is not dict:
+        return _EMPTY
+    if state.get("_wrapped", _EMPTY) is empty:
+        cls = type(value)
+        setup = next(
+            _CLASS_DICT(base)["_setup"]
+            for base in _CLASS_MRO(cls)
+            if "_setup" in _CLASS_DICT(base)
+        )
+        type(setup).__get__(setup, value, cls)()
+    wrapped = state.get("_wrapped", _EMPTY)
+    return _EMPTY if wrapped is empty else wrapped
 
 
 def _base_equality(cls) -> bool:
@@ -587,10 +630,23 @@ _CLASS_DICT = type.__dict__["__dict__"].__get__
 _CLASS_MRO = type.__dict__["__mro__"].__get__
 _CLASS_NAME = type.__dict__["__name__"].__get__
 _DICT_OFFSET = type.__dict__["__dictoffset__"].__get__
+_WEAKREF_OFFSET = type.__dict__["__weakrefoffset__"].__get__
+_BASIC_SIZE = type.__dict__["__basicsize__"].__get__
+_ITEM_SIZE = type.__dict__["__itemsize__"].__get__
+_LAYOUT_BASE = type.__dict__["__base__"].__get__
+_TYPE_FLAGS = type.__dict__["__flags__"].__get__
+_POINTER_SIZE = struct.calcsize("P")
+# ``Py_TPFLAGS_HEAPTYPE`` and ``Py_TPFLAGS_IMMUTABLETYPE`` (a class a
+# ``class`` statement makes has the first and never the second), and
+# ``Py_TPFLAGS_MANAGED_DICT`` (an instance dict kept outside the layout,
+# CPython 3.11 on).
+_HEAP_TYPE, _IMMUTABLE_TYPE, _MANAGED_DICT = 1 << 9, 1 << 8, 1 << 4
 _STATE_DESCRIPTORS = (GetSetDescriptorType, MemberDescriptorType)
-# Built-in classes whose own member descriptors hold what `_same_value`
-# compares otherwise (a complex's parts, a namespace's dict, a partial's
-# function and arguments, a factory, a range's or slice's bounds).
+# Built-in classes whose own member descriptors hold their state, which
+# `_same` or `_same_factory` compares otherwise (a complex's parts, a
+# namespace's dict, a partial's function and arguments, a factory, a
+# range's or slice's bounds): `_same_state` skips them unless told
+# otherwise.
 _HELD_MEMBERS = frozenset(
     {
         complex,
@@ -601,20 +657,116 @@ _HELD_MEMBERS = frozenset(
         slice,
     }
 )
+# The classes of `_HELD_MEMBERS` whose members `_same` compares otherwise
+# for a value whose MRO holds them: not ``functools.partial``, whose
+# members it reads as instance state (only `_same_factory` compares a
+# partial's function and arguments otherwise).
+_HELD_BY_SAME = _HELD_MEMBERS - {functools.partial}
+# The classes `_hides_state` takes to hide nothing: ``object``, the types
+# `_same_value` looks inside (it reads what they hold through the type)
+# and those of `_HELD_MEMBERS` (their members hold their state).
+_READ_LAYOUTS = frozenset({object, *_LOOKED_INSIDE, *_HELD_MEMBERS})
 
 
-def _same_state(old, new) -> bool:
-    """Whether two objects' instance state is the same: their ``vars()``
-    (when they have a ``__dict__``) and their slot values (an unset slot
-    only against an unset one), read through the descriptors the classes
-    of their MRO define for themselves (`_instance_dict`, `_slot_values`,
-    which say what they read and their known limit); state a class hides
-    from those reads is not the same."""
-    old_state = [_instance_dict(old), *_slot_values(old)]
-    new_state = [_instance_dict(new), *_slot_values(new)]
+def _same_state(old, new, *, skipped=_HELD_MEMBERS) -> bool:
+    """Whether two objects of one class have the same instance state: their
+    ``vars()`` (when they have a ``__dict__``) and their slot values (an
+    unset slot only against an unset one), read through the descriptors
+    the classes of their MRO define for themselves (`_instance_dict`,
+    `_slot_values`, but the members of the `skipped` classes of
+    `_HELD_MEMBERS`, which the caller compares otherwise), and what their
+    layout holds beyond those (`_same_layout`). State a class hides from
+    those reads in a way they find (a ``__dict__`` property, a slot whose
+    descriptor is gone or renamed, a layout no descriptor reads, a
+    built-in base without an ``__eq__`` of its own) is not the same; state
+    held elsewhere (outside the object) is not compared."""
+    old_state = [_instance_dict(old), *_slot_values(old, skipped)]
+    new_state = [_instance_dict(new), *_slot_values(new, skipped)]
     if any(value is _UNREADABLE for value in (*old_state, *new_state)):
         return False
-    return _same_items(old_state, new_state)
+    return _same_items(old_state, new_state) and _same_layout(old, new)
+
+
+def _same_layout(old, new) -> bool:
+    """Whether what two objects of one class hold in their layout beyond
+    what their descriptors read is the same. Each class of their MRO whose
+    layout holds more (`_hides_state`) must be built in (a static type, or
+    one flagged ``Py_TPFLAGS_IMMUTABLETYPE``, which a class a ``class``
+    statement makes never is), the first of them must define its own
+    ``__eq__``, and no class before it in the MRO may define
+    ``__buffer__`` (through which a ``bytearray``'s ``==`` reads it): they
+    are then compared by that ``__eq__`` called directly
+    (``base.__eq__(old, new) is True``, whatever ``==`` a subclass
+    defines) and by the values the getset descriptors those classes define
+    for themselves answer (but ``__dict__`` and ``__weakref__``: a
+    ``datetime``'s ``tzinfo`` and ``fold``, an ``array``'s ``typecode``).
+    Otherwise (a slot of a ``class`` statement's class that no descriptor
+    reads, a built-in class without an ``__eq__`` of its own, such as
+    ``BaseException``) they are not the same."""
+    mro = _CLASS_MRO(type(old))
+    hiding = [base for base in mro if _hides_state(base)]
+    if not hiding:
+        return True
+    if not all(
+        _TYPE_FLAGS(base) & _IMMUTABLE_TYPE or not _TYPE_FLAGS(base) & _HEAP_TYPE
+        for base in hiding
+    ) or any("__buffer__" in _CLASS_DICT(base) for base in mro[: mro.index(hiding[0])]):
+        return False
+    equal = _CLASS_DICT(hiding[0]).get("__eq__")
+    if equal is None or equal(old, new) is not True:
+        return False
+    return _same_items(_getset_values(old, hiding), _getset_values(new, hiding))
+
+
+def _hides_state(cls) -> bool:
+    """Whether instances of `cls` hold state in the part of their layout
+    `cls` adds that no descriptor of its own reads: that part
+    (``__basicsize__`` past its layout base's, ``__base__``) is larger than
+    a pointer for each of its own member descriptors and for the
+    ``__dict__`` and ``__weakref__`` it adds there (a dict or weakref list
+    its layout base has not, not managed outside the layout), or `cls`
+    makes its instances of variable size (``__itemsize__``). A class
+    `_same_value` reads otherwise (`_READ_LAYOUTS`) hides none. The layout
+    CPython 3.11 to 3.13 give a class a ``class`` statement makes is its
+    base's, its slots and the ``__dict__`` and ``__weakref__`` it adds, so
+    such a class hides state only when a slot's descriptor is gone; a
+    built-in class that holds anything but member descriptors (a
+    ``bytearray``, ``array.array``, ``datetime.date``) hides it."""
+    base = _LAYOUT_BASE(cls)
+    if base is None or cls in _READ_LAYOUTS:
+        return False
+    start = _BASIC_SIZE(base)
+    members = {
+        id(found)
+        for found in _CLASS_DICT(cls).values()
+        if type(found) is MemberDescriptorType and found.__objclass__ is cls
+    }
+    placed = bool(
+        _DICT_OFFSET(cls)
+        and not _DICT_OFFSET(base)
+        and not _TYPE_FLAGS(cls) & _MANAGED_DICT
+    ) + bool(_WEAKREF_OFFSET(cls) > 0 and not _WEAKREF_OFFSET(base))
+    return _BASIC_SIZE(cls) - start > (len(members) + placed) * _POINTER_SIZE or bool(
+        _ITEM_SIZE(cls) and not _ITEM_SIZE(base)
+    )
+
+
+def _getset_values(value, classes) -> list:
+    """The values the getset descriptors each of `classes` defines for
+    itself answer for `value`, by name, but ``__dict__`` and
+    ``__weakref__``."""
+    values = []
+    for cls in classes:
+        attributes = _CLASS_DICT(cls)
+        for name in sorted(attributes):
+            found = attributes[name]
+            if (
+                type(found) is GetSetDescriptorType
+                and found.__objclass__ is cls
+                and name not in ("__dict__", "__weakref__")
+            ):
+                values.append(found.__get__(value, cls))
+    return values
 
 
 def _instance_dict(value):
@@ -639,23 +791,22 @@ def _instance_dict(value):
     return _UNREADABLE if _DICT_OFFSET(cls) else _EMPTY
 
 
-def _slot_values(value) -> list:
+def _slot_values(value, skipped=_HELD_MEMBERS) -> list:
     """A value's slot values: those of the member descriptors each class
     in its MRO defines for itself (``__objclass__``), found in the class's
     own attributes, by name, an unset slot as ``_EMPTY``; a class of
-    `_HELD_MEMBERS`, whose members `_same_value` compares otherwise, is
-    skipped. ``[_UNREADABLE]`` when a class hides one: a member descriptor
-    stored under another name than its own, or a ``__slots__`` that is not
-    a ``str``, tuple, list or dict or does not name exactly the class's
-    member descriptors (one deleted, or ``__slots__`` reassigned).
-
-    Known limit: a slot whose descriptor is deleted from its class and
-    whose name is also dropped from a reassigned ``__slots__`` is not
-    found (its value stays in the object; finding it would need
-    ``__basicsize__`` accounting)."""
+    `skipped` (`_HELD_MEMBERS`, or those of it the caller compares
+    otherwise) is skipped. ``[_UNREADABLE]`` when a class hides one: a
+    member descriptor stored under another name than its own, or a
+    ``__slots__`` that is not a ``str``, or a tuple, list, dict, set or
+    frozenset of ``str``, or does not name exactly the class's member
+    descriptors (one deleted, or ``__slots__`` reassigned). A slot whose
+    descriptor is deleted and whose name is also dropped from a reassigned
+    ``__slots__`` is not found here; `_hides_state` finds its place in the
+    layout."""
     values = []
     for cls in _CLASS_MRO(type(value)):
-        if cls in _HELD_MEMBERS:
+        if cls in skipped:
             continue
         attributes = _CLASS_DICT(cls)
         members = {
