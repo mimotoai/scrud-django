@@ -1603,20 +1603,27 @@ def _withdraw_claim(entry: _Representation, iri: str, label: str | None) -> None
             del _REPRESENTATIONS[iri]
 
 
-def _withdraw_claims(specs, *, label: str | None = None) -> None:
-    """Withdraw the claim each of `specs` registered (`TypeSpec.register`,
-    for the API version `label`, ``None`` unversioned) on its type IRI, and
-    no other: ``api()`` withdraws those of a build that fails after
-    registering them, so that a corrected one may register another
-    representation, while the claims of an earlier build of the type (or a
-    concurrent one) stand. A built-in type's spec claims none."""
+def _withdraw_claims(specs) -> None:
+    """Withdraw the unversioned claim each of `specs` registered
+    (`TypeSpec.register`) on its type IRI, and no other: ``api()``
+    withdraws those of an unversioned build that fails after registering
+    them, so that a corrected one may register another representation,
+    while the claims of an earlier build of the type (or a concurrent one)
+    stand. A built-in type's spec claims none. A claim that does not stand
+    is a bug of the claims' bookkeeping (``AssertionError``, naming the
+    type), never skipped."""
     with _REPRESENTATIONS_LOCK:
         for spec in specs:
             if spec._built_in:
                 continue
-            entry = _REPRESENTATIONS.get(spec.resource_type_uri)
-            if entry is not None and label in entry.claims:
-                _withdraw_claim(entry, spec.resource_type_uri, label)
+            iri = spec.resource_type_uri
+            entry = _REPRESENTATIONS.get(iri)
+            if entry is None or entry.claims.get(None, 0) < 1:
+                raise AssertionError(
+                    f"The unversioned claim on the type {iri!r} that a failed "
+                    "build registered does not stand."
+                )
+            _withdraw_claim(entry, iri, None)
 
 
 def _forget_representations(label: str) -> None:

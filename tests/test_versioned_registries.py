@@ -2786,6 +2786,9 @@ def test_a_version_may_leave_a_type_out_of_its_catalog(isolated_registries):
             ui_types=False,
         )
         assert label in versions()
+        # Each API's catalog as it asked: the unversioned one lists the
+        # type, the version's does not.
+        assert iri in services.services
         assert iri not in services.versioned.get(label, {})
         # And the other way round, unversioned after a version.
         other_iri = "tests://RegisterServiceOtherWay"
@@ -2801,6 +2804,8 @@ def test_a_version_may_leave_a_type_out_of_its_catalog(isolated_registries):
             ui_types=False,
             urls_namespace="register-service-other-u",
         )
+        assert other_iri in services.versioned["register-service-on"]
+        assert other_iri not in services.services
     finally:
         _reset_version(label)
         _reset_version("register-service-on")
@@ -2889,6 +2894,43 @@ def test_a_failed_unversioned_build_keeps_an_earlier_builds_claim(
     assert _stored_required(iri) == ["name"]
 
 
+def _failing_schema():
+    raise RuntimeError("its schema fails")
+
+
+@pytest.mark.django_db
+def test_a_build_failing_partway_through_its_types_leaves_no_claim(
+    isolated_registries,
+):
+    first_iri = "tests://PartwayFirst"
+    second_iri = "tests://PartwaySecond"
+    with pytest.raises(RuntimeError, match="its schema fails"):
+        scrud_django.ninja.api(
+            types=[
+                _named_spec(first_iri, "partway-first", "name"),
+                # Registered after the first, failing once claimed.
+                registration.json_resource_type_spec(
+                    second_iri, "partway-second", schema_func=_failing_schema
+                ),
+            ],
+            ui_types=False,
+            urls_namespace="partway-a",
+        )
+    assert first_iri not in registration._REPRESENTATIONS
+    assert second_iri not in registration._REPRESENTATIONS
+    # Corrected, with another representation of the first type: built.
+    scrud_django.ninja.api(
+        types=[
+            _named_spec(first_iri, "partway-first", "title"),
+            _named_spec(second_iri, "partway-second", "name"),
+        ],
+        ui_types=False,
+        urls_namespace="partway-b",
+    )
+    assert _stored_required(first_iri) == ["title"]
+    assert _stored_required(second_iri) == ["name"]
+
+
 def _failing_urls(slug):
     raise RuntimeError("its routes fail")
 
@@ -2941,7 +2983,7 @@ def test_an_unversioned_api_refused_registers_none_of_its_types(
 
 
 @pytest.mark.django_db
-def test_a_failed_build_forgets_its_documents():
+def test_a_failed_build_forgets_its_documents(isolated_registries):
     iri, label = "tests://FailedBuildDocuments", "failed-build-documents"
 
     def documenting(ctx):
