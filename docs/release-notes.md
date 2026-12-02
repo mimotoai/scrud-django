@@ -112,18 +112,27 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   key whose link is not the primary key too (Django's `Model.pk`
   setter), so `pk` must hold those as well: for a child with a primary
   key of its own an update naming `pk` is refused (it was a 500); name
-  the child's key by its field's name.
+  the child's key by its field's name. A key given `None` is such another
+  value on an update ("A key cannot be changed."), while a create reads
+  `None` for a key its save fills as no key: a route sharing one schema
+  for create and update with `id: int | None = None` and sending
+  `payload.dict()` as `values` gives `{"id": None}` on every update whose
+  body leaves the key out, and is refused. Send
+  `payload.dict(exclude_unset=True)`, or leave the key out of the update
+  schema.
 * **A checked create giving `None` for a key its save does not fill is
   refused.** A `write` or `save_checked` create whose `values` give
   `None` for a natural key, or for a primary key with only a
   `db_default`, now gets `RequestFieldsInvalidError` (400, "Not a valid
   primary key.", keyed by the name used) before any lookup or save,
-  where 0.18.0's `save_checked` saved it and failed or inserted a `NULL`
-  key (see the Fixed entry on a natural key as `None`). `None` for a key
-  the save fills (an `AutoField`-family primary key, or one with a
-  `default`, such as a UUID's `uuid4`) names no key: such a create
-  inserts a row with a fresh key, as 0.18.0's did by `pk`. The
-  `db_default` case is follow-up `checked-create-db-filled-keys`.
+  where 0.18.0's `save_checked` ran the route's `save` with it: on SQLite
+  a `CharField` natural key given `None` was saved as `""`, and an
+  integer one inserted with a key the database picked, the object
+  returned keeping `None` (other backends, and a `db_default` key, were
+  not tried). `None` for a key the save fills (an `AutoField`-family
+  primary key, or one with a `default`, such as a UUID's `uuid4`) names
+  no key: such a create inserts a row with a fresh key, as 0.18.0's did.
+  The `db_default` case is follow-up `checked-create-db-filled-keys`.
 * **`type-documents` is a reserved slug for every `api()`, unversioned
   included.** A version serves its generated documents at
   `type-documents/<slug>/`, and `scrud_django.ninja.api.RESERVED_SLUGS`
@@ -366,8 +375,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `$ref` and a percent-encoded pointer are followed, and an Enum's type is
   its JSON type. The check calls document callables: one that raises a
   database error (a table `migrate` has not created yet) is the Warning
-  `scrud_django.W011`, so `migrate` still runs (inside an atomic block the
-  call runs under a savepoint, so a failed query does not abort an enclosing
+  `scrud_django.W011`, so `migrate` still runs (when the default
+  database's connection is inside an atomic block the call runs under a
+  savepoint there, so a failed query does not abort an enclosing
   PostgreSQL transaction); any other exception from the call is an `E018`.
   It walks `properties` only (not `items` or `additionalProperties`), and
   reads the schema `false` as admitting nothing.
@@ -458,10 +468,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `values` gave the key): a free one would also take an id a PostgreSQL
   sequence gives later, failing a later create. A natural key (one the
   client chooses, a `default` included) of a stored row is refused with
-  the same 400 before `save` (the row looked up with
-  `select_for_update`), and after `save` the
-  returned object must be a row the save inserted (Django's `post_save`
-  with `created`), else the write is rolled back: the same 400 when
+  the same 400 before `save` (looked up, without a lock), and after
+  `save` the returned object must be a row the save inserted (Django's
+  `post_save` with `created`), else the write is rolled back: the same 400 when
   `values` names its key and the save updated that row (stored
   concurrently after the lookup), else `CheckedBodyMismatch` (500, logged:
   the route's save updated a stored row, inserted another model's or
@@ -562,27 +571,6 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `save` returns is now given the stored value of each key it holds
   equal to the stored one in another form, so the update is accepted; a
   key the `save` itself changes to another value is still refused.
-* **A checked create naming a natural key as `None` is the client's
-  400.** A `write` or `save_checked` create whose `values` give a key the
-  database does not assign `None` (`{"slug": None}` for a natural key, or
-  `{"slug": "x", "pk": None}`, as Django sets `pk` after the fields) was
-  taken as a key the database assigns and passed every check before the
-  save. What followed depended on the name: by the field's name, or
-  beside a key, the save was refused after it as `CheckedBodyMismatch`
-  (500, logged); by `pk` alone, the save inserted the row with a `NULL`
-  key on SQLite (expected to be a `NOT NULL` violation, a 500, on the
-  other backends, which were not tried);
-  for a multi-table child naming its natural parent key (`{"number":
-  None}` on a child of a natural-key parent), the unsaved object the
-  save returned was refused as a `TypeError` (500). It is now
-  `RequestFieldsInvalidError` (400, "Not a valid primary key.", keyed by
-  the name given `None`) before any lookup or save, as is `None` for a
-  primary key with only a `db_default` (see Breaking). `None` for a key
-  the save fills (an `AutoField`-family primary key or one with a
-  `default`, or a multi-table root ancestor's) still names no key, and
-  such a create given it by the key's field name or `attname`
-  (`{"id": None}`) now creates, where the saved row's key was compared
-  with `None` (a `CheckedBodyMismatch`).
 
 ## 0.18.0
 

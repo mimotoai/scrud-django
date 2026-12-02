@@ -574,7 +574,10 @@ def destroy_article(request, pk: str, obj):
   gives later), or give it `None`, which names no key: the database
   assigns it. `None` names no key either for a primary key with a
   `default` (a UUID's `uuid4`, say), which Django's save fills, so a
-  body whose optional key is `None` creates a row with a fresh key. A
+  body whose optional key is `None` creates a row with a fresh key
+  (unless it also names the key by another name: `{"pk": None, "id":
+  <uuid>}` is refused after `save`, follow-up
+  `checked-create-contradicting-key-names`). A
   key value the field cannot take (`"abc"` for an integer key, infinity,
   an integer outside the range the write database's column holds for
   the field, `integer_field_range`: 32 bits for an `IntegerField` on
@@ -588,23 +591,25 @@ def destroy_article(request, pk: str, obj):
   primary key of its own). A key the client chooses (a
   natural key, or a primary key with a `default` the client may supply,
   such as a UUID) is looked up after the workflow check, on the model's
-  row and each ancestor's, with `select_for_update`, so a stored row is
-  not deleted or moved meanwhile: when one is stored the create is
-  refused with the same 400, the same answer whether or not the requester
-  may read that row, and when none is the row is created. A composite
-  primary key (Django 5.2's `CompositePrimaryKey`) named as `pk` (a
-  tuple) is named and looked up like any key the client chooses
-  (untested); a create naming a stored one by its member fields (`a` and
-  `b` of `CompositePrimaryKey("a", "b")`) is not, and is caught only
-  after `save`, as below. After `save`, the object it returns must be a
-  row of the workflow's own model that `save` inserted (Django's
-  `post_save` with `created`, of the model's concrete class, sent in the
-  write); otherwise the write is rolled back, with the same
-  `RequestFieldsInvalidError` when `values` names its key and `save`
-  updated that row (a `post_save` of it without `created`: a concurrent
-  write stored it after the lookup), else `CheckedBodyMismatch` (your
-  `save` updated a stored row of another key, inserted an instance of
-  another model, a subclass included, or wrote by a means that sends no
+  row and each ancestor's: when one is stored the create is refused with
+  the same 400, the same answer whether or not the requester may read
+  that row, and when none is the row is created. The lookup takes no
+  lock, and only gives the friendlier 400: a row a concurrent write
+  stores with the key after it is caught by the check after `save`
+  below (the model's own row only), or by the database's unique
+  constraint (the insert fails). A composite primary key (Django 5.2's
+  `CompositePrimaryKey`) named as `pk` (a tuple) is named and looked up
+  like any key the client chooses (untested); a create naming a stored
+  one by its member fields (`a` and `b` of `CompositePrimaryKey("a",
+  "b")`) is not, and is caught only after `save`, as below. After `save`,
+  the object it returns must be a row of the workflow's own model that
+  `save` inserted (Django's `post_save` with `created`, of the model's
+  concrete class, sent in the write); otherwise the write is rolled back,
+  with the same `RequestFieldsInvalidError` when `values` names its key
+  and `save` updated that row (a `post_save` of it without `created`: a
+  concurrent write stored it after the lookup), else `CheckedBodyMismatch`
+  (your `save` updated a stored row of another key, inserted an instance
+  of another model, a subclass included, or wrote by a means that sends no
   `post_save`, such as a queryset `update` or `bulk_create`). A `save`
   that inserts the key `values` names by such a means (`bulk_create`, raw
   SQL, or a checked create of the same model nested in it) and then saves
@@ -983,11 +988,13 @@ serve wrongly (each an Error, except the Warning `W011`; all with Django's
 * `scrud_django.W011` (a Warning): a document callable that raised a
   database error (`django.db.DatabaseError`) when the checks called it,
   naming the type, the version and the exception; E018 leaves that version
-  out of its comparison. Inside an atomic block (a test's transaction, an
-  `ATOMIC_REQUESTS` request) the call runs under a savepoint, so a failed
-  query does not abort the enclosing PostgreSQL transaction; outside one it
-  is called as it is, and it opens no connection. A callable that queries
-  another database alias is not wrapped. Any other exception from the call
+  out of its comparison. When the default database's connection is
+  inside an atomic block (a test's transaction, an `ATOMIC_REQUESTS`
+  request) the call runs under a savepoint there, so a failed query does
+  not abort the enclosing PostgreSQL transaction; otherwise it is called
+  as it is, with no wrapper, which opens no connection (a callable that
+  queries opens its own). A callable that queries another database alias
+  is not wrapped. Any other exception from the call
   is an E018;
 * `scrud_django.E019`: a version whose types' routes (`<slug>-list`,
   `<slug>-detail`) do not reverse within its namespace as scrud reverses its
@@ -1453,7 +1460,9 @@ def legacy_posts(workflow):
   * a create whose `values` names a key the database assigns, a key
     value its field cannot take, or the natural key of a stored row (a
     create never updates one; see `save_checked` in
-    [Your own models with workflow](#your-own-models-with-workflow-ninja)):
+    [Your own models with workflow](#your-own-models-with-workflow-ninja)),
+    or an update whose `values` names a key of the row with another value
+    than the stored row's (`None` included), before the save:
     `scrud_django.exceptions.RequestFieldsInvalidError` (400, code
     `invalid`, its `errors` keyed by the name `values` gave the key);
   * a save that wrote something other than it checked (a create's save

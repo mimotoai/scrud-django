@@ -363,16 +363,20 @@ class ModelWorkflow:
            later). After step 1, a key the client chooses (a natural key,
            or a primary key with a ``default`` the client may supply, such
            as a UUID) is looked up on the write database, on the model's
-           row and each ancestor's, with ``select_for_update()``: the same
-           400 when a row is stored, the same answer wherever that row is,
-           and created when none is. A key given as a model instance (a
-           parent link by its name) is the value Django's descriptor sets,
-           the instance's value of the field the link targets, not its
-           ``pk``. A composite primary key named as ``pk`` (a tuple) is
-           looked up; named by its member fields it is not (follow-up
-           ``checked-create-db-filled-keys``, as are primary keys the
-           database fills by other means than an ``AutoField``-family
-           field);
+           row and each ancestor's: the same 400 when a row is stored, the
+           same answer wherever that row is, and created when none is. The
+           lookup takes no lock: a row a concurrent write stores with the
+           key after it is caught by step 3 (the save updated it; the
+           model's own row only, follow-up
+           ``checked-create-mti-parent-race``) or by the database's unique
+           constraint (the save's insert fails). A key given as a model
+           instance (a parent link by its name) is the value Django's
+           descriptor sets, the instance's value of the field the link
+           targets, not its ``pk``. A composite primary key named as
+           ``pk`` (a tuple) is looked up; named by its member fields it is
+           not (follow-up ``checked-create-db-filled-keys``, as are
+           primary keys the database fills by other means than an
+           ``AutoField``-family field);
         3. ``scoped_rbac.ninja.save_checked`` of `save` (and `queryset`, what
            the saved object is read back through), whose post-save check
            requires the request to be marked workflow-authorized for this
@@ -742,15 +746,18 @@ class ModelWorkflow:
         keyed by the name the values gave it) when a key `named` holds
         (`_named_keys`, which `_save_checked` reads before the proposed
         state: the model's, or a multi-table ancestor's) is a stored row's,
-        each looked up on `db` with ``select_for_update`` (held until the
-        write ends, so the row is neither deleted nor moved meanwhile). The
-        same answer wherever the row is, readable by the requester or not.
-        A key no row has (a natural key the client chooses) is created."""
+        each looked up on `db`. The same answer wherever the row is,
+        readable by the requester or not. A key no row has (a natural key
+        the client chooses) is created. The lookup takes no lock (a found
+        row is refused at once, and a missing one is no row to lock): it
+        only gives the friendlier 400. A row a concurrent transaction
+        inserts with the key between the lookup and the save is caught
+        after the save, by `_check_inserted` (the save updated it; the
+        model's own row only, follow-up ``checked-create-mti-parent-race``),
+        or by the database's unique constraint (the save's insert fails)."""
         for name, value, _, models in named:
             for model in models:
-                stored = (
-                    model._base_manager.using(db).select_for_update().filter(pk=value)
-                )
+                stored = model._base_manager.using(db).filter(pk=value)
                 if list(stored.values_list("pk", flat=True)[:1]):
                     raise RequestFieldsInvalidError({name: [_STORED_KEY_MESSAGE]})
 

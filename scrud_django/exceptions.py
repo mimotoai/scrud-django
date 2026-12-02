@@ -238,7 +238,9 @@ class RequestFieldsInvalidError(ContentFilterError):
     value of the wrong type), or a checked create
     (``ModelWorkflow.save_checked``, ``.write``) naming a primary key the
     database assigns (stored or free), a key value its field cannot take,
-    or the key of a stored row, which a create never updates. 400,
+    or the key of a stored row, which a create never updates, or a checked
+    update naming a key of the row with another value than the stored
+    row's (``None`` included), before the save. 400,
     answered as DRF's ``ValidationError`` of ``errors`` (each field to its
     messages, code ``invalid``) was, as `ContentFilterError` answers it."""
 

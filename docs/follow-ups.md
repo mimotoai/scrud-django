@@ -1747,24 +1747,36 @@ URLconf with the ninja API namespaced (`tests.ninja_ui_urls`) failing on a
 bare `reverse` in UI code.
 
 <a id="versioned-computed-row-churn"></a>
-## versioned-computed-row-churn: versions of a computed type rewrite its one stored schema and context
+## versioned-computed-row-churn: registrations of one computed type with different documents rewrite its stored schema and context
 
-A computed type served by several API versions with different schema or
-context functions (`tests.versioned`'s `word_count_v1` and `word_count_v2`,
-one IRI) has one `ResourceType` row, and each version's registration
+A computed type registered several times with different schema or
+context functions under one IRI (by several API versions, as
+`tests.versioned`'s `word_count_v1` and `word_count_v2` are, or by two
+unversioned registrations, which both build: two computed registrations
+of one IRI are not compared) has one `ResourceType` row, whose schema and
+JSON-LD context are one `Resource` each. Each registration
 (`TypeSpec.register(label=...)`, `ResourceTypeRegistration` with the
-spec's `schema_func` and `context_func`) stores its own documents into it
-(`register_json_file`): each worker start writes the row twice, v1's
-documents and then v2's, a new ETag each time, as does every
-re-registration; with `uses_reversion` it also adds revisions to the row
-on every deploy, as each worker restarts.
+spec's `schema_func` and `context_func`) writes its own documents into
+those Resources (`register_json_file`, which updates them through
+`ResourceRegistration.update_locked`): each worker start rewrites them
+twice, the first registration's documents and then the second's (the
+second one's schema and context win), a new ETag each time, as does
+every re-registration. The `ResourceType` row itself is not
+rewritten: its foreign keys to those Resources do not change. The JSON
+Schema and JSON-LD document types keep reversion history
+(`uses_reversion`; the computed type itself is always stored with
+`uses_reversion=False`), so each rewrite also adds a revision to the
+document Resources, on every deploy, as each worker restarts.
 Since versions serve their computed types' documents from their own code
 (`scrud_django.core.documents`, `type-documents/<slug>/`), a versioned API
-links to none of those rows. Fix: a versioned registration of a computed
-type stores no documents into the row (or only the first version's), or
-the row keeps the unversioned registration's. Test: register
-`word_count_v1` for `v1` and `word_count_v2` for `v2` twice; the row's
-schema resource keeps its ETag across the second round (it changes today).
+links to none of those Resources. Fix: a versioned registration of a
+computed type stores no documents (or only the first version's), or the
+Resources keep the unversioned registration's; and two unversioned
+computed registrations of one IRI with different documents could be
+refused, as two stored ones with different representations are. Test:
+register `word_count_v1` for `v1` and `word_count_v2` for `v2` twice;
+the type's schema Resource keeps its ETag across the second round (it
+changes today).
 
 <a id="versioned-rbac-canonical-body"></a>
 ## versioned-rbac-canonical-body: grant conditions read each version's raw body
@@ -2093,8 +2105,8 @@ A checked create (`ModelWorkflow.write` or `.save_checked`, `instance`
 `None`) refuses `values` naming any key the database assigns (an
 `AutoField`-family primary key, or a multi-table root ancestor's) before
 any lookup, and `values` naming the natural key of a stored row of the
-child or of any ancestor (`_refuse_stored_key`, looked up with
-`select_for_update`). After the save it requires the returned object to
+child or of any ancestor (`_refuse_stored_key`, a lookup that takes no
+lock). After the save it requires the returned object to
 be a row the save inserted (a `post_save` of the workflow's concrete
 model with `created`). That check sees the workflow model's own row
 only. Django sends `post_save` for the child's class only, never for its
@@ -2104,12 +2116,14 @@ after-save check does not see the parent's update. This holds for any
 multi-table chain, whoever chooses its keys, in two ways:
 
 * a racing natural key: a concurrent write stores an ancestor row with
-  the natural key `values` names after the lookup (a lock on a missing
-  row locks nothing on PostgreSQL); saving the child copies the key onto
-  the parent link and updates that row. Narrow: a concurrent creator
-  must pick the same natural key in that window;
+  the natural key `values` names after the lookup; saving the child
+  copies the key onto the parent link and updates that row. Narrow: a
+  concurrent creator must pick the same natural key in that window;
 * a route's `save` that sets the parent link itself (`values` naming no
-  key, `save=lambda: Story(entry_ptr_id=victim.pk, **values).save()`):
+  key, and a `save` that builds `obj = Story(entry_ptr_id=victim.pk,
+  **values)`, calls `obj.save()` and returns `obj`, as the pinned test
+  does; a `save` returning `None` is refused first, by scoped-rbac's
+  `TypeError`, and rolled back):
   the stored `Entry` row is overwritten with `values` and moved into
   their context, whatever its key's kind (an `AutoField` included, as
   the refusal reads `values`, not what `save` builds). The README tells
@@ -2146,7 +2160,15 @@ ancestors' saves through `Model._save_parents` / `_save_table` (Django
 internals), or serialize checked creates of one natural key (an advisory
 lock on the model and key, which covers checked writers only, not a
 route's own parent link), or refuse a multi-table child create naming a
-natural key whose ancestor row is not stored at all. Tests (in
+natural key whose ancestor row is not stored at all. A reviewer's
+suggestion for creates: on Django 5.2, `save(force_insert=(Model,
+*parents))` forces an INSERT on every table of the chain, so an
+existing ancestor row fails the insert (its unique key) instead of being
+updated. A create save the library owns (`save=None` meaning
+`model(**values).save(force_insert=...)`, or an exposed helper building
+it) would close the race for the routes that use it, and the checks
+before the save would then only give the friendlier 400s; a route's own
+`save` stays as open as today. Tests (in
 `tests/test_model_workflow_write.py`, `pytest.mark.xfail(strict=True)`
 pinning today's acceptance; make them plain tests with the fix):
 `test_a_parent_row_stored_between_the_lookup_and_the_save_is_refused`
@@ -2207,9 +2229,11 @@ one changing a member field (expected: the 400 before the save).
 
 A checked write (`ModelWorkflow.write` or `.save_checked`) refuses a key
 value its field cannot take with the client's 400 ("Not a valid primary
-key.", `_key_value`): one `to_python` refuses or overflows on, `None` for
-a key the database does not assign, and an integer outside the write
-database's column range (`_in_column_range`). Nothing else of the field's
+key."): one `to_python` refuses or overflows on and an integer outside
+the write database's column range (`_key_value`, `_in_column_range`),
+and, on a create, `None` for a key the save does not fill
+(`_named_keys`; a key with a `default`, a `uuid4` say, is filled, so its
+`None` is accepted as naming no key). Nothing else of the field's
 validation is run on the key. A natural key longer than its `CharField`'s
 `max_length`, or a `DecimalField` key beyond its `max_digits` or
 `decimal_places`, is looked up (no row has it), passes every check and
@@ -2224,6 +2248,21 @@ a `ValidationError` with the same 400. Test: a model with a
 `CharField(max_length=N, primary_key=True)`, and a checked create naming
 a key of N+1 characters: the 400 keyed by the name used, nothing
 written, on every backend (SQLite included, where it is stored today).
+
+Two more key values the checks do not answer as the database does. A
+natural string key holding a NUL character (`"a\x00b"`) passes
+`_key_value` (a `CharField` takes it), and on PostgreSQL a create's
+lookup of it (`_refuse_stored_key`) fails in the driver, which refuses
+NUL in a string literal (a 500 at the lookup, before the save); refuse
+such a key with the 400 (on every backend, or where the backend cannot
+store it). And the update's key comparison (`_refuse_changed_keys`) is
+Python's, so on MySQL or MariaDB, whose default collations ignore case,
+an update echoing a natural key in another case (`"ABC"` for a stored
+`"abc"`) gets the 400 ("A key cannot be changed.") although the database
+counts the two equal (a save of it would update that same row). Tests: a
+`Tag` create naming `"a\x00b"` on PostgreSQL (the 400, nothing
+written), and a `Tag` update echoing its slug upper-cased on MySQL
+(decide whether that is accepted or kept as the 400, and pin it).
 
 <a id="versioned-options-direct-register"></a>
 ## versioned-options-direct-register: a version's hooks registered directly are not compared with another version's
@@ -2245,6 +2284,41 @@ slug="direct", label="a")`, then `register_type_options("tests://Direct",
 TypeOptions(), slug="direct", label="b")`: no error today; it should raise
 `ImproperlyConfigured` naming the IRI and both labels, and leave `("b",
 "tests://Direct")` out of `_VERSIONED_OPTIONS`.
+
+<a id="checked-create-contradicting-key-names"></a>
+## checked-create-contradicting-key-names: a create naming one key under two names with different values is a 500
+
+A checked create (`ModelWorkflow.write` or `.save_checked`) whose
+`values` name one key under two names with different values, `{"pk":
+None, "id": <uuid>}` on a model whose UUID primary key has a `default`
+(`tests.models.Ticket`), passes every check before the save:
+`_named_keys` puts `pk` in `assigned` (a `None` key the save fills names
+no key) and names `id`, which no row has. Django applies `pk=None` after
+the fields, so the save fills a new uuid, and `_check_saved_body`
+compares `id` with the saved row's: `CheckedBodyMismatch` (a logged 500,
+rolled back, nothing written), the route's error for what is the
+client's. Fix: refuse a body naming one key under two names with
+different values (`RequestFieldsInvalidError`, 400, keyed by the names
+used) before any lookup. Test (in `tests/test_model_workflow_write.py`):
+a `Ticket` create with `{"pk": None, "id": str(uuid4())}`: the 400,
+nothing written, nothing sent.
+
+<a id="checked-write-keys-in-core"></a>
+## checked-write-keys-in-core: the checked write's key checks live in the ninja adapter
+
+The key checks of `ModelWorkflow.write` and `.save_checked`
+(`scrud_django/ninja/workflow.py`: `_key_chain`, `_key_names`,
+`_named_keys`, `_pk_parent_keys`, `_refuse_changed_keys`,
+`_refuse_stored_key`, `_check_inserted`, `_record_save`, `_prepared`,
+`_key_value`, `_in_column_range`; module functions and `ModelWorkflow`
+methods) use only Django and `scrud_django.exceptions`, yet live in the
+ninja adapter, where `CLAUDE.md` puts no domain logic (domain logic is
+`core`'s). Fix: move them to a `core` module, tested on their own (not
+only through `ModelWorkflow.write`), and have
+`core.transitions.checked_save`, the block a checked save already runs
+in, reuse them. Deferred to keep the API-versioning merge request's diff
+reviewable. Test: the moved functions' own tests in `tests/test_core_*`,
+and `tests/test_model_workflow_write.py` passing unchanged.
 
 # Decided
 
