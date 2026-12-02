@@ -361,8 +361,12 @@ def api(
     alone, hooks keep `scrud_django.core.types.register_type_options`'
     rules. An unversioned build that fails after registering its types
     withdraws their claims (a version's failed first build forgets the
-    label whole), so that a corrected one may register another
-    representation; an earlier build's claims stand.
+    label whole), so that a corrected one may register another schema or
+    context; an earlier build's claims stand. The hooks, ``ResourceType``
+    row and service-catalog entry the failed unversioned build recorded
+    stay until a registration replaces them, so a version's other hooks,
+    or another slug's, are refused against them (follow-up
+    ``failed-build-leftovers``).
     `based_on` (an API this function built; ``TypeError`` without a
     `label`) declares it as that API's declaration
     (`VersionDeclaration`: its specs and router factories, not its built
@@ -439,7 +443,8 @@ def api(
         registration.check_representations(specs)
         # The specs the build registers, whose claims a failed build
         # withdraws (an earlier build's claims stand): a corrected api() may
-        # then register another representation.
+        # then register another schema or context (the hooks, row and
+        # catalog entry it recorded stay: `failed-build-leftovers`).
         claimed = []
         try:
             return _build(

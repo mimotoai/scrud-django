@@ -2160,7 +2160,15 @@ ancestors' saves through `Model._save_parents` / `_save_table` (Django
 internals), or serialize checked creates of one natural key (an advisory
 lock on the model and key, which covers checked writers only, not a
 route's own parent link), or refuse a multi-table child create naming a
-natural key whose ancestor row is not stored at all. A reviewer's
+natural key whose ancestor row is not stored at all. The stored-key
+lookup (`_refuse_stored_key`) no longer locks; under MySQL or MariaDB at
+REPEATABLE READ (Django's MySQL backend defaults to READ COMMITTED; an
+app opts in through `OPTIONS["isolation_level"]`), a locking read
+(`select_for_update()`) of a missing unique key takes a gap lock, which
+blocks another transaction's insert of that key until the checked
+create commits, on the ancestor tables it looks up too: a possible
+partial fix on that configuration only (two such checked creates of one
+key would deadlock, and one be rolled back). A reviewer's
 suggestion for creates: on Django 5.2, `save(force_insert=(Model,
 *parents))` forces an INSERT on every table of the chain, so an
 existing ancestor row fails the insert (its unique key) instead of being
@@ -2322,6 +2330,54 @@ checked, could call it too should it ever check keys). Deferred to keep
 the API-versioning merge request's diff reviewable. Test: the moved
 functions' own tests in `tests/test_core_*`, and
 `tests/test_model_workflow_write.py` passing unchanged.
+
+<a id="failed-build-leftovers"></a>
+## failed-build-leftovers: a failed registration withdraws its claim but leaves its hooks and catalog entry
+
+A registration that fails (`TypeSpec.register` raising) withdraws its
+claim on its type IRI (`registration._claiming`), and so does an
+unversioned `api()` build that fails after registering its types (a
+router factory raising; `registration._withdraw_claims`), so that a
+corrected one may register another schema or context. The rest of what
+it recorded stays: its hooks (`core.types._OPTIONS`, or
+`_VERSIONED_OPTIONS` for a `TypeSpec.register(label=...)`, recorded by
+`registration._register_type` before the row), its service-catalog
+entry (`services.services`, or the version's), and, for a failed
+`api()` build, the `ResourceType` row it wrote (a failed
+`TypeSpec.register` rolls its row back with its transaction; a
+version's failed first `api()` build forgets the label whole, through
+`scrud_django.ninja.api._forget_version`). So:
+
+* a corrected `api(label=...)`, or an unversioned registration under
+  another slug, with other hooks is refused, as "other hooks than its
+  unversioned registration" (or "the slugs ... both register"), though
+  no API serves the failed build's types;
+* a corrected `TypeSpec.register(label=...)` with other hooks is refused
+  as "again with other hooks than it registered before";
+* the catalog lists a type no route serves until a registration
+  replaces the entry;
+* when an earlier unversioned build's claim stands, the failed build
+  (same documents, other hooks, same slug) has replaced that build's
+  hooks in `_OPTIONS`, with the replacement WARNING, as 0.18.0 did, and
+  `_REPRESENTATIONS[iri].spec` keeps the failed build's spec: the
+  standing build's routes run the failed build's hooks, and a version
+  must bring those.
+
+Test (a sketch, in `tests/test_versioned_registries.py`, with the
+`isolated_registries` fixture): build `api(types=[_named_spec(iri,
+"leftovers", "name", checks=(deny,))], routers={"boom/":
+_failing_factory}, ...)`, expecting the `RuntimeError`; the claim is
+gone (`iri not in registration._REPRESENTATIONS`), but `iri in
+types._OPTIONS` and `iri in services.services`; then
+`api(label=..., types=[_named_spec(iri, "leftovers", "title")])` (no
+hooks) should build, and is refused today. The same with a failing
+`TypeSpec.register(urls_func=_failing_urls, label=...)` then a corrected
+one with other hooks. Fix: when the failed build (or registration) was
+the type's first registrant, roll back its options (`_OPTIONS` and its
+slug maps, or the version's) and its catalog entry with its claim; when
+an earlier registration stands, restore that registration's options and
+`entry.spec` (keep what each claim replaced, and put it back on
+withdrawal).
 
 # Decided
 

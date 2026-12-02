@@ -151,8 +151,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   except between unversioned registrations alone, below) is
   `ImproperlyConfigured`, naming both registrations and what differs;
   `api()` refuses it before it registers anything, and an `api()` build
-  that fails after registering its types withdraws their claims (an
-  earlier build's claims stand). In 0.18.0 two
+  that fails after registering its types withdraws their claims, so that
+  a corrected build may register another schema or context (an earlier
+  build's claims stand; the hooks, row and catalog entry the failed build
+  recorded stay, and a version's other hooks, or another slug's, are
+  refused against them: follow-up `failed-build-leftovers`). In 0.18.0 two
   unversioned registrations of one IRI with different documents (two
   `api()`s, or `api()` beside `json_resource_type`) both built, and the one
   `ResourceType` row held whichever schema registered last: the other API
@@ -413,14 +416,37 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   by its function. The WARNING a same-slug replacement with different
   hooks logs now also fires when only a bound hook's object differs; what
   is registered is unchanged.
-* **Hooks closing over containers are compared type-strictly inside.** A
-  hook that closes over, or defaults to, a dataclass instance, a mapping
-  proxy, a `defaultdict` (and its factory), a `deque` (and its `maxlen`), a
-  `ChainMap`, a `range`, a `slice`, a `Decimal` or a `complex` is the same
-  as another only when what is inside is the same type-strictly (`1` is not
-  `True`, `Decimal("-0")` is not `Decimal("0")`). An `IntEnum` member or a
-  `namedtuple` whose class is defined in a URLconf module executed again is
-  now refused, since its class is new, where `==` used to accept it.
+* **Hooks are compared type-strictly.** The values a hook closes over and
+  defaults to are compared type-strictly where 0.18.0 compared them with
+  `==` (and so is a bound hook's object, which 0.18.0 did not compare,
+  above): `1` is not `True`, `0` is not `0.0`, `-0.0` is not `0.0`, a
+  `frozenset` is not a `set`, directly and at any depth of a tuple, list,
+  set, dict (its keys too), mapping proxy, `defaultdict` (and its
+  factory), `deque` (and its `maxlen`), `ChainMap`, `range`, `slice` or
+  dataclass instance (every field, `compare=False` ones too, and the
+  instance equal by its own `==`: one with `eq=False` built again is not
+  the same); a `Decimal` is compared by sign, digits and exponent
+  (`Decimal("-0")` is not `Decimal("0")`) and a `complex` by its two
+  parts; a subclass of one of those containers (a `namedtuple`) is also
+  compared by its own `==`; and a value of a class defined again (an
+  `IntEnum` member or a `namedtuple` whose class a URLconf module executed
+  again defines) is not the same, since its class is new. A NaN built
+  again (a distinct `float("nan")`), directly or inside a plain tuple or
+  list, a `deque` or a `slice`, is now the same, where `==` said it
+  differed. In 0.18.0 this comparison only decided whether an unversioned
+  registration replacing a type's hooks under the same slug logged its
+  WARNING: that WARNING now also fires for values only `==` called equal
+  (and no longer for such a NaN); what is registered is unchanged. Where
+  this release requires hooks to be the same, the comparison is
+  type-strict and a difference is refused: a version's hooks for a stored
+  type against its unversioned registration's, a version registering a
+  type again, the one-representation check wherever a version registers
+  the type (Breaking changes: "A stored type has one representation in the
+  process", whose document functions, `schema_func` and the like, are
+  compared this way between unversioned registrations too) and a version
+  governing a model again (its `state_of` and `contexts_for`). Two
+  unversioned registrations under different slugs still need the very same
+  hook objects, as in 0.18.0.
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).

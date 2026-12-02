@@ -1608,11 +1608,13 @@ def _withdraw_claims(specs) -> None:
     """Withdraw the unversioned claim each of `specs` registered
     (`TypeSpec.register`) on its type IRI, and no other: ``api()``
     withdraws those of an unversioned build that fails after registering
-    them, so that a corrected one may register another representation,
+    them, so that a corrected one may register another schema or context,
     while the claims of an earlier build of the type (or a concurrent one)
-    stand. A built-in type's spec claims none. A claim that does not stand
-    is a bug of the claims' bookkeeping (``AssertionError``, naming the
-    type), never skipped."""
+    stand. What else the failed build recorded (its hooks, row and catalog
+    entry) stays until replaced (follow-up ``failed-build-leftovers``). A
+    built-in type's spec claims none. A claim that does not stand is a bug
+    of the claims' bookkeeping (``AssertionError``, naming the type), never
+    skipped."""
     with _REPRESENTATIONS_LOCK:
         for spec in specs:
             if spec._built_in:

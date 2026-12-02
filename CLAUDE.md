@@ -157,10 +157,12 @@ unversioned or by any version: one differing from the first registered
 for its IRI is `ImproperlyConfigured`, as is one IRI registered both as a
 stored and as a computed type, whoever registers them (every json or
 computed spec, and DRF's `computed_resource_type`, claims its IRI with its
-kind; a built-in type's spec claims nothing, and neither does a direct
-`ResourceTypeRegistration`: `registration.TypeSpec.register`,
-`check_representations`, before `api()` registers anything; a failed
-registration, or unversioned `api()` build, withdraws its own claims;
+kind: `registration.TypeSpec.register`, `check_representations`, before
+`api()` registers anything; a built-in type's spec claims nothing, and
+neither does a direct `ResourceTypeRegistration`; a failed
+registration, or unversioned `api()` build, withdraws its own claims,
+while its hooks and catalog entry (and a failed build's row) stay,
+follow-up `failed-build-leftovers`;
 between unversioned registrations alone hooks
 keep `register_type_options`' rules), so E016 sees them only should that
 check be bypassed, and inside a version no lookup answers from another

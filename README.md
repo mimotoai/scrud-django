@@ -1072,8 +1072,15 @@ writes to governed models go through the workflow (see
   again, or one spec served by several APIs) is accepted. A registration
   that fails withdraws its claim, and so does an `api()` build that fails
   after registering its types (a router factory raising, say), so that a
-  corrected one may register another representation; an earlier
-  registration's claim stands. A `ResourceTypeRegistration` constructed
+  corrected one may register another schema or context; an earlier
+  registration's claim stands. The rest of what the failed one recorded
+  stays until a registration replaces it (follow-up
+  `failed-build-leftovers`): its hooks and its service-catalog entry, and
+  a failed `api()` build's `ResourceType` row (a version's failed first
+  build forgets the label whole). Other hooks are refused against those
+  as against a standing registration's: by a version, or unversioned
+  under another slug (unversioned under the same slug, they replace them,
+  with a warning). A `ResourceTypeRegistration` constructed
   directly claims nothing and is not checked: register through a spec
   (or `json_resource_type` / `computed_resource_type`) to have the
   check. Otherwise each
