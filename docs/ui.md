@@ -92,7 +92,9 @@ browser serve and list only that version's types: a type only another API
 serves, or one the UI refuses (a custom `viewset_class`, below), answers 404
 and is not listed; outside a version binding the studio serves every
 registered type. Unset, the UI binds to the one scrud API the URLconf routes,
-versioned or not: a project with a single API needs no setting. The system
+versioned or not, at its full namespace (`outer:scrud-ninja` for an
+unversioned API under an outer `include`): a project with a single API
+needs no setting. The system
 check `scrud_django_ui.E003` is an error when the UI cannot bind:
 
 - several scrud APIs, one of them a version, and no `API_VERSION`: the UI
@@ -146,8 +148,9 @@ refused too, since nothing tells what authorizes it. It finds those routes by
 their names (`<slug>-list`, `<slug>-detail`) outside any URL namespace, as
 registration names them, or in the `urls_namespace` of a scrud ninja `api()`,
 which notes it (`scrud_django.core.urls.api_route_name`): the UI serves
-ninja-routed types as it serves DRF's (not under a namespace an outer
-`include` adds). The system check `scrud_django_ui.W004` names
+ninja-routed types as it serves DRF's (under a namespace an outer
+`include` adds only for the API it binds to, which it reads at its full
+namespace, above). The system check `scrud_django_ui.W004` names
 each registered type with no route the UI reads, and `scrud_django_ui.W005`
 each type whose slug is a segment of the UI app's own routes (`ui-css-files`,
 `ui-js-files`, and `studio` with the studio installed), which answer before

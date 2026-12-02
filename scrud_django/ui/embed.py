@@ -343,15 +343,20 @@ def _resolved(path) -> _Target | None:
 
 def _in_ui_api(match) -> bool:
     """Whether the resolved `match` is in the API the UI binds to: within
-    its version's full namespace when it binds to one, else outside any
-    URL namespace or in a noted unversioned API's (never a version's,
-    which only binding names)."""
+    its version's full namespace when it binds to one, else, as
+    `scrud_django.core.urls.api_route_name` looks for its routes, outside
+    any URL namespace, in the full namespace of the unversioned API it
+    binds to (``outer:scrud-ninja`` under an outer ``include``, which
+    `ui_reverse` reverses in) or in a noted unversioned API's (never a
+    version's, which only binding names)."""
     bound = ui_api()
     if bound is UNBOUND:
         return False
     if isinstance(bound, tuple) and bound[1] is not None:
         return match.namespace == bound[0]
     if not match.namespaces:
+        return True
+    if isinstance(bound, tuple) and match.namespace == bound[0]:
         return True
     short = match.namespace.rpartition(":")[2]
     return match.namespace in api_namespaces() and version_for_namespace(short) is None

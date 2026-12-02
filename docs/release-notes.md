@@ -339,6 +339,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `scrud_django_ui.E003` reports each case (for a version routed under
   several namespaces, pointing at `scrud_django.E014`). One scrud API, or
   several unversioned ones only, need no setting and bind as before.
+  The one unversioned API is bound at its full namespace too
+  (`outer:scrud-ninja` under an outer `include`): the UI reverses its
+  routes there, and its embeds resolve the paths `api_url` gives.
   The UI looks for a type's routes with `scrud_django.ui.conf.ui_route_name`
   and `ui_reverse`; `ui_api()` gives the binding
   (`scrud_django.ui.conf.UNBOUND` for none) that `ui_namespace()` and

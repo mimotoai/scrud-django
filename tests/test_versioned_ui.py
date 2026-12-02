@@ -586,6 +586,45 @@ def test_no_ui_version_among_versions_serves_no_api(admin, beside_served):
 
 
 @pytest.mark.django_db
+@pytest.mark.urls("tests.nested_ui_api_urls")
+def test_an_unversioned_api_under_an_outer_namespace_embeds_its_own_paths():
+    """The one unversioned API sits under an outer namespace: the UI binds
+    to its full namespace, ``api_url`` reverses there, and the embed
+    resolver accepts the paths it gives."""
+    from scrud_django.ui.conf import ui_api
+
+    assert ui_api() == ("outer:scrud-ninja", None)
+    path = embed.api_url("ui-components")
+    assert path == "/outer/api/ui-components/"
+    target = embed._resolve(path)
+    assert target is not None
+    assert (target.slug, target.pk) == ("ui-components", None)
+    assert target.served == path
+    target = embed._resolve("/outer/api/ui-components/7/")
+    assert target is not None
+    assert (target.slug, target.pk) == ("ui-components", "7")
+
+
+@pytest.mark.parametrize(
+    ("namespaces", "accepted"),
+    [([], True), (["outer", "scrud-ninja"], True), (["elsewhere"], False)],
+)
+def test_an_unversioned_binding_also_accepts_the_bare_routes(
+    monkeypatch, namespaces, accepted
+):
+    """Bound to an unversioned API, the embed resolver still accepts a route
+    outside any namespace, where `ui_reverse` looks first (a project whose
+    type routes are mounted bare beside ``scrud_django.urls``, as the suite
+    without DRF mounts them), besides the bound API's full namespace; a
+    namespace no API notes stays refused."""
+    from django.urls import ResolverMatch
+
+    monkeypatch.setattr(embed, "ui_api", lambda: ("outer:scrud-ninja", None))
+    match = ResolverMatch(lambda request: None, (), {}, namespaces=namespaces)
+    assert embed._in_ui_api(match) is accepted
+
+
+@pytest.mark.django_db
 @pytest.mark.urls("tests.two_ninja_apis_urls")
 def test_several_unversioned_apis_keep_the_first_that_reverses():
     """Several unversioned APIs and no version: no ``API_VERSION`` to name,
