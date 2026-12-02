@@ -2546,6 +2546,60 @@ tests/test_type_registration.py` fails today and should pass; or, in a
 test of `ensure_hooks_loaded` with its `_loaded` flag reset, a
 `ROOT_URLCONF` that is a `ModuleType` should load without raising.
 
+<a id="same-value-own-eq-cost"></a>
+## same-value-own-eq-cost: a value's own `==` can cost exponential time on shared values
+
+`core.types._same_value` compares each pair of values once within a
+call (a pair found the same is remembered), so nested and shared values
+cost it one comparison per distinct pair, and it does not call a
+structural subclass's `__eq__` that is its base type's (a
+`namedtuple`'s): it compares what it holds type-strictly instead. It
+still calls a value's own `==` where that is part of the comparison,
+and that `==` remembers nothing: on a value holding one child twice at
+every level (`v = X(v, v)`, depth `n`, built twice) it costs `2 ** n`
+comparisons, while registration compares hooks under `_OPTIONS_LOCK`.
+That remains for:
+
+- a dataclass, always compared by its own `==` too: the `__eq__`
+  `dataclasses` generates compares its fields with their own `==`, so a
+  dataclass holding one value twice at every level (`v = D(v, v)`)
+  costs `2 ** n` (a chain of dataclasses costs its `==` quadratic time,
+  a tree of distinct nodes `n log n`). Skipping the generated `__eq__`
+  was tried and withdrawn: each guard it needed (a field unset, attribute
+  hooks, a shadowing `__dataclass_fields__`, a field deleted from
+  `__dataclass_fields__` after decoration) left another way to swap a
+  value past it;
+- a subclass of a type `_same_value` looks inside that defines its own
+  `__eq__` (a `Counter`, an `OrderedDict`, a dataclass subclassing
+  `dict`), compared by it too;
+- a `deque` or `ChainMap` subclass, always compared by its `==` too
+  (theirs reads it through methods a subclass may override);
+- any other class with an `__eq__` that compares its children (an
+  `attrs` class, a hand-written `__eq__`);
+- a structural subclass whose MRO defines its own `__getattribute__`,
+  `__getattr__` or `__class__`, whose `__eq__` is still called.
+
+Test (in `tests/test_versioned_registries.py`): a dataclass `D(a, b)`
+holding one value twice at every level, depth 30, built twice around a
+leaf whose `__eq__` counts its calls (as `_Probe` does): `_same_value`
+should stay within a linear bound of leaf comparisons; it exceeds it
+today. The same with a `list` subclass whose own `__eq__` delegates to
+`list.__eq__` (`v = L([v, v])`). Fix: remember the pairs a value's own
+`==` found equal, which Python's `==` gives no hook for; or compare such
+classes by their state alone where their `==` is known to read only
+that state, which for a dataclass needs a field list no class or
+instance can tamper with.
+
+The comparison it does itself is linear in the distinct pairs but costly
+per pair, about 10 µs a dataclass pair measured on one machine: each pair
+walks its class's MRO again (`_slot_values` reading every class's own
+attributes for its member descriptors, `_same_layout` asking
+`_hides_state` of each class) besides its own `==`, its fields and its
+`vars()`. A binary tree of 262,143 frozen dataclass nodes (depth 18)
+built twice takes about 2.7 s, holding `_OPTIONS_LOCK` when it is a
+hook's value. Fix: cache per class what those walks find, walked again
+once the class changes (a reassigned `__slots__`, a descriptor deleted).
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
@@ -3455,47 +3509,3 @@ now withdraws only itself (claims are counted per registrant). Tests in
 `::test_a_drf_computed_viewset_cannot_compute_a_stored_type`,
 `::test_computed_registrations_of_one_type_with_other_documents_still_build`
 and `::test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing`.
-
-<a id="same-value-own-eq-cost"></a>
-## same-value-own-eq-cost: a value's own `==` can cost exponential time on shared values
-
-`core.types._same_value` compares each pair of values once within a
-call (a pair found the same is remembered), so nested and shared values
-cost it one comparison per distinct pair, and it does not call a
-structural subclass's `__eq__` that is its base type's (a
-`namedtuple`'s): it compares what it holds type-strictly instead. It
-still calls a value's own `==` where that is part of the comparison,
-and that `==` remembers nothing: on a value holding one child twice at
-every level (`v = X(v, v)`, depth `n`, built twice) it costs `2 ** n`
-comparisons, while registration compares hooks under `_OPTIONS_LOCK`.
-That remains for:
-
-- a dataclass, always compared by its own `==` too: the `__eq__`
-  `dataclasses` generates compares its fields with their own `==`, so a
-  dataclass holding one value twice at every level (`v = D(v, v)`)
-  costs `2 ** n` (a chain of dataclasses costs its `==` quadratic time,
-  a tree of distinct nodes `n log n`). Skipping the generated `__eq__`
-  was tried and withdrawn: each guard it needed (a field unset, attribute
-  hooks, a shadowing `__dataclass_fields__`, a field deleted from
-  `__dataclass_fields__` after decoration) left another way to swap a
-  value past it;
-- a subclass of a type `_same_value` looks inside that defines its own
-  `__eq__` (a `Counter`, an `OrderedDict`, a dataclass subclassing
-  `dict`), compared by it too;
-- a `deque` or `ChainMap` subclass, always compared by its `==` too
-  (theirs reads it through methods a subclass may override);
-- any other class with an `__eq__` that compares its children (an
-  `attrs` class, a hand-written `__eq__`);
-- a structural subclass whose MRO defines its own `__getattribute__`,
-  `__getattr__` or `__class__`, whose `__eq__` is still called.
-
-Test (in `tests/test_versioned_registries.py`): a dataclass `D(a, b)`
-holding one value twice at every level, depth 30, built twice around a
-leaf whose `__eq__` counts its calls (as `_Probe` does): `_same_value`
-should stay within a linear bound of leaf comparisons; it exceeds it
-today. The same with a `list` subclass whose own `__eq__` delegates to
-`list.__eq__` (`v = L([v, v])`). Fix: remember the pairs a value's own
-`==` found equal, which Python's `==` gives no hook for; or compare such
-classes by their state alone where their `==` is known to read only
-that state, which for a dataclass needs a field list no class or
-instance can tamper with.

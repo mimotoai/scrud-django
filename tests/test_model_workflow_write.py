@@ -1753,11 +1753,11 @@ def test_a_create_a_router_sends_to_another_alias_is_refused_before_the_check(
 ):
     # The write's transaction is opened on "default" (the model's write
     # database); the route's save goes where the router sends its instance,
-    # "other". scoped-rbac's save_checked reads the saved row back from the
-    # write database only and refuses it first (ImproperlyConfigured: it can
-    # neither check nor roll back that save), so the workflow's own check of
-    # the insert (CheckedBodyMismatch) is never reached. The rollback covers
-    # "default": the row stays on "other".
+    # "other". scoped-rbac's save_checked finds it saved to another
+    # database than the write database and refuses it before reading it back
+    # (ImproperlyConfigured: it can neither check nor roll back that save),
+    # so the workflow's own check of the insert (CheckedBodyMismatch) is
+    # never reached. The rollback covers "default": the row stays on "other".
     user = assign_role(POSTER_A, "a")
     before = _all_posts()
     values = {"title": "elsewhere", "state": "draft", "rbac_context": "a"}
