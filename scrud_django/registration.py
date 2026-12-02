@@ -1253,8 +1253,9 @@ class TypeSpec:
     where it records its hooks. A spec whose fields disagree (an unknown
     kind, a kind or media type that is not a plain ``str``, or ``None``
     for the media type (a subclass's own ``==`` would decide their
-    comparisons), an empty or non-string
-    slug or IRI, a computed type without
+    comparisons), an empty slug or IRI or one that is not a plain ``str``
+    (a subclass's own ``__hash__`` would miss the registries keyed by it,
+    and its own ``==`` decide its comparisons), a computed type without
     ``compute`` or a json one with it, a computed type with any hook but
     its ``compute`` (its ``checks``, ``object_checks`` and ``content_filter``
     would never be asked), another media type, a plain spec that reuses a
@@ -1300,7 +1301,8 @@ class TypeSpec:
 
     def __post_init__(self):
         object.__setattr__(self, "_storage", MappingProxyType(dict(self._storage)))
-        name = f"TypeSpec({self.slug!r})"
+        name = f"TypeSpec({self.slug!r})" if type(self.slug) is str else "TypeSpec"
+        _refuse_names_not_plain(name, self.resource_type_uri, self.slug)
         # Before any ``in`` or ``==`` of them: a ``str`` subclass's own
         # ``==`` or ``!=`` (one answering True, or raising) would decide
         # every comparison of the spec's kind or media type.
@@ -1319,15 +1321,6 @@ class TypeSpec:
         if self.kind not in _STORAGE_ARGUMENTS:
             raise ImproperlyConfigured(
                 f"{name}: its kind is 'json' or 'computed', not {self.kind!r}."
-            )
-        if not isinstance(self.slug, str) or not self.slug:
-            raise ImproperlyConfigured(
-                f"{name}: its slug is a non-empty string, not {self.slug!r}."
-            )
-        if not isinstance(self.resource_type_uri, str) or not self.resource_type_uri:
-            raise ImproperlyConfigured(
-                f"{name}: its resource_type_uri is a non-empty string, not "
-                f"{self.resource_type_uri!r}."
             )
         if not isinstance(self.options, TypeOptions):
             raise ImproperlyConfigured(
@@ -1639,6 +1632,22 @@ def _other_registrants(entry: _Representation, label: str | None) -> str:
     )
 
 
+def _refuse_names_not_plain(name: str, iri, slug) -> None:
+    """``ImproperlyConfigured`` (for `name`, the registration) unless the
+    type IRI `iri` and the slug `slug` are non-empty plain ``str``s: a
+    ``str`` subclass's own ``__hash__`` would miss the registries keyed by
+    them (a claim registered before it, whose representation would then
+    not be compared), and its own ``==`` would decide their comparisons."""
+    for field_name, value in (("slug", slug), ("resource_type_uri", iri)):
+        if type(value) is not str or not value:
+            shown = (
+                repr(value) if type(value) is str else f"a {type(value).__qualname__}"
+            )
+            raise ImproperlyConfigured(
+                f"{name}: its {field_name} is a non-empty str, not {shown}."
+            )
+
+
 def _refuse_other_representation(spec: TypeSpec, label: str | None) -> None:
     """``ImproperlyConfigured`` when the type IRI of `spec` was registered
     with another kind (stored against computed), or, a stored type's, with
@@ -1660,7 +1669,11 @@ def _refuse_other_claim(
     ``Exception``): one not found the same is another kind, and a kind not
     found ``"computed"`` has its representation compared. Two computed
     registrations of one IRI are each one's own (follow-up
-    ``versioned-computed-row-churn``). Run holding `_REPRESENTATIONS_LOCK`."""
+    ``versioned-computed-row-churn``). An IRI or slug that is not a
+    non-empty plain ``str`` is refused first (`_refuse_names_not_plain`:
+    hashed otherwise, it would miss the claims registered before it). Run
+    holding `_REPRESENTATIONS_LOCK`."""
+    _refuse_names_not_plain("A registration of a type", iri, slug)
     first = _REPRESENTATIONS.get(iri)
     if first is None:
         return
@@ -1771,9 +1784,10 @@ def _claiming(iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str 
     ``"computed"``, with its `spec`, ``None`` for a computed type
     registered without one), registered under `slug` for the API version
     `label` (``None``: unversioned), for the duration of the registration
-    the block runs: ``ImproperlyConfigured`` first, when the type was
-    registered with another kind or representation
-    (`_refuse_other_representation`, `_refuse_other_claim`), and the claim
+    the block runs: ``ImproperlyConfigured`` first, when `iri` or `slug` is
+    not a non-empty plain ``str`` or the type was registered with another
+    kind or representation (`_refuse_other_representation`,
+    `_refuse_other_claim`), and the claim
     withdrawn when the block raises (any exception), but no other: `label`
     stays a registrant while any claim of its stands (registered before,
     or running in another thread). The block gets the claim (`_Claim`),

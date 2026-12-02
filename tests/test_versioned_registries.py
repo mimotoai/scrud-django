@@ -3532,6 +3532,146 @@ def test_kinds_and_media_types_are_compared_type_strictly(isolated_registries):
     assert _stored_required(iri) == ["name"]
 
 
+class _OtherHashStr(str):
+    """A string equal to its plain ``str`` but hashed otherwise: a dict
+    keyed by plain strs (the registries keyed by IRI or slug) misses it."""
+
+    def __hash__(self):
+        return 7
+
+    def __eq__(self, other):
+        return str.__eq__(self, other)
+
+
+class _PlainSubclassStr(str):
+    pass
+
+
+_NOT_PLAIN_NAMES = pytest.mark.parametrize(
+    "not_plain", [_OtherHashStr, _PlainSubclassStr], ids=["other-hash", "subclass"]
+)
+
+
+_SLUG_REFUSED = "its slug is a non-empty str"
+_IRI_REFUSED = "its resource_type_uri is a non-empty str"
+
+
+@_NOT_PLAIN_NAMES
+def test_a_slug_or_iri_that_is_not_a_plain_str_is_refused(not_plain):
+    iri, slug = "tests://NotPlainName", "not-plain-name"
+    plain = registration.json_resource_type_spec(
+        iri, slug, schema_func=_register_service_schema
+    )
+    with pytest.raises(ImproperlyConfigured, match=_SLUG_REFUSED):
+        registration.json_resource_type_spec(
+            iri, not_plain(slug), schema_func=_register_service_schema
+        )
+    with pytest.raises(ImproperlyConfigured, match=_IRI_REFUSED):
+        registration.json_resource_type_spec(
+            not_plain(iri), slug, schema_func=_register_service_schema
+        )
+    with pytest.raises(ImproperlyConfigured, match=_SLUG_REFUSED):
+        dataclasses.replace(plain, slug=not_plain(slug))
+    with pytest.raises(ImproperlyConfigured, match=_IRI_REFUSED):
+        dataclasses.replace(plain, resource_type_uri=not_plain(iri))
+    with pytest.raises(ImproperlyConfigured, match=_IRI_REFUSED):
+        registration.computed_resource_type_spec(
+            not_plain("tests://NotPlainComputed"),
+            "not-plain-computed",
+            lambda: {},
+            lambda: {},
+            compute=_compute_nothing,
+        )
+
+
+@pytest.mark.django_db
+@_NOT_PLAIN_NAMES
+def test_a_version_cannot_store_another_schema_through_an_iri_not_a_plain_str(
+    isolated_registries, not_plain
+):
+    iri, label = "tests://NotPlainIri", "not-plain-iri-v"
+
+    def spec(iri_value, required):
+        return registration.json_resource_type_spec(
+            iri_value, "not-plain-iri", schema_func=_stateful_schema(required)
+        )
+
+    scrud_django.ninja.api(
+        types=[spec(iri, "name")], ui_types=False, urls_namespace="not-plain-iri-u"
+    )
+    assert _stored_required(iri) == ["name"]
+    try:
+        # Hashed otherwise, the IRI missed the claim registered before it, so
+        # no representation was compared and the version rewrote the row.
+        with pytest.raises(ImproperlyConfigured):
+            scrud_django.ninja.api(
+                label=label, types=[spec(not_plain(iri), "title")], ui_types=False
+            )
+        assert label not in versions()
+        assert _stored_required(iri) == ["name"]
+    finally:
+        _reset_version(label)
+
+
+@_NOT_PLAIN_NAMES
+def test_a_claim_on_an_iri_or_slug_not_a_plain_str_is_refused(
+    isolated_registries, not_plain
+):
+    plain = registration.json_resource_type_spec(
+        "tests://NotPlainClaim", "not-plain-claim", schema_func=_register_service_schema
+    )
+    # A spec forced past its checks, and a claim without a spec (DRF's
+    # `computed_resource_type` with a `viewset_class`): refused before the
+    # claim is compared or recorded.
+    for forced in (
+        _forced(plain, resource_type_uri=not_plain("tests://NotPlainClaim")),
+        _forced(plain, slug=not_plain("not-plain-claim")),
+    ):
+        with pytest.raises(ImproperlyConfigured, match="a non-empty str"):
+            registration.check_representations([forced], label=None)
+        with pytest.raises(ImproperlyConfigured, match="a non-empty str"):
+            with registration._claiming_representation(forced, None):
+                pass
+    for iri, slug in (
+        (not_plain("tests://NotPlainClaim"), "not-plain-claim"),
+        ("tests://NotPlainClaim", not_plain("not-plain-claim")),
+    ):
+        with pytest.raises(ImproperlyConfigured, match="a non-empty str"):
+            with registration._claiming(iri, slug, "computed", None, None):
+                pass
+    assert "tests://NotPlainClaim" not in registration._REPRESENTATIONS
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_a_drf_computed_viewset_with_an_iri_not_a_plain_str_is_refused(
+    isolated_registries,
+):
+    from scrud_django.drf.computed import ComputedResourceViewSet
+
+    class Summaries(ComputedResourceViewSet):
+        def compute(self, request, key):
+            return {"key": key}
+
+    iri, label = "tests://DrfComputedNotPlainIri", "drf-computed-not-plain-iri"
+    scrud_django.ninja.api(
+        label=label, types=[_named_spec(iri, "drf-not-plain", "name")], ui_types=False
+    )
+    try:
+        with pytest.raises(ImproperlyConfigured, match="a non-empty str"):
+            registration.computed_resource_type(
+                _OtherHashStr(iri),
+                "drf-not-plain",
+                lambda: _schema_named(iri, "other"),
+                lambda: {},
+                viewset_class=Summaries,
+            )
+        assert _stored_required(iri) == ["name"]
+        assert _stored_row(iri).uses_reversion is True
+    finally:
+        _reset_version(label)
+
+
 class _SetSlotsFloat(float):
     __slots__ = {"mode"}
 

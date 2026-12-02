@@ -193,10 +193,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   function and none, whatever the function's `__eq__` says, nor two
   arguments whose comparison raises an `Exception` (never one out of
   `api()`). A spec's kind and media type are compared type-strictly, and
-  are plain `str`s (or `None`, for the media type): a `str` subclass,
-  whose own `==` or `!=` would decide
-  every comparison of them, is `ImproperlyConfigured` when the spec is
-  built. A
+  are plain `str`s (or `None`, for the media type), as are its slug and
+  IRI: a `str` subclass, whose own `==` or `!=` would decide every
+  comparison of them (and whose own `__hash__` would miss the
+  registrations of its type IRI made before, so that no representation
+  was compared), is `ImproperlyConfigured` when the spec is built, and so
+  is one given as DRF's `computed_resource_type`'s IRI or slug. A
   function's module globals, and anything it reads when called (settings,
   say), are not compared: the same function executed again under other
   globals counts as the same. Hooks keep
