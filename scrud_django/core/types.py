@@ -342,8 +342,9 @@ def _same_value(old, new) -> bool:
     its ``default_factory``), ``deque`` (and its ``maxlen``),
     ``ChainMap``, ``range``, ``slice`` or dataclass instance. A dataclass
     instance is the same only when it is equal by its own ``==`` and
-    every field (``compare=False`` ones too) is the same: one with ``eq=False``, or an ``__eq__`` of its own that is
-    identity, built again is not the same, whatever its fields hold. A
+    every field (``compare=False`` ones too) is the same: one with
+    ``eq=False``, or an ``__eq__`` of its own that is identity, built
+    again is not the same, whatever its fields hold. A
     subclass of one of those containers (a ``namedtuple``, a dataclass
     subclassing ``dict``) is also compared by its own ``==``, which may
     read state of its own. An ``==`` that raises means not the same. A
