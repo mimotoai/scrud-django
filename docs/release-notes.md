@@ -436,10 +436,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   instance equal by its own `==`: one with `eq=False` built again is not the
   same; over a built-in base, what that base holds too: a
   `functools.partial`'s function, arguments and keywords, and a
-  `bytearray`'s, `array.array`'s or `datetime.date`'s value, compared by
-  that base's own `==` and its getset attributes, such as an `array`'s
-  `typecode` and a `datetime`'s `tzinfo` and `fold`). Instance state
-  counts whatever it holds: a
+  `bytearray`'s, `array.array`'s, `datetime.date`'s or `timedelta`'s
+  value, compared by that base's own `==` and its getset attributes, such
+  as an `array`'s `typecode` and a `datetime`'s `tzinfo` and `fold`).
+  A dataclass over a `functools.partial` whose function is a lambda or
+  closure built again is therefore not the same, as a plain `partial` is
+  not. Instance state counts whatever it holds: a
   `functools.cached_property` populated on one instance and not on the other
   (or populated with values not the same), or a function built in
   `__post_init__`, makes a value built again not the same, and a version
@@ -450,7 +452,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `__dict__` property or another descriptor stored as `__dict__`, in a
   slot whose descriptor is gone or renamed (one whose name is dropped from
   a reassigned `__slots__` too is found by the size of the instance's
-  layout), in a built-in base without an `==` of its own (an exception's),
+  layout), in a built-in base without an `==` of its own (an exception's,
+  an `io.FileIO`'s),
   or behind a `__buffer__` of a `bytearray` subclass's own, which that
   base's `==` reads. State held elsewhere (outside the object, in a
   function's `__globals__`) or hidden by a metaclass is not compared
@@ -484,7 +487,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `==` is its wrapped value's) is the same as another of its class when
   the values they wrap are the same, each read from the object's own
   instance dict, not through it, and set up first through its class's
-  `_setup` if it is not yet; one whose setup raises is not the same. A
+  `_setup` if it is not yet, when its instance state (its instance dict
+  but the wrapped value and its setup function, and its slots) is the
+  same, and when it is equal by its own `==` if a subclass defines one;
+  one whose setup raises is not the same. Its setup function is not
+  compared (built again, it is another function): the wrapped value
+  decides. A
   comparison that raises an `Exception`, or would never end (two distinct
   values each referring to itself, stopped by Python's recursion limit),
   is not the same. Within one comparison a pair of values found the same is

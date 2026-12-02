@@ -26,6 +26,7 @@ import datetime
 import decimal
 import functools
 import importlib
+import io
 import logging
 import sys
 import types as types_module
@@ -3386,6 +3387,81 @@ def test_a_lazy_object_wrapping_a_value_built_again_alike_is_the_same(build, eva
     assert _same_hook_values(_closing_over(build()), _closing_over(build()))
 
 
+class _RoleEqualLazy(SimpleLazyObject):
+    """A lazy object with state of its own (a role in its instance dict),
+    which its own ``==`` reads."""
+
+    def __init__(self, func, role):
+        super().__init__(func)
+        self.__dict__["role"] = role
+
+    def __eq__(self, other):
+        return (
+            type(other) is type(self)
+            and self.__dict__["role"] == other.__dict__["role"]
+            and self._wrapped == other._wrapped
+        )
+
+    __hash__ = None
+
+
+class _RoleLazy(SimpleLazyObject):
+    """A lazy object with a role in its instance dict and no ``==`` of its
+    own (``LazyObject``'s, which compares the wrapped values)."""
+
+    def __init__(self, func, role):
+        super().__init__(func)
+        self.__dict__["role"] = role
+
+
+class _SlotRoleLazy(SimpleLazyObject):
+    __slots__ = ("role",)
+
+
+def _slot_role_lazy(func, role):
+    value = _SlotRoleLazy(func)
+    object.__setattr__(value, "role", role)
+    return value
+
+
+class _IdentityLazy(SimpleLazyObject):
+    """A lazy object whose own ``==`` is identity."""
+
+    def __eq__(self, other):
+        return self is other
+
+    __hash__ = object.__hash__
+
+
+@pytest.mark.parametrize(
+    "build",
+    [_RoleEqualLazy, _RoleLazy, _slot_role_lazy],
+    ids=["own-eq", "dict", "slots"],
+)
+def test_a_lazy_objects_own_state_is_compared(build):
+    old, new = build(lambda: 1, "admin"), build(lambda: 1, "anyone")
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert not _same_hook_values(_closing_over(old), _closing_over(new))
+    # Built again alike, it is the same (its setup function is not
+    # compared: the wrapped value decides).
+    assert _same_value(
+        build(lambda: int("1000"), "".join(["ad", "min"])),
+        build(lambda: int("1000"), "admin"),
+    )
+    assert _same_hook_values(
+        _closing_over(build(lambda: 1, "admin")),
+        _closing_over(build(lambda: 1, "admin")),
+    )
+
+
+def test_a_lazy_object_is_compared_by_its_own_equality_too():
+    old, new = _IdentityLazy(lambda: 1), _IdentityLazy(lambda: 1)
+    assert (old == new) is False  # its own == (its != is LazyObject's)
+    assert not _same_value(old, new)
+    assert _same_value(old, old)
+
+
 def test_a_lazy_object_whose_evaluation_raises_is_not_the_same():
     def build():
         return SimpleLazyObject(lambda: 1 / 0)
@@ -3451,6 +3527,11 @@ class _DateTimeGuard(datetime.datetime):
     pass
 
 
+@dataclasses.dataclass(init=False)
+class _TimeDeltaGuard(datetime.timedelta):
+    pass
+
+
 _UTC = datetime.UTC
 _PLUS_ONE = datetime.timezone(datetime.timedelta(hours=1))
 
@@ -3473,6 +3554,7 @@ _PLUS_ONE = datetime.timezone(datetime.timedelta(hours=1))
         # Equal by `array`'s ==, which compares the items' values.
         (_ArrayGuard("i", [1]), _ArrayGuard("d", [1.0])),
         (_DateGuard(2026, 1, 1), _DateGuard(2026, 1, 2)),
+        (_TimeDeltaGuard(days=1), _TimeDeltaGuard(days=2)),
         # Equal by `datetime`'s ==: the same instant in another zone.
         (
             _DateTimeGuard(2026, 1, 1, 12, tzinfo=_UTC),
@@ -3489,6 +3571,7 @@ _PLUS_ONE = datetime.timezone(datetime.timedelta(hours=1))
         "array",
         "array-typecode",
         "date",
+        "timedelta",
         "datetime-zone",
         "datetime-fold",
     ],
@@ -3508,8 +3591,9 @@ def test_a_dataclass_over_a_built_in_type_is_compared_by_its_state(old, new):
         lambda: _ArrayGuard("i", [int("1000")]),
         lambda: _DateGuard(2026, 1, 1),
         lambda: _DateTimeGuard(2026, 1, 1, 12, tzinfo=_UTC, fold=1),
+        lambda: _TimeDeltaGuard(days=1, seconds=2),
     ],
-    ids=["partial", "bytearray", "array", "date", "datetime"],
+    ids=["partial", "bytearray", "array", "date", "datetime", "timedelta"],
 )
 def test_a_dataclass_over_a_built_in_type_built_again_alike_is_the_same(build):
     old, new = build(), build()
@@ -3541,6 +3625,28 @@ def test_a_dataclass_over_a_bytearray_with_its_own_buffer_is_not_the_same():
 @dataclasses.dataclass
 class _ErrorGuard(Exception):
     role: str
+
+
+@dataclasses.dataclass(init=False, eq=True)
+class _FileGuard(io.FileIO):
+    pass
+
+
+def test_a_dataclass_over_a_file_is_not_the_same(tmp_path):
+    # Fail closed: `io.FileIO` holds its descriptor and mode in C fields no
+    # descriptor reads, and has no `==` of its own.
+    path = tmp_path / "guard.txt"
+    path.write_text("x")
+    files = [_FileGuard(path, mode) for mode in ("r", "r+", "r")]
+    try:
+        reading, writing, alike = files
+        assert reading == writing  # its own ==, of no fields: () == ()
+        assert not _same_value(reading, writing)
+        assert not _same_value(reading, alike)
+        assert _same_value(reading, reading)
+    finally:
+        for file in files:
+            file.close()
 
 
 def test_a_dataclass_over_a_built_in_type_without_an_equality_is_not_the_same():
@@ -3588,6 +3694,24 @@ def test_a_slot_whose_descriptor_and_name_are_both_gone_is_not_the_same():
     assert not _same_value(new, old)
     # Fail closed: its layout holds a slot no descriptor reads, so even
     # alike it is not the same.
+    assert not _same_value(old, alike)
+
+
+def test_a_dataclass_whose_slot_is_gone_is_not_compared_by_its_equality():
+    # A class a `class` statement makes hides state only in a slot whose
+    # descriptor is gone: its own `==` (a dataclass's, `() == ()`) does not
+    # read it, so it is not the same, even alike.
+    @dataclasses.dataclass(frozen=True)
+    class Dropped:
+        __slots__ = ("allowed",)
+
+    old, new, alike = Dropped(), Dropped(), Dropped()
+    for value, allowed in ((old, 1), (new, True), (alike, 1)):
+        object.__setattr__(value, "allowed", allowed)
+    del Dropped.allowed
+    Dropped.__slots__ = ()
+    assert old == new
+    assert not _same_value(old, new)
     assert not _same_value(old, alike)
 
 

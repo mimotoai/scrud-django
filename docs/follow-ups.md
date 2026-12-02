@@ -2399,8 +2399,9 @@ type-strictly by looking inside the types it knows (tuples, lists,
 `deque`s, sets, dicts and their subclasses, `defaultdict`, `ChainMap`,
 `range`, `slice`, mapping proxies over a `dict`, `OrderedDict`,
 `defaultdict` or `ChainMap`, `SimpleNamespace`, dataclasses (over a
-`functools.partial`, `bytearray`, `array.array` or `datetime.date` too),
-Django's `LazyObject`s, by the value they wrap, `int`, `float`,
+`functools.partial`, `bytearray`, `array.array`, `datetime.date` or
+`timedelta` too), Django's `LazyObject`s (by the value they wrap, their
+instance state and a subclass's own `==`), `int`, `float`,
 `complex`, `Decimal`, `str` and `bytes`). Anything else falls back to its
 own `==`: a `collections.UserDict` (directly, or as one of a `ChainMap`'s
 maps), a `bytearray` subclass that is no dataclass, or any other class.
@@ -2413,17 +2414,29 @@ first one's hooks without an error.
 
 Proxies and wrappers are the way past the instance-state comparison: a
 class that is no dataclass, with an `==` of its own that forwards to a
-value it wraps (as Django's `LazyObject`s did before `_same_value` looked
-inside them), is compared by that `==` alone, so the wrapped value is
-compared loosely and the wrapper's own state not at all. Cases proved
-the same today, though they differ:
+value it wraps, is compared by that `==` alone, so the wrapped value is
+compared loosely and the wrapper's own state not at all. Django's
+`LazyObject`s are no longer such a wrapper (`_same_lazy` compares the
+wrapped value type-strictly, the instance state but the setup function,
+and a subclass's own `==`), but the proxies Django's `lazy()` builds
+(`gettext_lazy`, `reverse_lazy`) are no `LazyObject` and still are: two
+results of one `lazy()` function, `f(1)` against `f(True)`, are the same.
+A `LazyObject`'s setup function is not compared (both are set up, and
+the wrapped values decide), so a subclass that calls its setup function
+again later, to wrap a fresh value, may diverge from one found the same.
+Cases proved the same today, though they differ:
 
 - a pydantic `BaseModel` with an `Any` field, `M(x=1)` against
   `M(x=True)`, or with a private attribute set to `1` against `True`;
 - a Django model instance against one of the same pk with another field
   (`User(pk=1, username="a")` against `User(pk=1, username="b")`);
 - datetimes at the same instant in another timezone, or of another
-  `fold` (a dataclass over `datetime` compares both);
+  `fold` (a dataclass over `datetime` compares both), and datetimes whose
+  `datetime.timezone`s have the same offset and other names, directly or
+  in a dataclass over `datetime` (a `timezone`'s `==` compares offsets);
+- a dataclass over `array.array("d")`, compared by `array`'s `==`: `0.0`
+  against `-0.0` is the same (while one holding a NaN built again is not
+  the same, which refuses a version built again with it);
 - `memoryview(b"x")` against `memoryview(bytearray(b"x"))`;
 - a callable object compared by its own `==` as an argument
   (`registration._same_argument`): a dataclass factory with `flag=1`
@@ -2453,7 +2466,9 @@ collections.ChainMap(collections.UserDict(a=True)))` are `True` today, as
 is `_same_value` (or `_same_hook_code`, `registration._same_argument`) of
 each pair above; under the fix below they are `False`, but for state held
 outside the object or in a function's `__globals__`, which no comparison
-of the values reads (those stay known limits). Fix: compare an allowlist
+of the values reads (those stay known limits), and for a dataclass over
+an `array`, whose base's `==` the fix keeps (its items would need a
+type-strict reading of their own). Fix: compare an allowlist
 of types structurally (the ones above) and anything else only by
 identity (`is`), as functions are. This refuses more URLconfs imported
 again: any hook closing over a value of another class built afresh (a

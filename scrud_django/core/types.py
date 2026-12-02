@@ -50,7 +50,7 @@ from typing import Any, Protocol
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.utils.functional import LazyObject, empty
+from django.utils.functional import LazyObject, SimpleLazyObject, empty
 from scoped_rbac import access
 from scoped_rbac.rbac_contexts import DEFAULT_CONTEXT
 
@@ -396,7 +396,8 @@ def _same_value(old, new) -> bool:
     `_same_layout`). State a class hides from those reads in a way they
     find (a ``__dict__`` property, a slot whose descriptor is gone, a
     layout no descriptor reads, `_hides_state`; a built-in base without an
-    ``__eq__`` of its own) is not the same; state held elsewhere (outside
+    ``__eq__`` of its own, an exception's or ``io.FileIO``'s) is not the
+    same; state held elsewhere (outside
     the object, in a function's ``__globals__``) or hidden by a metaclass
     (one whose ``__eq__`` calls two classes equal, so that a classmethod
     bound to either is one hook; one whose ``__getattribute__`` hides
@@ -404,7 +405,9 @@ def _same_value(old, new) -> bool:
     ``same-value-equality-fallback``). A Django lazy object (a
     ``LazyObject``, such as ``SimpleLazyObject``) is compared by the value
     it wraps, read from its instance dict and set up first through its
-    class's ``_setup`` if it is not yet (`_lazy_wrapped`). A mapping proxy
+    class's ``_setup`` if it is not yet (`_lazy_wrapped`), by its instance
+    state but its setup function, and by its own ``==`` when a class of
+    its MRO but Django's defines one (`_same_lazy`). A mapping proxy
     is compared by the mapping it wraps, found through CPython's garbage
     collector (`_proxied`): on another implementation no proxy is the
     same.
@@ -468,12 +471,7 @@ def _same(old, new) -> bool:
             and _same_value(old_mapping, new_mapping)
         )
     if issubclass(cls, LazyObject):
-        old_wrapped, new_wrapped = _lazy_wrapped(old), _lazy_wrapped(new)
-        return (
-            old_wrapped is not _EMPTY
-            and new_wrapped is not _EMPTY
-            and _same_value(old_wrapped, new_wrapped)
-        )
+        return _same_lazy(old, new)
     dataclass = dataclasses.is_dataclass(cls) and not issubclass(cls, type)
     subclass = issubclass(cls, (*_STRUCTURAL, SimpleNamespace)) and cls not in _EXACT
     inherited = subclass and _base_equality(cls)
@@ -511,6 +509,39 @@ def _hooks_attribute_reads(cls) -> bool:
         for base in _CLASS_MRO(cls)
         if base is not object and base not in _LOOKED_INSIDE
         for name in _ATTRIBUTE_HOOKS
+    )
+
+
+# The classes whose ``__eq__`` a Django lazy object's class may have from
+# them without its own being called (`_same_lazy`): ``LazyObject``'s
+# compares the wrapped values, which `_same_lazy` compares itself.
+_LAZY_EQUALITIES = frozenset({LazyObject, SimpleLazyObject, object})
+# The instance dict entries `_same_lazy` leaves out of a lazy object's
+# instance state: the wrapped value, compared by itself, and the setup
+# function, which the wrapped value decides (built again, it is another
+# function).
+_LAZY_ENTRIES = frozenset({"_wrapped", "_setupfunc"})
+
+
+def _same_lazy(old, new) -> bool:
+    """Whether two Django lazy objects of one class are the same: the
+    values they wrap (`_lazy_wrapped`, set up if they are not yet) are the
+    same; so is their instance state (`_same_state`, without the
+    ``_wrapped`` and ``_setupfunc`` entries of their instance dict); and
+    they are equal by their own ``==`` when a class of their MRO but
+    Django's ``LazyObject`` and ``SimpleLazyObject`` defines ``__eq__``."""
+    old_wrapped, new_wrapped = _lazy_wrapped(old), _lazy_wrapped(new)
+    if old_wrapped is _EMPTY or new_wrapped is _EMPTY:
+        return False
+    own_equality = any(
+        "__eq__" in _CLASS_DICT(base)
+        for base in _CLASS_MRO(type(old))
+        if base not in _LAZY_EQUALITIES
+    )
+    if own_equality and not _equal(old, new):
+        return False
+    return _same_value(old_wrapped, new_wrapped) and _same_state(
+        old, new, without=_LAZY_ENTRIES
     )
 
 
@@ -668,23 +699,32 @@ _HELD_BY_SAME = _HELD_MEMBERS - {functools.partial}
 _READ_LAYOUTS = frozenset({object, *_LOOKED_INSIDE, *_HELD_MEMBERS})
 
 
-def _same_state(old, new, *, skipped=_HELD_MEMBERS) -> bool:
+def _same_state(old, new, *, skipped=_HELD_MEMBERS, without=frozenset()) -> bool:
     """Whether two objects of one class have the same instance state: their
-    ``vars()`` (when they have a ``__dict__``) and their slot values (an
-    unset slot only against an unset one), read through the descriptors
-    the classes of their MRO define for themselves (`_instance_dict`,
-    `_slot_values`, but the members of the `skipped` classes of
-    `_HELD_MEMBERS`, which the caller compares otherwise), and what their
-    layout holds beyond those (`_same_layout`). State a class hides from
+    ``vars()`` (when they have a ``__dict__``, but its entries named in
+    `without`) and their slot values (an unset slot only against an unset
+    one), read through the descriptors the classes of their MRO define for
+    themselves (`_instance_dict`, `_slot_values`, but the members of the
+    `skipped` classes of `_HELD_MEMBERS`, which the caller compares
+    otherwise), and what their layout holds beyond those
+    (`_same_layout`). State a class hides from
     those reads in a way they find (a ``__dict__`` property, a slot whose
     descriptor is gone or renamed, a layout no descriptor reads, a
     built-in base without an ``__eq__`` of its own) is not the same; state
     held elsewhere (outside the object) is not compared."""
-    old_state = [_instance_dict(old), *_slot_values(old, skipped)]
-    new_state = [_instance_dict(new), *_slot_values(new, skipped)]
+    old_state = [_without(_instance_dict(old), without), *_slot_values(old, skipped)]
+    new_state = [_without(_instance_dict(new), without), *_slot_values(new, skipped)]
     if any(value is _UNREADABLE for value in (*old_state, *new_state)):
         return False
     return _same_items(old_state, new_state) and _same_layout(old, new)
+
+
+def _without(state, names):
+    """An instance dict without the entries `names`; `state` itself when
+    it is no dict (``_EMPTY``, ``_UNREADABLE``) or there are none."""
+    if not names or type(state) is not dict:
+        return state
+    return {name: value for name, value in state.items() if name not in names}
 
 
 def _same_layout(old, new) -> bool:
@@ -702,7 +742,7 @@ def _same_layout(old, new) -> bool:
     ``datetime``'s ``tzinfo`` and ``fold``, an ``array``'s ``typecode``).
     Otherwise (a slot of a ``class`` statement's class that no descriptor
     reads, a built-in class without an ``__eq__`` of its own, such as
-    ``BaseException``) they are not the same."""
+    ``BaseException`` or ``io.FileIO``) they are not the same."""
     mro = _CLASS_MRO(type(old))
     hiding = [base for base in mro if _hides_state(base)]
     if not hiding:
@@ -722,25 +762,34 @@ def _hides_state(cls) -> bool:
     """Whether instances of `cls` hold state in the part of their layout
     `cls` adds that no descriptor of its own reads: that part
     (``__basicsize__`` past its layout base's, ``__base__``) is larger than
-    a pointer for each of its own member descriptors and for the
-    ``__dict__`` and ``__weakref__`` it adds there (a dict or weakref list
-    its layout base has not, not managed outside the layout), or `cls`
-    makes its instances of variable size (``__itemsize__``). A class
-    `_same_value` reads otherwise (`_READ_LAYOUTS`) hides none. The layout
-    CPython 3.11 to 3.13 give a class a ``class`` statement makes is its
-    base's, its slots and the ``__dict__`` and ``__weakref__`` it adds, so
-    such a class hides state only when a slot's descriptor is gone; a
-    built-in class that holds anything but member descriptors (a
-    ``bytearray``, ``array.array``, ``datetime.date``) hides it."""
+    a pointer for the ``__dict__`` and ``__weakref__`` it adds there (a
+    dict or weakref list its layout base has not, not managed outside the
+    layout) and, only when its own ``__slots__`` names exactly its own
+    member descriptors, for each of those (a ``class`` statement's slots
+    each hold an object pointer); or `cls` makes its instances of variable
+    size (``__itemsize__``). A class `_same_value` reads otherwise
+    (`_READ_LAYOUTS`) hides none. The layout CPython 3.11 to 3.13 give a
+    class a ``class`` statement makes is its base's, its slots and the
+    ``__dict__`` and ``__weakref__`` it adds, so such a class hides state
+    only when a slot's descriptor is gone (or ``__slots__`` reassigned);
+    a built-in class that adds anything to its layout but a ``__dict__``
+    or ``__weakref__`` (a ``bytearray``, ``array.array``, ``datetime.date``
+    or ``timedelta``, ``io.FileIO``, whose members do not cover it all)
+    hides it."""
     base = _LAYOUT_BASE(cls)
     if base is None or cls in _READ_LAYOUTS:
         return False
     start = _BASIC_SIZE(base)
-    members = {
-        id(found)
-        for found in _CLASS_DICT(cls).values()
-        if type(found) is MemberDescriptorType and found.__objclass__ is cls
-    }
+    attributes = _CLASS_DICT(cls)
+    members = set()
+    if "__slots__" in attributes:
+        found_members = {
+            name
+            for name, found in attributes.items()
+            if type(found) is MemberDescriptorType and found.__objclass__ is cls
+        }
+        if _declared_slots(cls, attributes["__slots__"]) == found_members:
+            members = found_members
     placed = bool(
         _DICT_OFFSET(cls)
         and not _DICT_OFFSET(base)
