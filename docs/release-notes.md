@@ -426,7 +426,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `frozenset` is not a `set`, directly and at any depth of a tuple, list,
   set, dict, `defaultdict` (and its factory, compared as a hook is: a lambda
   or `functools.partial` built again is the same, another lambda is not),
-  `deque` (and its `maxlen`), `ChainMap`, `range`, `slice`,
+  `deque` (and its `maxlen`), `ChainMap` (its maps, and whatever is set on
+  it: a `__missing__` its `[]` calls), `range`, `slice`,
   `types.SimpleNamespace` (its attributes) or dataclass instance (every
   field, `compare=False` ones too, its instance state, `vars()` and
   `__slots__` values, so an attribute set from an `InitVar` counts, and the
@@ -479,9 +480,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   again (its `state_of` and `contexts_for`). Two unversioned registrations
   under different slugs still need the very same hook objects, as in 0.18.0.
   Comparing two sets of hooks never raises: an option compared with `==`
-  whose comparison raises (a `content_filter` that is no bool, with such
-  an `__eq__`), or a hook whose code cannot be read or is no code object
-  (a callable object answering a `__code__` of its own), makes them other
+  whose comparison raises (a `content_filter` that is no bool, with such an
+  `__eq__`), or a hook whose code cannot be read or is no code object (a
+  callable object answering a `__code__` of its own), makes them other
   hooks, so an unversioned registration under the same slug replaces them
   with the WARNING and a version refuses them (0.18.0 raised such a
   `content_filter`'s error out of the unversioned registration).

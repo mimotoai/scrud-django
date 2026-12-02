@@ -2858,6 +2858,45 @@ def test_ordinary_values_with_slots_or_members_built_again_are_the_same(build):
     assert _same_value(old, new)
 
 
+def _chain_map_answering_missing():
+    value = collections.ChainMap({"admin": True})
+    value.__missing__ = lambda key: True
+    return value
+
+
+def _chain_map_with_get():
+    value = collections.ChainMap({"admin": True})
+    value.get = lambda key, default=None: True
+    return value
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (collections.ChainMap({"admin": True}), _chain_map_answering_missing()),
+        (collections.ChainMap({"admin": True}), _chain_map_with_get()),
+        (
+            _proxy_of(collections.ChainMap({"admin": True})),
+            _proxy_of(_chain_map_answering_missing()),
+        ),
+    ],
+    ids=["missing", "get", "proxy-missing"],
+)
+def test_a_chain_maps_own_attributes_are_compared(old, new):
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_a_chain_map_with_attributes_built_again_alike_is_the_same():
+    def build():
+        value = collections.ChainMap({"a": int("1000")}, {"b": 2})
+        value.note = int("2000")
+        return value
+
+    assert _same_value(build(), build())
+    assert _same_value(_proxy_of(build()), _proxy_of(build()))
+
+
 def _either_lambda(flag):
     return collections.defaultdict((lambda: True) if flag else (lambda: False))
 

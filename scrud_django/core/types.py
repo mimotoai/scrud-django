@@ -338,8 +338,14 @@ _STRUCTURAL = (
     str,
     bytes,
 )
-# The classes compared without their own ``==`` or instance state.
+# The classes compared without their own ``==``, and but for those of
+# `_STATEFUL` without their instance state.
 _EXACT = frozenset(_STRUCTURAL) | {bool, collections.defaultdict, SimpleNamespace}
+# The classes compared by their instance state though not subclasses: a
+# ``SimpleNamespace`` is its ``__dict__``, and a ``ChainMap`` keeps its
+# ``maps``, and whatever is set on it (a ``__missing__`` its ``[]`` calls,
+# a ``get``), in its own.
+_STATEFUL = (SimpleNamespace, collections.ChainMap)
 # The classes of mapping a mapping proxy is compared over.
 _PROXIED = frozenset(
     {dict, collections.OrderedDict, collections.defaultdict, collections.ChainMap}
@@ -366,7 +372,8 @@ def _same_value(old, new) -> bool:
     ``==``); a ``defaultdict``'s factory as a hook is (`_same_hook_code`: a
     lambda built again is the same, another lambda is not), or two
     ``functools.partial`` objects of one type by their functions so, their
-    arguments, keywords and attributes; a ``ChainMap`` by its maps; a
+    arguments, keywords and attributes; a ``ChainMap`` by its instance
+    state (its maps, and whatever is set on it); a
     ``range`` or ``slice`` by its start, stop and step; a mapping proxy by
     the mapping it wraps (not by its ``copy()``: a dict subclass's is a
     plain ``dict``), found as its one referent (`_proxied`, which relies on
@@ -435,7 +442,7 @@ def _same(old, new) -> bool:
             for f in dataclasses.fields(old)
         ):
             return False
-    if dataclass or subclass or isinstance(old, SimpleNamespace):
+    if dataclass or subclass or isinstance(old, _STATEFUL):
         if not _same_state(old, new):
             return False
         if not isinstance(old, _STRUCTURAL):
