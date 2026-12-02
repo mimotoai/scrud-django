@@ -27,6 +27,7 @@ from scrud_django.core.types import (
     _partial_parts,
     _same_hook_code,
     _same_hooks,
+    _same_state,
     _same_value,
     mark_route,
     note_type_slug,
@@ -1500,9 +1501,11 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     names = []
     if not _same_hooks(spec.options, other.options, same=_same_hook_code):
         names.append("options")
-    if spec.document_media_type != other.document_media_type:
+    if not _same_argument(spec.document_media_type, other.document_media_type):
         names.append("document_media_type")
-    if spec.kind != other.kind or spec._built_in != other._built_in:
+    if not _same_argument(spec.kind, other.kind) or not _same_argument(
+        spec._built_in, other._built_in
+    ):
         names.append("kind")
     mine, theirs = spec._storage, other._storage
     names.extend(
@@ -1522,11 +1525,13 @@ def _same_argument(value, other) -> bool:
     """Whether two arguments a type is stored with are one. Functions are
     one by `_same_hook_code`; two ``functools.partial`` objects of one
     type, when their functions are one by these rules
-    (``functools.partial(SCHEMA.copy)`` built again is the same) and their
+    (``functools.partial(SCHEMA.copy)`` built again is the same), their
     arguments and keywords, read through the ``partial`` type
     (`_partial_parts`), are the same type-strictly (`_same_value`: a
     URLconf imported again builds equal partials; arguments referring to
-    themselves, or whose comparison raises, are not the same); any other
+    themselves, or whose comparison raises, are not the same), and so is
+    their own instance state (`_same_state`: the attributes and slots a
+    ``partial`` subclass holds, which its ``__call__`` may read); any other
     callable object, a built-in method
     (``SCHEMA.copy``: the same method of the same object, by Python's
     ``==``) included, when it is of the same type and equal by its own
@@ -1558,8 +1563,10 @@ def _compared_argument(value, other) -> bool:
             _partial_parts(value),
             _partial_parts(other),
         )
-        return _same_argument(func, other_func) and _same_value(
-            arguments, other_arguments
+        return (
+            _same_argument(func, other_func)
+            and _same_value(arguments, other_arguments)
+            and _same_state(value, other)
         )
     if _same_hook_code(value, other):
         return True
@@ -1627,14 +1634,17 @@ def _refuse_other_claim(
     """``ImproperlyConfigured`` when the type `iri` was registered with
     another kind than `kind`, whoever registered it, or, a stored type's,
     with another representation than `spec`'s (`representation_differences`).
-    Two computed registrations of one IRI are each one's own (follow-up
+    Kinds are compared as `_same_argument` compares arguments: one whose
+    comparison raises an ``Exception`` is another kind, and a kind not
+    found ``"computed"`` has its representation compared. Two computed
+    registrations of one IRI are each one's own (follow-up
     ``versioned-computed-row-churn``). Run holding `_REPRESENTATIONS_LOCK`."""
     first = _REPRESENTATIONS.get(iri)
     if first is None:
         return
-    if first.kind != kind:
+    if not _same_argument(first.kind, kind):
         _refuse_other_kind(first, iri, slug, kind, label)
-    if kind != "json":
+    if _same_argument(kind, "computed"):
         return
     differing = representation_differences(first.spec, spec)
     if _unversioned_alone(first, label):

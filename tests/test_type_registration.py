@@ -34,7 +34,11 @@ from scrud_django import registration, services
 from scrud_django.models import Resource, ResourceType
 
 from .factories import UserFactory
-from .fixtures import isolate_representations, unapply_a_scrud_migration
+from .fixtures import (
+    forget_pending_slugs,
+    isolate_representations,
+    unapply_a_scrud_migration,
+)
 
 TYPE_URI = "tests://Deferred"
 SLUG = "deferred-things"
@@ -105,7 +109,8 @@ def deferred_routes():
     """The routes `json_resource_type` returns for a new type while the
     database is unreachable (a process start whose URLconf import could not
     reach it), served beside the test URLconf's. Afterwards the pending
-    registration and the service catalog entry are forgotten."""
+    registration (and the deferral behind it) and the service catalog
+    entry are forgotten."""
     with type_connection().execute_wrapper(unreachable):
         urls = registration.json_resource_type(
             resource_type_uri=TYPE_URI,
@@ -118,7 +123,7 @@ def deferred_routes():
         with override_settings(ROOT_URLCONF=urlconf):
             yield urls
     finally:
-        registration._PENDING_REGISTRATIONS.pop(SLUG, None)
+        forget_pending_slugs(SLUG)
         services.services.pop(TYPE_URI, None)
 
 
@@ -341,7 +346,7 @@ def test_a_failed_registration_is_an_error_on_a_migrated_database(
         assert [route.name for route in urls] == [f"{SLUG}-list", f"{SLUG}-detail"]
         assert SLUG in registration._PENDING_REGISTRATIONS
     finally:
-        registration._PENDING_REGISTRATIONS.pop(SLUG, None)
+        forget_pending_slugs(SLUG)
         services.services.pop(TYPE_URI, None)
     logged = [
         (record.levelno, record.getMessage())
@@ -381,7 +386,7 @@ def register_deferred(slug=SLUG, type_uri=TYPE_URI):
 
 def forget_deferred(*slugs_and_type_uris):
     for slug, type_uri in slugs_and_type_uris:
-        registration._PENDING_REGISTRATIONS.pop(slug, None)
+        forget_pending_slugs(slug)
         services.services.pop(type_uri, None)
 
 
@@ -519,15 +524,14 @@ def test_the_probe_is_asked_once_per_database_until_a_retry(
 def forgotten_built_in_types():
     """The built-in types `registration` caches forgotten, as in a process
     that has not registered them yet, and restored afterwards (with their
-    pending registrations forgotten)."""
+    pending registrations, and the deferrals behind them, forgotten)."""
     saved = {name: getattr(registration, name) for name in BUILT_IN_CACHES}
     for name in BUILT_IN_CACHES:
         setattr(registration, name, None)
     try:
         yield
     finally:
-        for slug in BUILT_IN_SLUGS:
-            registration._PENDING_REGISTRATIONS.pop(slug, None)
+        forget_pending_slugs(*BUILT_IN_SLUGS)
         for name, value in saved.items():
             setattr(registration, name, value)
 

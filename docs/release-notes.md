@@ -181,7 +181,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `functools.partial` whose function is the same by these rules
   (`functools.partial(SCHEMA.copy)` built again) and whose arguments
   and keywords (read through the `partial` type, not a subclass's own
-  properties) are the same type-strictly, a built-in method that is the
+  properties) are the same type-strictly, and so is the partial's own
+  instance state (the attributes and slots a `partial` subclass holds,
+  which its `__call__` may read), a built-in method that is the
   same method of the same object (`SCHEMA.copy`), or a callable object of the
   same type that is equal by its own `__eq__` (one without an `__eq__`,
   built again, is another representation); two separately written
@@ -531,7 +533,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   any other hook, a callable object answering a `__code__` of its own
   included, is one only with itself; a `defaultdict` factory that is a
   `functools.partial` is read through the `partial` type, not a subclass's
-  own properties.
+  own properties, and its own instance state counts, as a stored type's
+  `functools.partial` argument's does (above).
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).

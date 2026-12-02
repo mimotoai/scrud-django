@@ -95,6 +95,26 @@ def isolate_representations(monkeypatch):
     )
 
 
+def forget_pending_slugs(*slugs):
+    """Forget the registrations pending by each of `slugs`
+    (`scrud_django.registration._PENDING_REGISTRATIONS`) and the deferrals
+    recorded behind them (`_DEFERRALS`), so that none is pending in their
+    place in a later test."""
+    from scrud_django import registration
+
+    with registration._PENDING_LOCK:
+        registration._DEFERRALS[:] = [
+            deferral
+            for deferral in registration._DEFERRALS
+            if not (
+                deferral.pending is registration._PENDING_REGISTRATIONS
+                and deferral.key in slugs
+            )
+        ]
+        for slug in slugs:
+            registration._PENDING_REGISTRATIONS.pop(slug, None)
+
+
 def unapply_a_scrud_migration(alias="default"):
     """Record scrud_django's latest migration as not applied on database
     `alias`, inside the test's transaction (rolled back after it): the
