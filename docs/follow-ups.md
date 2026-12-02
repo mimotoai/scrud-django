@@ -3360,24 +3360,28 @@ and `::test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing`.
 `core.types._same_value` compares each pair of values once within a
 call (a pair found the same is remembered), so nested and shared values
 cost it one comparison per distinct pair, and it does not call the
-`__eq__` that `dataclasses` generated (it compares the fields
-type-strictly instead). It still calls a value's own `==` where that is
+`__eq__` that `dataclasses` generated, nor a structural subclass's
+`__eq__` that is its base type's (a `namedtuple`'s): it compares their
+fields, or what they hold, type-strictly instead. It still calls a
+value's own `==` where that is
 part of the comparison, and that `==` remembers nothing: on a value
 holding one child twice at every level (`v = X(v, v)`, depth `n`, built
 twice) it costs `2 ** n` comparisons, while registration compares hooks
 under `_OPTIONS_LOCK`. That remains for:
 
-- a subclass of a type `_same_value` looks inside, compared by its own
-  `==` too: a `namedtuple`, a `list` or `dict` subclass (a dataclass
-  subclassing one included);
+- a subclass of a type `_same_value` looks inside that defines its own
+  `__eq__` (a `Counter`, an `OrderedDict`, a dataclass subclassing
+  `dict`), compared by it too;
 - any other class with an `__eq__` that compares its children (an
   `attrs` class, a hand-written `__eq__`, on a dataclass too);
-- a dataclass whose generated `__eq__` is still called: one whose MRO
-  defines its own `__getattribute__`, `__getattr__` or `__class__`.
+- a dataclass or structural subclass whose MRO defines its own
+  `__getattribute__`, `__getattr__` or `__class__`, whose `__eq__` is
+  still called.
 
-Test (in `tests/test_versioned_registries.py`): a `namedtuple` `N(a, b)`
-holding one value twice at every level, depth 30, built twice around a
-leaf whose `__eq__` counts its calls (as `_Probe` does): `_same_value`
+Test (in `tests/test_versioned_registries.py`): a `list` subclass whose
+own `__eq__` delegates to `list.__eq__`, holding one value twice at
+every level (`v = L([v, v])`), depth 30, built twice around a leaf whose
+`__eq__` counts its calls (as `_Probe` does): `_same_value`
 should stay within a linear bound of leaf comparisons; it exceeds it
 today. Fix: remember the pairs a value's own `==` found equal, which
 Python's `==` gives no hook for; or compare such classes by their state

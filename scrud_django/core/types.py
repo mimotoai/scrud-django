@@ -324,7 +324,8 @@ def _cells(hook):
 
 # The types `_same_value` compares by what they hold, read through the base
 # type; a subclass of one (or of ``SimpleNamespace``) is also compared by
-# its own ``==`` and its instance state.
+# its instance state, and by its own ``==`` when that is not its base
+# type's (`_base_equality`).
 _STRUCTURAL = (
     tuple,
     list,
@@ -340,6 +341,9 @@ _STRUCTURAL = (
     str,
     bytes,
 )
+# The classes a subclass of which is compared without their ``==`` when it
+# does not define its own (`_base_equality`).
+_LOOKED_INSIDE = frozenset({*_STRUCTURAL, SimpleNamespace})
 # The classes compared without their own ``==``, and but for those of
 # `_STATEFUL` without their instance state.
 _EXACT = frozenset(_STRUCTURAL) | {bool, collections.defaultdict, SimpleNamespace}
@@ -399,8 +403,12 @@ def _same_value(old, new) -> bool:
     remembers nothing and costs exponential time on shared values. A field
     it compares unset is still not the same (its ``==`` raises); a field
     holding a NaN built again (the same bytes) is the same, as inside a
-    tuple, though that ``==`` does not call it equal. A class's own
-    ``__eq__`` of any other kind is called.
+    tuple, though that ``==`` does not call it equal. A subclass of a type
+    it looks inside whose ``__eq__`` is that type's own (`_base_equality`:
+    a ``namedtuple``) is compared without it too, by what it holds, read
+    through that type, and by its instance state; a NaN built again inside
+    one, or a ``float`` subclass's, is then the same. A class's own
+    ``__eq__`` of any other kind (a ``Counter``'s) is called.
 
     Within one call, a pair of values found the same is not compared again
     (`_SAME_PAIRS`), so nested and shared values (a dataclass's fields and
@@ -447,10 +455,11 @@ def _same(old, new) -> bool:
     dataclass = dataclasses.is_dataclass(cls) and not issubclass(cls, type)
     subclass = issubclass(cls, (*_STRUCTURAL, SimpleNamespace)) and cls not in _EXACT
     generated = dataclass and not subclass and _generated_equality(cls)
+    inherited = subclass and _base_equality(cls)
     if dataclass or subclass:
-        # Its own equality (but a generated one), every field, then its
-        # instance state (below).
-        if not generated and not _equal(old, new):
+        # Its own equality (but a generated one, or its base type's), every
+        # field, then its instance state (below).
+        if not (generated or inherited) and not _equal(old, new):
             return False
         if dataclass and not _same_fields(old, new, generated=generated):
             return False
@@ -482,6 +491,35 @@ def _same_fields(old, new, *, generated) -> bool:
 _ATTRIBUTE_HOOKS = ("__getattribute__", "__getattr__", "__class__")
 
 
+def _hooks_attribute_reads(cls) -> bool:
+    """Whether a class of `cls`'s MRO defines its own ``__getattribute__``,
+    ``__getattr__`` or ``__class__``: but ``object`` and the types
+    `_same_value` looks inside (`_LOOKED_INSIDE`), whose own are the
+    generic ones."""
+    return any(
+        name in _CLASS_DICT(base)
+        for base in _CLASS_MRO(cls)
+        if base is not object and base not in _LOOKED_INSIDE
+        for name in _ATTRIBUTE_HOOKS
+    )
+
+
+def _base_equality(cls) -> bool:
+    """Whether the ``__eq__`` that applies to `cls`, a subclass of a type
+    `_same_value` looks inside, is that type's own, read past any
+    metaclass: no class of its MRO before the first of those types (or
+    ``SimpleNamespace``) defines ``__eq__`` itself. Not when it hooks
+    attribute reads (`_hooks_attribute_reads`)."""
+    if _hooks_attribute_reads(cls):
+        return False
+    for base in _CLASS_MRO(cls):
+        if base in _LOOKED_INSIDE:
+            return True
+        if "__eq__" in _CLASS_DICT(base):
+            return False
+    return False
+
+
 def _generated_equality(cls) -> bool:
     """Whether the ``__eq__`` that applies to `cls` is the one
     ``dataclasses`` generated, read past any metaclass: that of the first
@@ -489,16 +527,12 @@ def _generated_equality(cls) -> bool:
     own ``__dataclass_params__`` with ``eq`` true and the ``__eq__`` is a
     plain function named ``<that class's __qualname__>.__eq__`` whose code
     was executed from a string (as ``dataclasses`` builds its methods on
-    3.11 to 3.13). Not when a class of its MRO (but ``object``) defines a
-    ``__getattribute__``, ``__getattr__`` or ``__class__`` of its own: the
-    values that ``__eq__`` reads may then not be the fields'."""
-    mro = _CLASS_MRO(cls)
-    for base in mro:
-        if base is not object and any(
-            name in _CLASS_DICT(base) for name in _ATTRIBUTE_HOOKS
-        ):
-            return False
-    for base in mro:
+    3.11 to 3.13). Not when it hooks attribute reads
+    (`_hooks_attribute_reads`): the values that ``__eq__`` reads may then
+    not be the fields'."""
+    if _hooks_attribute_reads(cls):
+        return False
+    for base in _CLASS_MRO(cls):
         attributes = _CLASS_DICT(base)
         if "__eq__" in attributes:
             found = attributes["__eq__"]

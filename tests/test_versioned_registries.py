@@ -2634,6 +2634,81 @@ def test_same_value_compares_shared_dataclasses_once(monkeypatch):
     assert probed[0] <= 2
 
 
+_SharedPair = collections.namedtuple("_SharedPair", "left right")
+
+
+def test_same_value_compares_shared_namedtuples_once(monkeypatch):
+    # A namedtuple's == is tuple's, which compares its items with their
+    # own ==, remembering nothing: 2 ** depth comparisons of the leaf.
+    # `_same_value` reads it through tuple instead, each pair once.
+    depth = 30
+    probed = [0]
+
+    def build(value):
+        shared = _Leaf(value, _Probe(probed, 20 * depth))
+        for _ in range(depth):
+            shared = _SharedPair(shared, shared)
+        return shared
+
+    _counting_same(monkeypatch, 20 * depth)
+    assert _same_value(build(1), build(1))
+    assert not _same_value(build(1), build(True))
+    assert probed[0] <= 2
+
+
+class _RefusingList(list):
+    """A list subclass whose own ``__eq__`` calls nothing equal."""
+
+    __hash__ = None
+
+    def __eq__(self, other):
+        return False
+
+
+def test_a_subclass_compared_without_its_equality_holding_a_nan_built_again_is_the_same():
+    # A namedtuple's and a float subclass's == are their base type's, not
+    # called: what they hold is compared by its bytes, as in a tuple. A
+    # Counter's own == is still called, and calls the NaNs not equal.
+    assert _same_value(_Pair(float("nan"), 1), _Pair(float("nan"), 1))
+    assert not _same_value(_Pair(float("nan"), 1), _Pair(-float("nan"), 1))
+    assert _same_value(_ModeFloat("nan"), _ModeFloat("nan"))
+    assert not _same_value(_ModeFloat("nan"), _ModeFloat("-nan"))
+    assert not _same_value(
+        collections.Counter(a=float("nan")), collections.Counter(a=float("nan"))
+    )
+
+
+def test_a_structural_subclass_with_an_equality_of_its_own_is_compared_by_it():
+    assert (_RefusingList([1]) == _RefusingList([1])) is False
+    assert not _same_value(_RefusingList([1]), _RefusingList([1]))
+
+
+class _AnsweringOtherwiseTuple(tuple):
+    """A tuple subclass whose attribute reads answer another class than its
+    own, which tuple's ``==`` does not read but a hook could."""
+
+    def __getattribute__(self, name):
+        return object.__getattribute__(self, name)
+
+
+def test_a_structural_subclass_hooking_attribute_reads_is_compared_by_its_equality(
+    monkeypatch,
+):
+    calls = []
+    real = types._equal
+
+    def watching(old, new):
+        calls.append((old, new))
+        return real(old, new)
+
+    monkeypatch.setattr(types, "_equal", watching)
+    assert _same_value(_AnsweringOtherwiseTuple((1,)), _AnsweringOtherwiseTuple((1,)))
+    assert len(calls) == 1
+    calls.clear()
+    assert _same_value(_SharedPair(1, 2), _SharedPair(1, 2))
+    assert calls == []
+
+
 @dataclasses.dataclass(frozen=True)
 class _NeverEqual:
     value: object

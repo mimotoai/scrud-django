@@ -464,8 +464,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `-0.0`'s does) and a `complex` by its two parts so; a `Decimal` by sign,
   digits and exponent (`Decimal("-0")` is not `Decimal("0")`). A subclass of
   one of those types (a `namedtuple`, a `Counter`, a `float` or `int`
-  subclass) is also compared by its own `==` and by its instance state, and
-  what it holds is read through its base type. A value is classified by its
+  subclass) is also compared by its instance state, and what it holds is
+  read through its base type; it is compared by its own `==` too when a
+  class of its MRO before that type defines `__eq__` (a `Counter`) or one
+  defines its own `__getattribute__`, `__getattr__` or `__class__`, and
+  not otherwise (a `namedtuple`), the base type's `==` reading nothing the
+  type-strict comparison does not. A value is classified by its
   own type, not by the `__class__` it answers: a lazy object (Django's
   `SimpleLazyObject`) is compared by its own `==`. A comparison that raises
   an `Exception`, or would never end (two distinct values each referring
@@ -479,8 +483,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   URLconf module executed again defines) is not the same, since its class
   is new. A NaN built again (a distinct `float("nan")` of the same
   sign), directly or inside a plain tuple, list, `deque`, `slice`, as a
-  dict's value or as a dataclass's field, is now the same, where
-  `==` said it differed. In 0.18.0 this comparison only decided whether an
+  dict's value, as a dataclass's field or inside a subclass compared
+  without its `==` (a `namedtuple`), and a `float` subclass's NaN built
+  again, are now the same, where `==` said they differed. In 0.18.0 this comparison only decided whether an
   unversioned registration replacing a type's hooks under the same slug
   logged its WARNING: that WARNING now also fires for values only `==`
   called equal (and no longer for such a NaN); what is registered is
