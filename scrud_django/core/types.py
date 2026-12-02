@@ -381,13 +381,16 @@ def _same_value(old, new) -> bool:
     ``Decimal("1")``); an ``int``, ``str`` or ``bytes`` by its value.
 
     A dataclass instance is the same only when it is equal by its own
-    ``==``, every field (``compare=False`` ones too) is the same, and so is
-    its instance state (its ``vars()`` and its ``__slots__`` values, so an
-    attribute set from an ``InitVar`` counts, read through the descriptors
-    its class's bases define, never a ``__dict__`` property or a
-    ``__getattribute__`` of its own: state hidden so is not the same): one
-    with ``eq=False``, or an ``__eq__`` of its own that is identity, built
-    again is not the same.
+    ``==``, every field (``compare=False`` ones too, read with
+    ``object.__getattribute__``) is the same, and so is its instance state
+    (`_same_state`: its ``vars()`` and its slot values, so an attribute set
+    from an ``InitVar`` counts, read through the descriptors the classes of
+    its MRO define for themselves, not through a ``__getattribute__`` of
+    its own; state a class hides from those reads, behind a ``__dict__``
+    property or a slot whose descriptor is gone, is not the same, except a
+    slot whose descriptor is deleted and dropped from ``__slots__`` too,
+    which `_slot_values` cannot find): one with ``eq=False``, or an
+    ``__eq__`` of its own that is identity, built again is not the same.
     A subclass of one of the types above (a ``namedtuple``, a ``Counter``,
     a ``float`` subclass) is compared by its own ``==``, by its instance
     state so, and by what its base type holds, read through the base type
@@ -427,7 +430,7 @@ def _same(old, new) -> bool:
         if not _equal(old, new):
             return False
         if dataclass and not all(
-            _same_value(getattr(old, f.name, _EMPTY), getattr(new, f.name, _EMPTY))
+            _same_value(_field(old, f.name), _field(new, f.name))
             for f in dataclasses.fields(old)
         ):
             return False
@@ -505,8 +508,9 @@ def _proxied(proxy):
     return referents[0] if len(referents) == 1 else _EMPTY
 
 
-# State a class hides from `_same_state` (a ``__dict__`` property, a slot
-# whose descriptor is gone): never the same.
+# What `_instance_dict` or `_slot_values` answers for state a class hides
+# from it (a ``__dict__`` property, a slot whose descriptor is gone): with
+# it, `_same_state` answers not the same.
 _UNREADABLE = object()
 # A class's own attributes and bases, read past any metaclass of its own.
 _CLASS_DICT = type.__dict__["__dict__"].__get__
@@ -514,14 +518,28 @@ _CLASS_MRO = type.__dict__["__mro__"].__get__
 _CLASS_NAME = type.__dict__["__name__"].__get__
 _DICT_OFFSET = type.__dict__["__dictoffset__"].__get__
 _STATE_DESCRIPTORS = (GetSetDescriptorType, MemberDescriptorType)
+# Built-in classes whose own member descriptors hold what `_same_value`
+# compares otherwise (a complex's parts, a namespace's dict, a partial's
+# function and arguments, a factory, a range's or slice's bounds).
+_HELD_MEMBERS = frozenset(
+    {
+        complex,
+        SimpleNamespace,
+        functools.partial,
+        collections.defaultdict,
+        range,
+        slice,
+    }
+)
 
 
 def _same_state(old, new) -> bool:
     """Whether two objects' instance state is the same: their ``vars()``
-    (when they have a ``__dict__``) and every ``__slots__`` value (an unset
-    slot only against an unset one), read through the descriptors their
-    class's bases define (`_instance_dict`, `_slot_values`); state one
-    hides from those is not the same."""
+    (when they have a ``__dict__``) and their slot values (an unset slot
+    only against an unset one), read through the descriptors the classes
+    of their MRO define for themselves (`_instance_dict`, `_slot_values`,
+    which say what they read and their known limit); state a class hides
+    from those reads is not the same."""
     old_state = [_instance_dict(old), *_slot_values(old)]
     new_state = [_instance_dict(new), *_slot_values(new)]
     if any(value is _UNREADABLE for value in (*old_state, *new_state)):
@@ -531,40 +549,93 @@ def _same_state(old, new) -> bool:
 
 def _instance_dict(value):
     """A value's instance ``__dict__``, read through the ``__dict__``
-    descriptor of the first class in its MRO that defines a ``__dict__``
-    (not through a ``__getattribute__`` of its own): ``_EMPTY`` when it has
-    none, ``_UNREADABLE`` when it has one its class hides (a ``__dict__``
-    property)."""
+    descriptor of the first class in its MRO that defines a ``__dict__``,
+    when that is the class's own (a getset or member descriptor named
+    ``__dict__`` whose ``__objclass__`` is that class), not through a
+    ``__getattribute__`` of the value's own: ``_EMPTY`` when it has none,
+    ``_UNREADABLE`` when it has one its class hides (a ``__dict__``
+    property, or another descriptor stored as ``__dict__``)."""
     cls = type(value)
     for base in _CLASS_MRO(cls):
         found = _CLASS_DICT(base).get("__dict__")
         if found is not None:
-            if isinstance(found, _STATE_DESCRIPTORS):
+            if (
+                isinstance(found, _STATE_DESCRIPTORS)
+                and found.__name__ == "__dict__"
+                and found.__objclass__ is base
+            ):
                 return found.__get__(value, cls)
             break
     return _UNREADABLE if _DICT_OFFSET(cls) else _EMPTY
 
 
 def _slot_values(value) -> list:
+    """A value's slot values: those of the member descriptors each class
+    in its MRO defines for itself (``__objclass__``), found in the class's
+    own attributes, by name, an unset slot as ``_EMPTY``; a class of
+    `_HELD_MEMBERS`, whose members `_same_value` compares otherwise, is
+    skipped. ``[_UNREADABLE]`` when a class hides one: a member descriptor
+    stored under another name than its own, or a ``__slots__`` that is not
+    a ``str``, tuple, list or dict or does not name exactly the class's
+    member descriptors (one deleted, or ``__slots__`` reassigned).
+
+    Known limit: a slot whose descriptor is deleted from its class and
+    whose name is also dropped from a reassigned ``__slots__`` is not
+    found (its value stays in the object; finding it would need
+    ``__basicsize__`` accounting)."""
     values = []
     for cls in _CLASS_MRO(type(value)):
+        if cls in _HELD_MEMBERS:
+            continue
         attributes = _CLASS_DICT(cls)
-        slots = attributes.get("__slots__", ())
-        for name in (slots,) if isinstance(slots, str) else slots:
-            if name in ("__dict__", "__weakref__"):
-                continue
-            owner = _CLASS_NAME(cls).lstrip("_")
-            if name.startswith("__") and not name.endswith("__") and owner:
-                name = f"_{owner}{name}"  # a private slot's mangled name
-            slot = attributes.get(name)
-            if not isinstance(slot, MemberDescriptorType):
-                values.append(_UNREADABLE)
-                continue
+        members = {
+            name: found
+            for name, found in attributes.items()
+            if isinstance(found, MemberDescriptorType) and found.__objclass__ is cls
+        }
+        if any(name != found.__name__ for name, found in members.items()):
+            return [_UNREADABLE]
+        if "__slots__" in attributes and _declared_slots(
+            cls, attributes["__slots__"]
+        ) != set(members):
+            return [_UNREADABLE]
+        for name in sorted(members):
             try:
-                values.append(slot.__get__(value, cls))
+                values.append(members[name].__get__(value, cls))
             except AttributeError:  # a slot never set
                 values.append(_EMPTY)
     return values
+
+
+def _declared_slots(cls, slots) -> set | None:
+    """The member names a class's ``__slots__`` declares (private ones
+    mangled), else ``None`` when it is not a ``str``, tuple, list or dict
+    of ``str``."""
+    if isinstance(slots, str):
+        slots = (slots,)
+    elif type(slots) not in (tuple, list, dict):
+        return None
+    owner = _CLASS_NAME(cls).lstrip("_")
+    names = set()
+    for name in slots:
+        if not isinstance(name, str):
+            return None
+        if name in ("__dict__", "__weakref__"):
+            continue
+        if name.startswith("__") and not name.endswith("__") and owner:
+            name = f"_{owner}{name}"  # a private slot's mangled name
+        names.add(name)
+    return names
+
+
+def _field(value, name):
+    """A dataclass field's value, read past a ``__getattribute__`` of the
+    value's own (``object.__getattribute__``: a data descriptor storing
+    the field elsewhere still answers), ``_EMPTY`` when it is not set."""
+    try:
+        return object.__getattribute__(value, name)
+    except AttributeError:
+        return _EMPTY
 
 
 def _same_factory(old, new) -> bool:

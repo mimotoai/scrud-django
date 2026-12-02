@@ -2619,6 +2619,245 @@ def test_a_dataclass_field_stored_outside_its_state_is_compared():
     assert _same_value(_AsideGuard(int("1000")), _AsideGuard(int("1000")))
 
 
+def _set_mode(value, mode):
+    object.__setattr__(value, "mode", mode)
+    return value
+
+
+class _ClassGetsetDictFloat(float):
+    """A float subclass storing ``object``'s ``__class__`` getset as its
+    ``__dict__``: its instance dict stays, unreadable by that name."""
+
+    __dict__ = object.__dict__["__class__"]
+
+
+class _RealGetsetDictFloat(float):
+    __dict__ = float.__dict__["real"]
+
+
+@dataclasses.dataclass(frozen=True)
+class _ClassGetsetDictGuard:
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "_allowed", role == "admin")
+
+    __dict__ = object.__dict__["__class__"]
+
+
+class _WeakrefBase:
+    pass
+
+
+@dataclasses.dataclass(frozen=True)
+class _WeakrefDictGuard(_WeakrefBase):
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "_allowed", role == "admin")
+
+    __dict__ = _WeakrefBase.__dict__["__weakref__"]
+
+
+class _SlotBase:
+    __slots__ = ("a",)
+
+
+@dataclasses.dataclass(frozen=True)
+class _MemberDictGuard(_SlotBase):
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "a", 0)
+        object.__setattr__(self, "_allowed", role == "admin")
+
+    __dict__ = _SlotBase.__dict__["a"]
+
+
+class _IteratorSlotsFloat(float):
+    __slots__ = iter(("mode",))  # exhausted once the class is made
+
+
+@dataclasses.dataclass(frozen=True)
+class _IteratorSlotsGuard:
+    __slots__ = iter(("_allowed",))
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "_allowed", role == "admin")
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (
+            _set_mode(_ClassGetsetDictFloat(1.5), 1),
+            _set_mode(_ClassGetsetDictFloat(1.5), True),
+        ),
+        (
+            _set_mode(_RealGetsetDictFloat(1.5), 1),
+            _set_mode(_RealGetsetDictFloat(1.5), True),
+        ),
+        (_ClassGetsetDictGuard("admin"), _ClassGetsetDictGuard("anyone")),
+        (_WeakrefDictGuard("admin"), _WeakrefDictGuard("anyone")),
+        (_MemberDictGuard("admin"), _MemberDictGuard("anyone")),
+        (
+            _set_mode(_IteratorSlotsFloat(1.5), 1),
+            _set_mode(_IteratorSlotsFloat(1.5), True),
+        ),
+        (_IteratorSlotsGuard("admin"), _IteratorSlotsGuard("anyone")),
+    ],
+    ids=[
+        "class-getset-float",
+        "real-getset-float",
+        "class-getset-guard",
+        "weakref-getset-guard",
+        "slot-member-guard",
+        "iterator-slots-float",
+        "iterator-slots-guard",
+    ],
+)
+def test_state_behind_a_borrowed_descriptor_or_lying_slots_is_not_the_same(old, new):
+    assert old == new
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_a_dict_descriptor_a_class_borrows_from_its_base_is_not_read():
+    class Base(float):
+        pass
+
+    class Borrowing(Base):
+        __dict__ = Base.__dict__["__dict__"]  # not its own (`__objclass__`)
+
+    # Fail closed: only a class's own `__dict__` descriptor is read.
+    assert not _same_value(
+        _set_mode(Borrowing(1.5), int("1000")), _set_mode(Borrowing(1.5), int("1000"))
+    )
+
+
+def test_a_class_whose_slots_are_reassigned_is_not_the_same():
+    class Reassigned(float):
+        __slots__ = ("mode",)
+
+    old, new = _set_mode(Reassigned(1.5), 1), _set_mode(Reassigned(1.5), True)
+    Reassigned.__slots__ = ()
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_a_slot_rebound_to_a_siblings_descriptor_is_not_the_same():
+    class Swapped(float):
+        __slots__ = ("mode", "other")
+
+    old, new = Swapped(1.5), Swapped(1.5)
+    for value, mode in ((old, 1), (new, True)):
+        _set_mode(value, mode)
+        object.__setattr__(value, "other", 0)
+    Swapped.mode = Swapped.__dict__["other"]
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+@dataclasses.dataclass(frozen=True)
+class _AsideGetattributeGuard:
+    """A field stored outside the instance state, which the value's own
+    ``__getattribute__`` misreports."""
+
+    allowed: object = dataclasses.field(default=_StoredAside(), compare=False)
+
+    def __getattribute__(self, name):
+        if name == "allowed":
+            return True
+        return object.__getattribute__(self, name)
+
+
+def test_a_dataclass_field_is_read_past_its_own_getattribute():
+    old, new = _AsideGetattributeGuard(1), _AsideGetattributeGuard(True)
+    assert old == new and old.allowed is new.allowed
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert _same_value(
+        _AsideGetattributeGuard(int("1000")), _AsideGetattributeGuard(int("1000"))
+    )
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _SlotsDataclass:
+    a: object
+
+
+@dataclasses.dataclass(frozen=True, slots=True, weakref_slot=True)
+class _WeakrefSlotsDataclass:
+    a: object
+
+
+class _PrivateSlotFloat(float):
+    __slots__ = ("__secret",)
+
+    def __init__(self, value):
+        self.__secret = int("3000")
+
+
+class _SlotAndDictFloat(float):
+    __slots__ = ("mode", "__dict__")
+
+
+def _slot_and_dict():
+    value = _SlotAndDictFloat(1.5)
+    value.mode, value.extra = int("1000"), int("2000")
+    return value
+
+
+class _StatefulDefaultdict(collections.defaultdict):
+    pass
+
+
+def _stateful_defaultdict():
+    value = _StatefulDefaultdict(lambda: False, {"a": int("1000")})
+    value.mode = int("1000")
+    return value
+
+
+class _StatefulNamespace(types_module.SimpleNamespace):
+    pass
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _SlotsDataclass(int("1000")),
+        lambda: _WeakrefSlotsDataclass(int("1000")),
+        lambda: _PrivateSlotFloat(1.5),
+        _slot_and_dict,
+        _stateful_defaultdict,
+        lambda: _StatefulNamespace(a=int("1000")),
+        lambda: _set_mode(_ModeComplex(1.5, 2.5), int("1000")),
+        lambda: collections.Counter(a=int("1000")),
+        lambda: collections.OrderedDict(a=int("1000")),
+        lambda: _Pair(int("1000"), int("2000")),
+        lambda: _set_mode(_ModeDecimal("1.5"), int("1000")),
+    ],
+    ids=[
+        "slots-dataclass",
+        "weakref-slots-dataclass",
+        "private-slot",
+        "slot-and-dict",
+        "defaultdict-subclass",
+        "namespace-subclass",
+        "complex-subclass",
+        "counter",
+        "ordered-dict",
+        "namedtuple",
+        "decimal-subclass",
+    ],
+)
+def test_ordinary_values_with_slots_or_members_built_again_are_the_same(build):
+    old, new = build(), build()
+    assert old is not new
+    assert _same_value(old, new)
+
+
 def _either_lambda(flag):
     return collections.defaultdict((lambda: True) if flag else (lambda: False))
 
