@@ -436,9 +436,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   instance equal by its own `==`: one with `eq=False` built again is not the
   same; an `__eq__` that `dataclasses` generated is not called, the fields
   it compares being compared type-strictly instead, and a field it
-  compares unset is not the same, as it raises; it is still called when a
-  class of the dataclass's MRO defines its own `__getattribute__`,
-  `__getattr__` or `__class__`). Instance state counts whatever it holds: a
+  compares unset is not the same, as it raises; it is still called when
+  `dataclasses.fields` does not answer every field it compares (a
+  `__dataclass_fields__` on a subclass or an instance shadowing them), or
+  when a class of the dataclass's MRO defines its own `__getattribute__`,
+  `__getattr__` or `__class__`, the generic ones of `object` and of the
+  types listed here aside). Instance state counts whatever it
+  holds: a
   `functools.cached_property` populated on one instance and not on the other
   (or populated with values not the same), or a function built in
   `__post_init__`, makes a value built again not the same, and a version
@@ -466,27 +470,31 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   one of those types (a `namedtuple`, a `Counter`, a `float` or `int`
   subclass) is also compared by its instance state, and what it holds is
   read through its base type; it is compared by its own `==` too when a
-  class of its MRO before that type defines `__eq__` (a `Counter`) or one
-  defines its own `__getattribute__`, `__getattr__` or `__class__`, and
-  not otherwise (a `namedtuple`), the base type's `==` reading nothing the
-  type-strict comparison does not. A value is classified by its
-  own type, not by the `__class__` it answers: a lazy object (Django's
-  `SimpleLazyObject`) is compared by its own `==`. A comparison that raises
-  an `Exception`, or would never end (two distinct values each referring
-  to itself, stopped by Python's recursion limit), is not the same. Within
-  one comparison a pair of values found the same is not compared again, so
-  nested and shared values (a dataclass, whose instance state holds its
-  fields again; a tuple holding one value twice at every level) cost one
-  comparison per distinct pair, besides the cost of a value's own `==`
-  where it is called (follow-up `same-value-own-eq-cost`). A value of a
-  class defined again (an `IntEnum` member or a `namedtuple` whose class a
-  URLconf module executed again defines) is not the same, since its class
-  is new. A NaN built again (a distinct `float("nan")` of the same
-  sign), directly or inside a plain tuple, list, `deque`, `slice`, as a
-  dict's value, as a dataclass's field or inside a subclass compared
+  class of its MRO before that type defines `__eq__` (a `Counter`), when
+  that type is `deque` or `ChainMap` (whose `==` reads it through methods
+  a subclass may override, which may read state held outside it), or when
+  a class of its MRO defines its own `__getattribute__`, `__getattr__` or
+  `__class__` (the generic ones of `object` and of the types listed here
+  aside), and not otherwise (a `namedtuple`, a `list` subclass), the base
+  type's `==` reading nothing the type-strict comparison does not. A value
+  is classified by its own type, not by the `__class__` it answers: a lazy
+  object (Django's `SimpleLazyObject`) is compared by its own `==`. A
+  comparison that raises an `Exception`, or would never end (two distinct
+  values each referring to itself, stopped by Python's recursion limit),
+  is not the same. Within one comparison a pair of values found the same is
+  not compared again, so nested and shared values (a dataclass, whose
+  instance state holds its fields again; a tuple holding one value twice at
+  every level) cost one comparison per distinct pair, besides the cost of a
+  value's own `==` where it is called (follow-up `same-value-own-eq-cost`).
+  A value of a class defined again (an `IntEnum` member or a `namedtuple`
+  whose class a URLconf module executed again defines) is not the same,
+  since its class is new. A NaN built again (a distinct `float("nan")` of
+  the same sign), directly or inside a plain tuple, list, `deque`, `slice`,
+  as a dict's value, as a dataclass's field or inside a subclass compared
   without its `==` (a `namedtuple`), and a `float` subclass's NaN built
-  again, are now the same, where `==` said they differed. In 0.18.0 this comparison only decided whether an
-  unversioned registration replacing a type's hooks under the same slug
+  again, are now the same, where `==` said they differed. In 0.18.0 this
+  comparison only decided whether an unversioned registration replacing
+  a type's hooks under the same slug
   logged its WARNING: that WARNING now also fires for values only `==`
   called equal (and no longer for such a NaN); what is registered is
   unchanged. Where this release requires hooks to be the same, the

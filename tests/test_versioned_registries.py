@@ -2709,6 +2709,116 @@ def test_a_structural_subclass_hooking_attribute_reads_is_compared_by_its_equali
     assert calls == []
 
 
+# State held outside the objects, by their ids: what the classes below read
+# through the methods their base type's == calls.
+_OUTSIDE = {}
+
+
+@pytest.fixture
+def outside():
+    """`_OUTSIDE`, emptied after the test."""
+    yield _OUTSIDE
+    _OUTSIDE.clear()
+
+
+class _OutsideDeque(collections.deque):
+    def __iter__(self):
+        return iter(_OUTSIDE.get(id(self), ()))
+
+
+class _OutsideChainMap(collections.ChainMap):
+    def __getitem__(self, key):
+        return _OUTSIDE.get(id(self), {}).get(key, super().__getitem__(key))
+
+
+class _OutsideKeysDict(dict):
+    def __iter__(self):
+        return iter(_OUTSIDE.get(id(self), ()))
+
+    def __getitem__(self, key):
+        return key
+
+
+class _PlainChainMap(collections.ChainMap):
+    pass
+
+
+def _outside_deques():
+    old, new = _OutsideDeque([1]), _OutsideDeque([1])
+    _OUTSIDE[id(old)], _OUTSIDE[id(new)] = ("admin",), ("anyone",)
+    return old, new
+
+
+def _outside_chain_maps():
+    old, new = _OutsideChainMap({"k": 1}), _OutsideChainMap({"k": 1})
+    _OUTSIDE[id(old)], _OUTSIDE[id(new)] = {"k": "admin"}, {"k": "anyone"}
+    return old, new
+
+
+def _chain_maps_over_outside_keys():
+    old, new = _OutsideKeysDict(), _OutsideKeysDict()
+    _OUTSIDE[id(old)], _OUTSIDE[id(new)] = ("admin",), ("anyone",)
+    return _PlainChainMap(old), _PlainChainMap(new)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [_outside_deques, _outside_chain_maps, _chain_maps_over_outside_keys],
+    ids=["deque-iter", "chainmap-getitem", "chainmap-over-dict-subclass"],
+)
+def test_a_deque_or_chain_map_subclass_is_compared_by_its_equality_too(outside, build):
+    # deque's and ChainMap's == read through methods a subclass overrides
+    # (deque's iterates it; ChainMap's is Mapping's, over its items), which
+    # may read state held outside the object: their == is called.
+    old, new = build()
+    assert not _same_value(old, new)
+
+
+def test_a_deque_or_chain_map_subclass_built_again_alike_is_the_same():
+    assert _same_value(_OutsideDeque([1]), _OutsideDeque([1]))
+    assert _same_value(_PlainChainMap({"k": 1}), _PlainChainMap({"k": 1}))
+
+
+@dataclasses.dataclass
+class _RoleBase:
+    role: object
+
+
+class _OutsideRole(_RoleBase):
+    """A dataclass subclass keeping its field outside the object, behind a
+    property, so that its instance state does not show it."""
+
+    @property
+    def role(self):
+        return _OUTSIDE[id(self)]
+
+    @role.setter
+    def role(self, value):
+        _OUTSIDE[id(self)] = value
+
+
+class _ClassShadowedFields(_OutsideRole):
+    __dataclass_fields__ = {}
+
+
+class _InstanceShadowedFields(_OutsideRole):
+    def __init__(self, role):
+        super().__init__(role)
+        self.__dict__["__dataclass_fields__"] = {}
+
+
+@pytest.mark.parametrize(
+    "cls", [_ClassShadowedFields, _InstanceShadowedFields], ids=["class", "instance"]
+)
+def test_a_dataclass_whose_fields_are_shadowed_is_compared_by_its_equality(
+    outside, cls
+):
+    # `dataclasses.fields` answers none: the fields its generated __eq__
+    # compares are not compared type-strictly, so that __eq__ is called.
+    assert not _same_value(cls("admin"), cls("anyone"))
+    assert _same_value(cls("admin"), cls("admin"))
+
+
 @dataclasses.dataclass(frozen=True)
 class _NeverEqual:
     value: object

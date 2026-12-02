@@ -3372,11 +3372,15 @@ under `_OPTIONS_LOCK`. That remains for:
 - a subclass of a type `_same_value` looks inside that defines its own
   `__eq__` (a `Counter`, an `OrderedDict`, a dataclass subclassing
   `dict`), compared by it too;
+- a `deque` or `ChainMap` subclass, always compared by its `==` too
+  (theirs reads it through methods a subclass may override): a `deque`
+  subclass holding one value twice at every level costs `2 ** n`;
 - any other class with an `__eq__` that compares its children (an
   `attrs` class, a hand-written `__eq__`, on a dataclass too);
 - a dataclass or structural subclass whose MRO defines its own
-  `__getattribute__`, `__getattr__` or `__class__`, whose `__eq__` is
-  still called.
+  `__getattribute__`, `__getattr__` or `__class__`, or a dataclass whose
+  fields a `__dataclass_fields__` shadows (on a subclass or an instance),
+  whose `__eq__` is still called.
 
 Test (in `tests/test_versioned_registries.py`): a `list` subclass whose
 own `__eq__` delegates to `list.__eq__`, holding one value twice at
