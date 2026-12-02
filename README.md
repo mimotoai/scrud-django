@@ -195,7 +195,9 @@ urlpatterns = [
   `ValidationError`, ...) is answered 404 or 400 on DRF but is a 500 on
   ninja.
 * `TypeSpec` refuses, when it is built or derived with `dataclasses.replace`
-  (`ImproperlyConfigured`): an empty or non-string slug or IRI; a computed
+  (`ImproperlyConfigured`): an empty or non-string slug or IRI; a kind or
+  `document_media_type` that is not a plain `str` (a subclass's own `==`
+  would decide every comparison of it); a computed
   type that carries any hook but `compute` (`checks`, `object_checks` and
   `content_filter` would never be asked); a plain spec that reuses a built-in
   type's IRI or slug (use `built_in_type_specs()`); and a built-in type with

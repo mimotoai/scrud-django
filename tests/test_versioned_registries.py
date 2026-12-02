@@ -21,6 +21,7 @@ reset (`scrud_django.ninja.api._reset_version`)."""
 import array
 import collections
 import collections.abc
+import copy
 import dataclasses
 import datetime
 import decimal
@@ -3329,6 +3330,32 @@ def test_a_partial_subclasss_own_state_counts():
     )
 
 
+def _partial_with(**attributes):
+    schema = functools.partial(_allow_all)
+    vars(schema).update(attributes)
+    return schema
+
+
+def test_a_partials_attributes_count():
+    # A plain partial's attributes, too.
+    assert not registration._same_argument(
+        _partial_with(required="name"), _partial_with(required="title")
+    )
+    assert registration._same_argument(
+        _partial_with(required="name"), _partial_with(required="name")
+    )
+
+    # Compared as its arguments are: a function built again is not the same.
+    def in_state():
+        return _partial_with(helper=lambda: 1)
+
+    def in_arguments():
+        return functools.partial(_allow_all, lambda: 1)
+
+    assert not registration._same_argument(in_state(), in_state())
+    assert not registration._same_argument(in_arguments(), in_arguments())
+
+
 @pytest.mark.django_db
 def test_a_partial_subclass_with_other_state_is_another_representation(
     isolated_registries,
@@ -3358,8 +3385,7 @@ def test_a_partial_subclass_with_other_state_is_another_representation(
 
 
 class _RaisingNotEqualStr(str):
-    """A string whose ``!=`` raises (its ``==`` is ``str``'s): it passes a
-    `TypeSpec`'s checks of its kind and media type."""
+    """A string whose ``!=`` raises (its ``==`` is ``str``'s)."""
 
     __hash__ = str.__hash__
 
@@ -3367,41 +3393,143 @@ class _RaisingNotEqualStr(str):
         raise ValueError("ambiguous")
 
 
-@pytest.mark.django_db
-def test_a_kind_or_media_type_whose_comparison_raises_raises_nothing(
-    isolated_registries,
-):
-    iri, slug = "tests://RaisingNotEqual", "raising-not-equal"
+class _EqualToAnythingStr(str):
+    """A string whose ``==`` calls it equal to anything."""
+
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        return True
+
+
+def _compute_nothing(request, key):
+    return {}
+
+
+def _with_kind(spec, kind):
+    """`spec` with the kind `kind`, as a computed type (its ``compute``)
+    when `kind` answers ``== "computed"``, as `_EqualToAnythingStr` does:
+    its other fields pass a `TypeSpec`'s checks."""
+    if kind == "computed":
+        return dataclasses.replace(
+            spec, kind=kind, options=TypeOptions(compute=_compute_nothing)
+        )
+    return dataclasses.replace(spec, kind=kind)
+
+
+_NOT_PLAIN_STRS = pytest.mark.parametrize(
+    "not_plain",
+    [_RaisingNotEqualStr, _EqualToAnythingStr],
+    ids=["ne-raises", "eq-lies"],
+)
+
+
+@_NOT_PLAIN_STRS
+def test_a_kind_or_media_type_that_is_not_a_plain_str_is_refused(not_plain):
+    iri, slug = "tests://NotPlainStr", "not-plain-str"
     plain = registration.json_resource_type_spec(
         iri,
         slug,
         schema_func=_register_service_schema,
         document_media_type="application/schema+json",
     )
-    raising = dataclasses.replace(
-        plain,
-        kind=_RaisingNotEqualStr("json"),
-        document_media_type=_RaisingNotEqualStr("application/schema+json"),
-    )
-    assert registration.representation_differences(raising, plain) == []
-    assert registration.representation_differences(plain, raising) == []
-    other_type = dataclasses.replace(
-        raising, document_media_type=_RaisingNotEqualStr("application/ld+json")
-    )
-    assert registration.representation_differences(other_type, plain) == [
-        "document_media_type"
-    ]
-    assert registration.representation_differences(plain, other_type) == [
-        "document_media_type"
-    ]
-    # Registered, it is checked as one: never an error out of the check.
+    # Its own == or != would decide every comparison of it (one calling it
+    # equal to anything was the same as any other kind or media type, one
+    # raising escaped api()): refused before any comparison.
+    with pytest.raises(ImproperlyConfigured, match="its kind is the str"):
+        dataclasses.replace(plain, kind=not_plain("json"))
+    with pytest.raises(ImproperlyConfigured, match="its kind is the str"):
+        _with_kind(plain, not_plain("json"))
+    with pytest.raises(ImproperlyConfigured, match="its document_media_type is"):
+        dataclasses.replace(plain, document_media_type=not_plain("application/ld+json"))
+    with pytest.raises(ImproperlyConfigured, match="its document_media_type is"):
+        registration.json_resource_type_spec(
+            iri,
+            slug,
+            schema_func=_register_service_schema,
+            document_media_type=not_plain("application/schema+json"),
+        )
+
+
+@pytest.mark.django_db
+@_NOT_PLAIN_STRS
+def test_a_kind_or_media_type_not_a_plain_str_never_reaches_api(
+    isolated_registries, not_plain
+):
+    iri, label = "tests://NotPlainStrApi", "not-plain-str-v"
     scrud_django.ninja.api(
-        types=[plain], ui_types=False, urls_namespace="raising-not-equal-u"
+        types=[_named_spec(iri, "not-plain-str-api", "name")],
+        ui_types=False,
+        urls_namespace="not-plain-str-u",
     )
-    registration.check_representations([raising], label="raising-not-equal-v")
-    with pytest.raises(ImproperlyConfigured) as raised:
-        registration.check_representations([other_type], label="raising-not-equal-v")
-    assert "document_media_type" in str(raised.value)
+    other = _named_spec(iri, "not-plain-str-api", "title")
+    try:
+        for build in (
+            lambda: _with_kind(other, not_plain("json")),
+            lambda: dataclasses.replace(
+                other, document_media_type=not_plain("application/ld+json")
+            ),
+        ):
+            with pytest.raises(ImproperlyConfigured):
+                scrud_django.ninja.api(label=label, types=[build()], ui_types=False)
+            assert label not in versions()
+            assert _stored_required(iri) == ["name"]
+        # A type no API registered before: no claim to compare it with, and
+        # still never an error but ImproperlyConfigured out of api().
+        fresh = _named_spec("tests://NotPlainStrFresh", "not-plain-str-fresh", "name")
+        with pytest.raises(ImproperlyConfigured):
+            scrud_django.ninja.api(
+                label=label,
+                types=[_with_kind(fresh, not_plain("json"))],
+                ui_types=False,
+            )
+        assert label not in versions()
+        assert not ResourceType.objects.filter(
+            type_uri="tests://NotPlainStrFresh"
+        ).exists()
+    finally:
+        _reset_version(label)
+
+
+def _forced(spec, **fields):
+    """`spec` with `fields` set past its checks (``object.__setattr__`` on
+    the frozen spec): what only the comparisons themselves then refuse."""
+    spec = copy.copy(spec)
+    for name, value in fields.items():
+        object.__setattr__(spec, name, value)
+    return spec
+
+
+@pytest.mark.django_db
+def test_kinds_and_media_types_are_compared_type_strictly(isolated_registries):
+    iri, slug = "tests://TypeStrictKinds", "type-strict-kinds"
+    plain = _named_spec(iri, slug, "name")
+    # Equal to anything by its own ==: not the same, type-strictly.
+    lying_media_type = _forced(
+        plain, document_media_type=_EqualToAnythingStr("application/ld+json")
+    )
+    assert registration.representation_differences(lying_media_type, plain) == [
+        "document_media_type"
+    ]
+    assert registration.representation_differences(plain, lying_media_type) == [
+        "document_media_type"
+    ]
+    lying_kind = _forced(
+        _named_spec(iri, slug, "title"), kind=_EqualToAnythingStr("json")
+    )
+    assert "kind" in registration.representation_differences(lying_kind, plain)
+    scrud_django.ninja.api(
+        types=[plain], ui_types=False, urls_namespace="type-strict-u"
+    )
+    # Its kind is not "computed" to the claim check either: refused, the
+    # stored schema kept.
+    for forced in (
+        lying_kind,
+        _forced(lying_kind, options=TypeOptions(compute=_compute_nothing)),
+    ):
+        with pytest.raises(ImproperlyConfigured):
+            registration.check_representations([forced], label="type-strict-v")
+    assert _stored_required(iri) == ["name"]
 
 
 class _SetSlotsFloat(float):

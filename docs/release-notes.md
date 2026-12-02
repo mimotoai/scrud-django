@@ -181,16 +181,21 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `functools.partial` whose function is the same by these rules
   (`functools.partial(SCHEMA.copy)` built again) and whose arguments
   and keywords (read through the `partial` type, not a subclass's own
-  properties) are the same type-strictly, and so is the partial's own
-  instance state (the attributes and slots a `partial` subclass holds,
-  which its `__call__` may read), a built-in method that is the
+  properties) are the same type-strictly, and whose own instance state
+  (a partial's attributes, and a subclass's slots, which its `__call__`
+  may read) is the same too (compared type-strictly, as its arguments
+  are: a partial whose state or arguments hold a function built again is
+  another representation), a built-in method that is the
   same method of the same object (`SCHEMA.copy`), or a callable object of the
   same type that is equal by its own `__eq__` (one without an `__eq__`,
   built again, is another representation); two separately written
   functions returning the same document (two lambdas) are not, nor are a
   function and none, whatever the function's `__eq__` says, nor two
   arguments whose comparison raises an `Exception` (never one out of
-  `api()`). A
+  `api()`). A spec's kind and media type are compared type-strictly, and
+  are plain `str`s: a `str` subclass, whose own `==` or `!=` would decide
+  every comparison of them, is `ImproperlyConfigured` when the spec is
+  built. A
   function's module globals, and anything it reads when called (settings,
   say), are not compared: the same function executed again under other
   globals counts as the same. Hooks keep

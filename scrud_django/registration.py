@@ -1251,7 +1251,9 @@ class TypeSpec:
     context, ...): those are private, and its IRI and slug are always the
     fields', so a spec derived with ``dataclasses.replace`` stores its row
     where it records its hooks. A spec whose fields disagree (an unknown
-    kind, an empty or non-string slug or IRI, a computed type without
+    kind, a kind or media type that is not a plain ``str`` (a subclass's
+    own ``==`` would decide their comparisons), an empty or non-string
+    slug or IRI, a computed type without
     ``compute`` or a json one with it, a computed type with any hook but
     its ``compute`` (its ``checks``, ``object_checks`` and ``content_filter``
     would never be asked), another media type, a plain spec that reuses a
@@ -1298,6 +1300,21 @@ class TypeSpec:
     def __post_init__(self):
         object.__setattr__(self, "_storage", MappingProxyType(dict(self._storage)))
         name = f"TypeSpec({self.slug!r})"
+        # Before any ``in`` or ``==`` of them: a ``str`` subclass's own
+        # ``==`` or ``!=`` (one answering True, or raising) would decide
+        # every comparison of the spec's kind or media type.
+        if type(self.kind) is not str:
+            raise ImproperlyConfigured(
+                f"{name}: its kind is the str 'json' or 'computed', not "
+                f"a {type(self.kind).__qualname__}."
+            )
+        if self.document_media_type is not None and (
+            type(self.document_media_type) is not str
+        ):
+            raise ImproperlyConfigured(
+                f"{name}: its document_media_type is None or a str, not "
+                f"a {type(self.document_media_type).__qualname__}."
+            )
         if self.kind not in _STORAGE_ARGUMENTS:
             raise ImproperlyConfigured(
                 f"{name}: its kind is 'json' or 'computed', not {self.kind!r}."
@@ -1495,15 +1512,17 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     builds new, equal closures), by their code (two lambdas are not one)
     and, bound to an object, by that object (the same one, or an equal
     one), as `register_type_options` compares an unversioned and a
-    versioned registration of a stored type (`_same_hook_code`). A
-    comparison that raises an ``Exception`` means they differ
-    (`_same_hooks`, `_same_argument`): it raises no ``Exception``."""
+    versioned registration of a stored type (`_same_hook_code`). Their
+    kinds and media types are compared type-strictly (`_same_value`; a
+    `TypeSpec` holds only plain ``str`` ones). A comparison that raises an
+    ``Exception`` means they differ (`_same_hooks`, `_same_argument`,
+    `_same_value`): it raises no ``Exception``."""
     names = []
     if not _same_hooks(spec.options, other.options, same=_same_hook_code):
         names.append("options")
-    if not _same_argument(spec.document_media_type, other.document_media_type):
+    if not _same_value(spec.document_media_type, other.document_media_type):
         names.append("document_media_type")
-    if not _same_argument(spec.kind, other.kind) or not _same_argument(
+    if not _same_value(spec.kind, other.kind) or not _same_value(
         spec._built_in, other._built_in
     ):
         names.append("kind")
@@ -1529,9 +1548,11 @@ def _same_argument(value, other) -> bool:
     arguments and keywords, read through the ``partial`` type
     (`_partial_parts`), are the same type-strictly (`_same_value`: a
     URLconf imported again builds equal partials; arguments referring to
-    themselves, or whose comparison raises, are not the same), and so is
-    their own instance state (`_same_state`: the attributes and slots a
-    ``partial`` subclass holds, which its ``__call__`` may read); any other
+    themselves, or whose comparison raises, are not the same), and their
+    own instance state is the same too (`_same_state`, type-strictly as
+    their arguments: a partial's attributes, and a subclass's slots, which
+    its ``__call__`` may read; state or arguments holding a function built
+    again are not the same); any other
     callable object, a built-in method
     (``SCHEMA.copy``: the same method of the same object, by Python's
     ``==``) included, when it is of the same type and equal by its own
@@ -1634,17 +1655,17 @@ def _refuse_other_claim(
     """``ImproperlyConfigured`` when the type `iri` was registered with
     another kind than `kind`, whoever registered it, or, a stored type's,
     with another representation than `spec`'s (`representation_differences`).
-    Kinds are compared as `_same_argument` compares arguments: one whose
-    comparison raises an ``Exception`` is another kind, and a kind not
+    Kinds are compared type-strictly (`_same_value`, which raises no
+    ``Exception``): one not found the same is another kind, and a kind not
     found ``"computed"`` has its representation compared. Two computed
     registrations of one IRI are each one's own (follow-up
     ``versioned-computed-row-churn``). Run holding `_REPRESENTATIONS_LOCK`."""
     first = _REPRESENTATIONS.get(iri)
     if first is None:
         return
-    if not _same_argument(first.kind, kind):
+    if not _same_value(first.kind, kind):
         _refuse_other_kind(first, iri, slug, kind, label)
-    if _same_argument(kind, "computed"):
+    if _same_value(kind, "computed"):
         return
     differing = representation_differences(first.spec, spec)
     if _unversioned_alone(first, label):
