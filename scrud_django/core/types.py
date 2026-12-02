@@ -310,30 +310,77 @@ def _cells(hook):
     return cells
 
 
+# The containers `_same_value` looks inside, and those of them whose
+# equality it reads all of (a subclass of one is also compared by its own
+# ``==``, which may read state of its own).
+_CONTAINERS = (
+    tuple,
+    list,
+    frozenset,
+    set,
+    dict,
+    MappingProxyType,
+    collections.deque,
+    collections.ChainMap,
+    range,
+    slice,
+)
+_BASE_CONTAINERS = frozenset(_CONTAINERS) | {collections.defaultdict}
+
+
 def _same_value(old, new) -> bool:
     """Whether two values are the same, compared type-strictly: ``1`` is not
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
     is not a ``set`` (``==`` says they are equal), at any depth of a tuple,
     list, set, dict (whose keys are compared type-strictly too), mapping
-    proxy, ``defaultdict`` (and its ``default_factory``), ``deque`` (and
+    proxy (compared by a copy of the mapping it wraps, of that mapping's
+    type: a ``defaultdict``'s factory and an ``OrderedDict``'s order
+    count), ``defaultdict`` (and its ``default_factory``), ``deque`` (and
     its ``maxlen``), ``ChainMap``, ``range``, ``slice`` or dataclass
-    instance (every field, ``compare=False`` ones too). A ``Decimal`` is
-    compared by sign, digits and exponent (``Decimal("-0")`` is not
-    ``Decimal("0")``, ``Decimal("1.0")`` is not ``Decimal("1")``) and a
-    ``complex`` by its two parts as floats. Equal NaNs are the same directly
-    or inside a tuple, list, ``deque``, ``range``, ``slice`` or dataclass
-    field, but not as a set element, a dict key or a value of a dict,
-    mapping proxy, ``defaultdict`` or ``ChainMap`` (those are checked by
-    ``==`` first, and distinct NaN objects are unequal), so a hook holding
-    a NaN in one of those is refused (fail closed). Any other value, a plain class with
-    its own ``__eq__`` for one, is compared with ``==``, so ``1`` against
-    ``True`` inside it is not caught. A value of a class defined again (an
-    ``IntEnum`` member or a ``namedtuple`` whose class is defined in a
-    URLconf module executed again) is refused, since the class is new
-    (``type(old) is not type(new)``), where ``==`` used to accept it."""
+    instance. A dataclass instance is the same only when it is equal by
+    its own ``==`` and every field (``compare=False`` ones too) is the
+    same: one with ``eq=False``, or an ``__eq__`` of its own that is
+    identity, built again is not the same, whatever its fields hold. A
+    subclass of one of those containers (a ``namedtuple``, a dataclass
+    subclassing ``dict``) is also compared by its own ``==``, which may
+    read state of its own. An ``==`` that raises means not the same. A
+    ``Decimal`` is compared by sign, digits and exponent (``Decimal("-0")``
+    is not ``Decimal("0")``, ``Decimal("1.0")`` is not ``Decimal("1")``)
+    and a ``complex`` by its two parts as floats. Equal NaNs are the same
+    directly or inside a tuple, list, ``deque`` or ``slice``, but not
+    inside a subclass of a tuple or list, as a dataclass field, a set
+    element, a dict key or a value of a dict, mapping proxy,
+    ``defaultdict`` or ``ChainMap`` (those are checked by ``==`` first,
+    and distinct NaN objects are unequal), so a value holding a NaN in one
+    of those is not the same (fail closed). Any other value, a plain class
+    with its own ``__eq__`` for one, is compared with ``==``, so ``1``
+    against ``True`` inside it is not caught, nor is state its ``__eq__``
+    does not read (a dataclass's attribute that is not a field). A value
+    of a class defined again (an ``IntEnum`` member or a ``namedtuple``
+    whose class is defined in a URLconf module executed again) is not the
+    same, since the class is new (``type(old) is not type(new)``)."""
     if old is new:
         return True
     if type(old) is not type(new):
+        return False
+    if dataclasses.is_dataclass(old) and not isinstance(old, type):
+        if not (
+            _equal(old, new)
+            and all(
+                _same_value(getattr(old, f.name, _EMPTY), getattr(new, f.name, _EMPTY))
+                for f in dataclasses.fields(old)
+            )
+        ):
+            return False
+        if not isinstance(old, _CONTAINERS):
+            return True
+        # A dataclass that is also a container: what it holds too, below.
+    if (
+        isinstance(old, _CONTAINERS)
+        and type(old) not in _BASE_CONTAINERS
+        and not _equal(old, new)
+    ):
+        # A subclass's state of its own is compared by its own equality.
         return False
     if isinstance(old, tuple | list):
         return _same_items(old, new)
@@ -348,7 +395,13 @@ def _same_value(old, new) -> bool:
             or _same_value(old.default_factory, new.default_factory)
         )
     if isinstance(old, MappingProxyType):
-        return _same_dict(dict(old), dict(new))
+        # The wrapped mappings' copies, of their own types (a defaultdict's
+        # factory, an OrderedDict's order).
+        try:
+            old_copy, new_copy = old.copy(), new.copy()
+        except Exception:
+            return False
+        return _same_value(old_copy, new_copy)
     if isinstance(old, collections.deque):
         return old.maxlen == new.maxlen and _same_items(list(old), list(new))
     if isinstance(old, collections.ChainMap):
@@ -357,11 +410,6 @@ def _same_value(old, new) -> bool:
         return _same_items(
             (old.start, old.stop, old.step), (new.start, new.stop, new.step)
         )
-    if dataclasses.is_dataclass(old) and not isinstance(old, type):
-        return all(
-            _same_value(getattr(old, f.name, _EMPTY), getattr(new, f.name, _EMPTY))
-            for f in dataclasses.fields(old)
-        )
     if isinstance(old, decimal.Decimal):
         return old.as_tuple() == new.as_tuple()
     if isinstance(old, complex):
@@ -369,6 +417,15 @@ def _same_value(old, new) -> bool:
     if isinstance(old, float):
         return old.hex() == new.hex()
     return bool(old == new)
+
+
+def _equal(old, new) -> bool:
+    """``old == new`` by the values' own ``__eq__``, an exception from it
+    (an exotic ``__eq__``, a field never set) meaning not equal."""
+    try:
+        return bool(old == new)
+    except Exception:
+        return False
 
 
 def _same_items(old, new) -> bool:

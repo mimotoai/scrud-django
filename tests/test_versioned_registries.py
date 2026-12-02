@@ -1813,7 +1813,8 @@ class _Unset:
 def test_same_value_dataclass_field_never_set_fails_closed():
     first, second, other = _Unset(), _Unset(), _Unset()
     other.never = 1
-    assert _same_value(first, second)  # both missing: the same
+    # Both missing: its generated __eq__ raises, so not the same.
+    assert not _same_value(first, second)
     assert not _same_value(first, other)
     assert not _same_value(other, first)
 
@@ -1907,6 +1908,171 @@ def test_a_version_built_again_with_an_equal_but_other_typed_dataclass_is_refuse
             build(True)
         # A new, equal instance is the same version.
         build(1)
+    finally:
+        _reset_version(label)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class _RoleGuard:
+    """A guard whose state lives outside its fields (an ``InitVar`` kept
+    as a private attribute) and that has no equality of its own
+    (``eq=False``: ``==`` is identity)."""
+
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "_allowed", role == "admin")
+
+    def check(self, request, resource_type, body, context):
+        return self._allowed
+
+
+@dataclasses.dataclass(eq=False)
+class _NoEquality:
+    allowed: object
+
+    def check(self, request, resource_type, body, context):
+        return self.allowed
+
+
+@dataclasses.dataclass
+class _IdentityEquality:
+    allowed: object
+
+    def __eq__(self, other):
+        return self is other
+
+    __hash__ = object.__hash__
+
+    def check(self, request, resource_type, body, context):
+        return self.allowed
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _NoEquality(1),
+        lambda: _IdentityEquality(1),
+        lambda: _RoleGuard("admin"),
+    ],
+    ids=["eq-false", "own-identity-eq", "initvar-state"],
+)
+def test_a_dataclass_built_again_without_an_equality_is_not_the_same(build):
+    old, new = build(), build()
+    assert old != new  # its own equality says they are not equal
+    assert not _same_value(old, new)
+    assert not _same_hook_values(old.check, new.check)
+    assert _same_value(old, old)
+
+
+def test_a_dataclass_whose_equality_raises_is_not_the_same():
+    first, second = _Unset(), _Unset()
+    with pytest.raises(AttributeError):
+        first == second  # noqa: B015 -- its generated __eq__ reads `never`
+    assert not _same_value(first, second)
+
+
+def test_equal_dataclasses_holding_distinct_nans_are_not_the_same():
+    old, new = _FrozenGuard(float("nan")), _FrozenGuard(float("nan"))
+    assert old != new  # its generated __eq__ compares the NaNs with ==
+    assert not _same_value(old, new)
+
+
+@dataclasses.dataclass
+class _DictDataclass(dict):
+    x: object = 0
+
+
+def _dict_dataclass(x, **items):
+    value = _DictDataclass(x=x)
+    value.update(items)
+    return value
+
+
+class _TaggedList(list):
+    """A list subclass with state of its own, which its ``__eq__`` reads."""
+
+    __hash__ = None
+
+    def __init__(self, items, tag):
+        super().__init__(items)
+        self.tag = tag
+
+    def __eq__(self, other):
+        return list.__eq__(self, other) is True and self.tag == other.tag
+
+
+_Pair = collections.namedtuple("_Pair", "a b")
+
+
+def _ordered_proxy(*keys):
+    return types_module.MappingProxyType(
+        collections.OrderedDict((key, 1) for key in keys)
+    )
+
+
+_CONTAINERS_NOT_THE_SAME = [
+    (_dict_dataclass(1), _dict_dataclass(2)),
+    (_dict_dataclass(1), _dict_dataclass(True)),
+    (_dict_dataclass(1, a=1), _dict_dataclass(1, a=True)),
+    (_dict_dataclass(1, a=1), _dict_dataclass(1, a=2)),
+    (_TaggedList([1], "a"), _TaggedList([1], "b")),
+    (
+        types_module.MappingProxyType(collections.defaultdict(int)),
+        types_module.MappingProxyType(collections.defaultdict(list)),
+    ),
+    (
+        types_module.MappingProxyType(collections.defaultdict(int)),
+        types_module.MappingProxyType({}),
+    ),
+    (_ordered_proxy("x", "y"), _ordered_proxy("y", "x")),
+]
+
+
+@pytest.mark.parametrize("old, new", _CONTAINERS_NOT_THE_SAME, ids=repr)
+def test_a_container_subclass_or_proxy_is_compared_by_what_it_holds(old, new):
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+    assert not _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _dict_dataclass(int("1000"), a=int("2000")),
+        lambda: _TaggedList([int("1000")], "".join(["t", "ag"])),
+        lambda: _Pair(int("1000"), (int("2000"),)),
+        lambda: types_module.MappingProxyType(
+            collections.defaultdict(list, {"a": int("1000")})
+        ),
+        lambda: _ordered_proxy("x", "y"),
+    ],
+    ids=["dict-dataclass", "list-subclass", "namedtuple", "defaultdict-proxy", "od"],
+)
+def test_a_container_subclass_or_proxy_built_again_is_the_same(build):
+    old, new = build(), build()
+    assert old is not new
+    assert _same_value(old, new)
+    assert _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_with_a_guard_of_other_hidden_state_is_refused():
+    iri, label = "tests://HiddenStateGuard", "hidden-state-guard"
+
+    def build(role):
+        spec = registration.json_resource_type_spec(
+            iri, "hidden-state-guards", checks=(_RoleGuard(role).check,)
+        )
+        return scrud_django.ninja.api(label=label, types=[spec], ui_types=False)
+
+    try:
+        build("admin")
+        with pytest.raises(ImproperlyConfigured):
+            build("anyone")
+        # The first build's guard stands.
+        (guard,) = type_options(iri, label=label).checks
+        assert guard(None, None, None, None) is True
     finally:
         _reset_version(label)
 
