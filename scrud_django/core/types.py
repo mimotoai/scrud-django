@@ -425,10 +425,11 @@ def _same_value(old, new) -> bool:
     it wraps, read from its instance dict and set up first through its
     class's ``_setup`` if it is not yet (`_lazy_wrapped`), by its instance
     state but its setup function, and by its own ``==`` when a class of
-    its MRO but Django's defines one (`_same_lazy`); one whose class
-    redefines how it reads what it wraps (a class of its MRO but Django's
-    defining ``_wrapped``, ``_setupfunc``, ``__getattribute__`` or
-    ``__getattr__``) is the same as no other. A mapping proxy
+    its MRO other than Django's ``LazyObject`` and ``SimpleLazyObject``
+    defines one (`_same_lazy`); one whose class redefines how it reads
+    what it wraps (a class of its MRO other than those two defining
+    ``_wrapped``, ``_setupfunc``, ``__getattribute__`` or ``__getattr__``)
+    is the same as no other. A mapping proxy
     is compared by the mapping it wraps, found through CPython's garbage
     collector (`_proxied`): on another implementation no proxy is the
     same.
