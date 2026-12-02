@@ -2968,6 +2968,69 @@ def test_a_partial_subclass_is_read_through_the_partial_type():
     )
 
 
+class _SetSlotsFloat(float):
+    __slots__ = {"mode"}
+
+
+class _FrozensetSlotsFloat(float):
+    __slots__ = frozenset({"mode"})
+
+
+@pytest.mark.parametrize("cls", [_SetSlotsFloat, _FrozensetSlotsFloat])
+def test_slots_given_as_a_set_are_read(cls):
+    assert _same_value(
+        _set_mode(cls(1.5), int("1000")), _set_mode(cls(1.5), int("1000"))
+    )
+    assert not _same_value(_set_mode(cls(1.5), 1), _set_mode(cls(1.5), True))
+
+
+def test_a_lazy_object_built_again_falls_back_to_its_equality():
+    from django.utils.functional import SimpleLazyObject
+
+    assert _same_value(SimpleLazyObject(lambda: 1), SimpleLazyObject(lambda: 1))
+    assert not _same_value(SimpleLazyObject(lambda: 1), SimpleLazyObject(lambda: 2))
+
+
+class _ClassPropertyFloat(float):
+    """A float subclass claiming to be a plain ``float``."""
+
+    @property
+    def __class__(self):
+        return float
+
+
+class _DictSpoof:
+    """A plain object claiming to be a ``dict``, equal by its value."""
+
+    __hash__ = None
+
+    def __init__(self, value):
+        self.value = value
+
+    @property
+    def __class__(self):
+        return dict
+
+    def __eq__(self, other):
+        return object.__getattribute__(other, "value") == self.value
+
+
+def test_a_value_claiming_another_class_is_classified_by_its_own():
+    # Still a float subclass: its state counts.
+    old = _set_mode(_ClassPropertyFloat(1.5), 1)
+    new = _set_mode(_ClassPropertyFloat(1.5), True)
+    assert isinstance(old, float) and old == new
+    assert not _same_value(old, new)
+    assert _same_value(
+        _set_mode(_ClassPropertyFloat(1.5), int("1000")),
+        _set_mode(_ClassPropertyFloat(1.5), int("1000")),
+    )
+    # Not a dict: compared by its own `==` (the documented fallback).
+    assert isinstance(_DictSpoof(1), dict)
+    assert not _same_value(_DictSpoof(1), _DictSpoof(2))
+    assert _same_value(_DictSpoof(int("1000")), _DictSpoof(int("1000")))
+
+
 def _either_lambda(flag):
     return collections.defaultdict((lambda: True) if flag else (lambda: False))
 

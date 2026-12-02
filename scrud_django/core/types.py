@@ -423,17 +423,16 @@ def _same(old, new) -> bool:
         return True
     if type(old) is not type(new):
         return False
-    if isinstance(old, MappingProxyType):
+    cls = type(old)  # classified by its own type, not its `__class__`
+    if cls is MappingProxyType:
         old_mapping, new_mapping = _proxied(old), _proxied(new)
         return (
             type(old_mapping) is type(new_mapping)
             and type(old_mapping) in _PROXIED
             and _same_value(old_mapping, new_mapping)
         )
-    dataclass = dataclasses.is_dataclass(old) and not isinstance(old, type)
-    subclass = (
-        isinstance(old, (*_STRUCTURAL, SimpleNamespace)) and type(old) not in _EXACT
-    )
+    dataclass = dataclasses.is_dataclass(cls) and not issubclass(cls, type)
+    subclass = issubclass(cls, (*_STRUCTURAL, SimpleNamespace)) and cls not in _EXACT
     if dataclass or subclass:
         # Its own equality, every field, then its instance state (below).
         if not _equal(old, new):
@@ -443,10 +442,10 @@ def _same(old, new) -> bool:
             for f in dataclasses.fields(old)
         ):
             return False
-    if dataclass or subclass or isinstance(old, _STATEFUL):
+    if dataclass or subclass or issubclass(cls, _STATEFUL):
         if not _same_state(old, new):
             return False
-        if not isinstance(old, _STRUCTURAL):
+        if not issubclass(cls, _STRUCTURAL):
             return True
         # A subclass of a structural type: what its base type holds too.
     return _same_held(old, new)
@@ -454,43 +453,45 @@ def _same(old, new) -> bool:
 
 def _same_held(old, new) -> bool:
     """Whether two values of one type hold the same, read through their
-    base type (never a subclass's own ``__iter__``, ``items``, ...)."""
-    if isinstance(old, tuple):
+    base type (never a subclass's own ``__iter__``, ``items``, ...) and
+    classified by their own type (not their ``__class__``)."""
+    cls = type(old)
+    if issubclass(cls, tuple):
         return _same_items(tuple(tuple.__iter__(old)), tuple(tuple.__iter__(new)))
-    if isinstance(old, list):
+    if issubclass(cls, list):
         return _same_items(list(list.__iter__(old)), list(list.__iter__(new)))
-    if isinstance(old, collections.deque):
+    if issubclass(cls, collections.deque):
         maxlen, items = collections.deque.maxlen.__get__, collections.deque.__iter__
         return maxlen(old) == maxlen(new) and _same_items(
             list(items(old)), list(items(new))
         )
-    if isinstance(old, frozenset | set):
-        items = set.__iter__ if isinstance(old, set) else frozenset.__iter__
+    if issubclass(cls, frozenset | set):
+        items = set.__iter__ if issubclass(cls, set) else frozenset.__iter__
         old_items, new_items = list(items(old)), list(items(new))
         return (
             len(old_items) == len(new_items)
             and _partnered(old_items, new_items)
             and _partnered(new_items, old_items)
         )
-    if isinstance(old, dict):
+    if issubclass(cls, dict):
         return _same_entries(list(dict.items(old)), list(dict.items(new))) and (
-            not isinstance(old, collections.defaultdict)
+            not issubclass(cls, collections.defaultdict)
             or _same_factory(_factory(old), _factory(new))
         )
-    if isinstance(old, collections.ChainMap):
+    if issubclass(cls, collections.ChainMap):
         return _same_value(old.maps, new.maps)
-    if isinstance(old, range | slice):
+    if issubclass(cls, range | slice):
         return _same_items(
             (old.start, old.stop, old.step), (new.start, new.stop, new.step)
         )
-    if isinstance(old, decimal.Decimal):
+    if issubclass(cls, decimal.Decimal):
         return decimal.Decimal.as_tuple(old) == decimal.Decimal.as_tuple(new)
-    if isinstance(old, complex):
+    if issubclass(cls, complex):
         return _complex_bytes(old) == _complex_bytes(new)
-    if isinstance(old, float):
+    if issubclass(cls, float):
         return struct.pack("<d", old) == struct.pack("<d", new)
     for base in (int, str, bytes):
-        if isinstance(old, base):
+        if issubclass(cls, base):
             return base.__eq__(old, new) is True
     return bool(old == new)
 
@@ -569,7 +570,7 @@ def _instance_dict(value):
         found = _CLASS_DICT(base).get("__dict__")
         if found is not None:
             if (
-                isinstance(found, _STATE_DESCRIPTORS)
+                type(found) in _STATE_DESCRIPTORS
                 and found.__name__ == "__dict__"
                 and found.__objclass__ is base
             ):
@@ -600,7 +601,7 @@ def _slot_values(value) -> list:
         members = {
             name: found
             for name, found in attributes.items()
-            if isinstance(found, MemberDescriptorType) and found.__objclass__ is cls
+            if type(found) is MemberDescriptorType and found.__objclass__ is cls
         }
         if any(name != found.__name__ for name, found in members.items()):
             return [_UNREADABLE]
@@ -618,16 +619,16 @@ def _slot_values(value) -> list:
 
 def _declared_slots(cls, slots) -> set | None:
     """The member names a class's ``__slots__`` declares (private ones
-    mangled), else ``None`` when it is not a ``str``, tuple, list or dict
-    of ``str``."""
-    if isinstance(slots, str):
+    mangled), else ``None`` when it is not a ``str``, or a tuple, list,
+    dict, set or frozenset of ``str``."""
+    if issubclass(type(slots), str):
         slots = (slots,)
-    elif type(slots) not in (tuple, list, dict):
+    elif type(slots) not in (tuple, list, dict, set, frozenset):
         return None
     owner = _CLASS_NAME(cls).lstrip("_")
     names = set()
     for name in slots:
-        if not isinstance(name, str):
+        if not issubclass(type(name), str):
             return None
         if name in ("__dict__", "__weakref__"):
             continue

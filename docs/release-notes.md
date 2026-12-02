@@ -460,8 +460,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   digits and exponent (`Decimal("-0")` is not `Decimal("0")`). A subclass of
   one of those types (a `namedtuple`, a `Counter`, a `float` or `int`
   subclass) is also compared by its own `==` and by its instance state, and
-  what it holds is read through its base type. A comparison that raises, or
-  never ends (two distinct values each referring to itself), is not the
+  what it holds is read through its base type. A value is classified by its
+  own type, not by the `__class__` it answers: a lazy object (Django's
+  `SimpleLazyObject`) is compared by its own `==`. A comparison that raises,
+  or never ends (two distinct values each referring to itself), is not the
   same. A value of a class defined again (an `IntEnum` member or a
   `namedtuple` whose class a URLconf module executed again defines) is not
   the same, since its class is new. A NaN built again (a distinct
