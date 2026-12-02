@@ -464,11 +464,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   what it holds is read through its base type. A value is classified by its
   own type, not by the `__class__` it answers: a lazy object (Django's
   `SimpleLazyObject`) is compared by its own `==`. A comparison that raises
-  an `Exception`, or never ends (two distinct values each referring to
-  itself), is not the same. A value of a class defined again (an `IntEnum`
-  member or a `namedtuple` whose class a URLconf module executed again
-  defines) is not the same, since its class is new. A NaN built again (a
-  distinct `float("nan")` of the same sign), directly or inside a plain
+  an `Exception`, or would never end (two distinct values each referring
+  to itself, stopped by Python's recursion limit), is not the same. Within
+  one comparison a pair of values found the same is not compared again, so
+  nested and shared values (a dataclass, whose instance state holds its
+  fields again; a tuple holding one value twice at every level) cost one
+  comparison per distinct pair, besides what their own `==` costs (a
+  dataclass's, follow-up `same-value-own-eq-cost`). A value of a class
+  defined again (an `IntEnum` member or a `namedtuple` whose class a
+  URLconf module executed again defines) is not the same, since its class
+  is new. A NaN built again (a distinct `float("nan")` of the same
+  sign), directly or inside a plain
   tuple, list, `deque`, `slice` or as a dict's value, is now the same, where
   `==` said it differed. In 0.18.0 this comparison only decided whether an
   unversioned registration replacing a type's hooks under the same slug

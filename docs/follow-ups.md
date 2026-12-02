@@ -3353,3 +3353,29 @@ now withdraws only itself (claims are counted per registrant). Tests in
 `::test_a_drf_computed_viewset_cannot_compute_a_stored_type`,
 `::test_computed_registrations_of_one_type_with_other_documents_still_build`
 and `::test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing`.
+
+<a id="same-value-own-eq-cost"></a>
+## same-value-own-eq-cost: a dataclass's own `==` costs exponential time on shared values
+
+`core.types._same_value` compares each pair of values once within a
+call (a pair found the same is remembered), so nested and shared values
+cost it one comparison per distinct pair. It also calls a dataclass's
+own `==` (and a subclass's of a type it looks inside), which it does not
+control: a dataclass's generated `__eq__` compares its fields with their
+own `==`, remembering nothing. A dataclass holding one value twice at
+every level (`D(a, b)` with `v = D(v, v)`, depth `n`, built twice) costs
+`2 ** n` calls of `D.__eq__`, though `_same_value` itself makes about
+`n` comparisons: depth 20 takes about 0.1 s, depth 30 about two
+minutes, and registration compares hooks under `_OPTIONS_LOCK`. A chain of
+dataclasses costs its own `==` quadratic time (each level's `__eq__`
+walks the rest), which is cheap at the depths Python's recursion limit
+allows. A tree of distinct nodes costs `n log n`.
+
+Test (in `tests/test_versioned_registries.py`): wrap `D.__eq__` to count
+its calls and compare `_same_value` of two such dataclass DAGs of depth
+30, bounding the calls linearly (say `20 * depth`); it exceeds the bound
+today. Fix: remember the pairs a value's own `==` found equal too, or
+skip a generated dataclass `__eq__` (whose fields `_same_value` compares
+type-strictly anyway) while keeping what it answers otherwise: an
+`eq=False` dataclass built again is not the same, and a field holding a
+NaN built again is not equal by its `==`.

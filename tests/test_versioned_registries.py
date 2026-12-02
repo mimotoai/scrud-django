@@ -2473,6 +2473,164 @@ def test_same_value_never_raises_and_a_comparison_that_raises_is_not_the_same(
     assert not _same_value(build(), build())
 
 
+class _TooManyComparisons(BaseException):
+    """Raised by `_counting_same` past its bound: a ``BaseException``, so
+    that `_same_value` (which turns an ``Exception`` into not the same)
+    lets it end the comparison."""
+
+
+def _counting_same(monkeypatch, bound):
+    """`scrud_django.core.types._same` wrapped to count its calls, raising
+    `_TooManyComparisons` past `bound` (a comparison of exponential cost
+    stops there instead of running on); answers the count, a one-item list."""
+    calls = [0]
+    same = types._same
+
+    def counting(old, new):
+        calls[0] += 1
+        if calls[0] > bound:
+            raise _TooManyComparisons(calls[0])
+        return same(old, new)
+
+    monkeypatch.setattr(types, "_same", counting)
+    return calls
+
+
+@dataclasses.dataclass(frozen=True)
+class _FrozenLink:
+    child: object
+
+
+@dataclasses.dataclass(slots=True)
+class _SlotsLink:
+    child: object
+
+
+@dataclasses.dataclass(frozen=True)
+class _Fork:
+    left: object
+    right: object
+
+    def check(self, request, resource_type, body, context):
+        return True
+
+
+def _chain(link, depth, leaf=1):
+    """`depth` nested `link`s around `leaf`: ``link(link(...link(leaf)))``."""
+    value = leaf
+    for _ in range(depth):
+        value = link(value)
+    return value
+
+
+def _tree(depth):
+    """A binary tree of `depth` levels of `_Fork`s, each a new object
+    (``2 ** depth - 1`` forks)."""
+    if depth == 0:
+        return 1
+    return _Fork(_tree(depth - 1), _tree(depth - 1))
+
+
+def _dag(depth, leaf=1):
+    """A tuple holding one value twice, `depth` times over: ``t = (t, t)``."""
+    value = leaf
+    for _ in range(depth):
+        value = (value, value)
+    return value
+
+
+@pytest.mark.parametrize("link", [_FrozenLink, _SlotsLink], ids=["frozen", "slots"])
+def test_same_value_compares_a_deep_dataclass_chain_once_per_level(monkeypatch, link):
+    # A dataclass is compared field by field, then by its instance state,
+    # which holds the same values: each pair is compared once, not twice
+    # per level (2 ** depth).
+    depth = 30
+    calls = _counting_same(monkeypatch, 20 * depth)
+    assert _same_value(_chain(link, depth), _chain(link, depth))
+    calls[0] = 0
+    assert not _same_value(_chain(link, depth, 1), _chain(link, depth, True))
+
+
+def test_same_value_compares_a_binary_tree_once_per_node(monkeypatch):
+    depth = 12
+    _counting_same(monkeypatch, 20 * 2**depth)
+    assert _same_value(_tree(depth), _tree(depth))
+
+
+def test_same_value_compares_a_shared_value_once(monkeypatch):
+    depth = 30
+    _counting_same(monkeypatch, 20 * depth)
+    assert _same_value(_dag(depth), _dag(depth))
+    assert not _same_value(_dag(depth), (_dag(depth - 1), _dag(depth - 1, True)))
+
+
+def test_same_value_remembers_a_pair_by_both_values():
+    # A value found the same as one partner is not taken as the same as
+    # another: the pairs remembered are keyed by both values.
+    old = _chain(_FrozenLink, 3, 1)
+    alike, other = _chain(_FrozenLink, 3, 1), _chain(_FrozenLink, 3, True)
+    assert _same_value((old, old), (alike, alike))
+    assert not _same_value((old, old), (alike, other))
+    assert not _same_value((alike, other), (old, old))
+    assert not _same_value((alike, alike), (other, old))
+
+
+def _partial_factory(value):
+    return collections.defaultdict(functools.partial(int, value))
+
+
+def _closure_factory(value):
+    def factory():
+        return value
+
+    return collections.defaultdict(factory)
+
+
+@pytest.mark.parametrize(
+    "build", [_partial_factory, _closure_factory], ids=["partial", "closure"]
+)
+def test_same_value_holds_the_values_it_remembers(build):
+    # A factory's arguments (or closure cells) are compared as lists built
+    # for the comparison and dropped after it: were they not held while
+    # remembered, the next pair's lists could take their ids and be taken
+    # as the same unseen.
+    assert _same_value((build(1), build(1)), (build(1), build(1)))
+    assert not _same_value((build(1), build(1)), (build(1), build(True)))
+
+
+def test_same_value_remembers_nothing_past_its_call(monkeypatch):
+    old, new = [1], [1]
+    assert _same_value((old,), (new,))
+    new[0] = True
+    assert not _same_value((old,), (new,))
+    # Nor past a call a BaseException ends (a KeyboardInterrupt): the
+    # lists, found the same, are not remembered into the next call.
+    new[0] = 1
+    _counting_same(monkeypatch, 3)
+    with pytest.raises(_TooManyComparisons):
+        _same_value((old, [0]), (new, [0]))
+    monkeypatch.undo()
+    new[0] = True
+    assert not _same_value((old, [0]), (new, [0]))
+
+
+@pytest.mark.django_db
+def test_a_deep_hook_object_registers_again_in_bounded_time(monkeypatch):
+    # Registration compares hooks under `_OPTIONS_LOCK`: a hook bound to a
+    # deep value must not hold it for an exponential comparison.
+    _empty_registries(monkeypatch)
+    depth = 14
+    iri, slug, label = "tests://DeepGuard", "deep-guards", "deep-guard"
+    register_type_options(
+        iri, TypeOptions(checks=(_tree(depth).check,)), slug=slug, label=label
+    )
+    calls = _counting_same(monkeypatch, 20 * 2**depth)
+    register_type_options(
+        iri, TypeOptions(checks=(_tree(depth).check,)), slug=slug, label=label
+    )
+    assert calls[0] > 2**depth  # the trees were compared, every fork
+
+
 @pytest.mark.django_db
 def test_a_version_built_again_closing_over_a_raising_value_is_refused():
     iri, slug, label = "tests://RaisingGuard", "raising-guards", "raising-guard"

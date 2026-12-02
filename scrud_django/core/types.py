@@ -26,6 +26,7 @@ the core's checks are complete for it (``ui_authorization="core"``).
 """
 
 import collections
+import contextvars
 import dataclasses
 import decimal
 import functools
@@ -353,6 +354,15 @@ _PROXIED = frozenset(
 )
 
 
+# The pairs of values `_same_value` found the same within its outermost call
+# under way in this context (thread or task), by their ids, holding both
+# values; ``None`` outside a call. Only completed comparisons that answered
+# the same are remembered.
+_SAME_PAIRS: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "_SAME_PAIRS", default=None
+)
+
+
 def _same_value(old, new) -> bool:
     """Whether two values are the same, compared type-strictly: ``1`` is not
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
@@ -381,11 +391,35 @@ def _same_value(old, new) -> bool:
     other value, a plain class with its own ``__eq__`` for one, is compared
     with ``==``, so ``1`` against ``True`` inside it is not caught, nor is
     state its ``__eq__`` does not read (follow-up
-    ``same-value-equality-fallback``)."""
+    ``same-value-equality-fallback``).
+
+    Within one call, a pair of values found the same is not compared again
+    (`_SAME_PAIRS`), so nested and shared values (a dataclass's fields and
+    its instance state, which hold the same values; a tuple holding one
+    value twice) are compared once per distinct pair, not once per path to
+    it; the cost of the values' own ``==``, which it also calls (a
+    dataclass's), is theirs (follow-up ``same-value-own-eq-cost``). A pair
+    still being compared is not taken as the same, so two distinct values
+    each referring to itself stay not the same."""
+    pairs = _SAME_PAIRS.get()
+    if pairs is None:  # the outermost call: it remembers for the nested ones
+        token = _SAME_PAIRS.set({})
+        try:
+            return _same_value(old, new)
+        finally:
+            _SAME_PAIRS.reset(token)
+    key = (id(old), id(new))
+    if key in pairs:
+        return True
     try:
-        return _same(old, new)
+        same = _same(old, new)
     except Exception:  # an exotic __eq__, a value referring to itself
         return False
+    if same:
+        # Both values are held until the outermost call returns, so that
+        # neither id is reused (by a value built on the fly) while remembered.
+        pairs[key] = (old, new)
+    return same
 
 
 def _same(old, new) -> bool:
