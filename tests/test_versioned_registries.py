@@ -6558,3 +6558,49 @@ def test_hooks_whose_code_is_no_code_object_are_other_hooks():
             "tests://AnyCode", "any", checks=(second,)
         ),
     ) == ["options"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("label", ["v1\n", "V1", "v 1", "", "v\x85"])
+def test_a_registration_helper_refuses_a_label_no_version_could_have(
+    monkeypatch, label
+):
+    # A "v1\n" would register under a key no version can serve
+    # (``serving_as`` refuses it): each helper refuses it first, with
+    # ``serving_as``'s ValueError, registering nothing.
+    from scrud_django.core import transitions
+    from scrud_django.ninja.workflow import workflow_check
+
+    from .models import Post
+
+    monkeypatch.setattr(services, "versioned", {})
+    monkeypatch.setattr(transitions, "_GOVERNED", {})
+    monkeypatch.setattr(transitions, "_SERVED_BY", {})
+    spec = registration.json_resource_type_spec(
+        "tests://BadLabel", "bad-labels", schema_func=lambda: {}
+    )
+    for register in (
+        lambda: spec.register(label=label),
+        lambda: services.add_service(
+            "tests://BadLabel", lambda request=None: "/x/", label=label
+        ),
+        lambda: registration.register_role_services(label=label),
+        lambda: transitions.govern(
+            Post,
+            "tests://Post",
+            state_of=lambda post: {},
+            contexts_for=lambda post: [],
+            label=label,
+        ),
+        lambda: workflow_check(
+            "tests://Post", model=Post, state_of=lambda post: {}, label=label
+        ),
+    ):
+        with pytest.raises(ValueError, match="label"):
+            register()
+    assert services.versioned == {}
+    assert transitions._GOVERNED == {} and transitions._SERVED_BY == {}
+    assert "tests://BadLabel" not in registration._REPRESENTATIONS
+    from scrud_django.models import ResourceType
+
+    assert not ResourceType.objects.filter(type_uri="tests://BadLabel").exists()

@@ -33,7 +33,7 @@ from scrud_django.core.decisions import (
     snapshot_prior,
 )
 from scrud_django.core.signals import acting_user
-from scrud_django.core.versions import audit_label
+from scrud_django.core.versions import audit_label, check_version_label
 from scrud_django.workflow import WorkflowAmbiguousStateError
 
 # `WORKFLOW_ERRORS` is defined in `scrud_django.core.decisions` and stays
@@ -347,7 +347,11 @@ def govern(
       version registering again (its URLconf imported twice) replaces its
       own registration with the same state only, compared by value as a
       type's hooks are (`_same_registration`; ``ImproperlyConfigured``
-      otherwise, nothing recorded), and its conflict is decided again."""
+      otherwise, nothing recorded), and its conflict is decided again.
+
+    A `label` no version could have is a ``ValueError``
+    (``core.versions.check_version_label``), nothing recorded."""
+    check_version_label(label, what=f"govern({model._meta.label})")
     if source is None:
         source = state_of
     entry = Governed(iri, state_of, contexts_for, source)

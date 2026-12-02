@@ -225,12 +225,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (timezone-aware `datetime`s; a `date` is `ImproperlyConfigured`),
   `deprecation_link` and `sunset_link` (`ImproperlyConfigured` for a
   link holding a character a URI does not hold unencoded (RFC 3986: a
-  space, `"`, `<`, `>`, a control or non-ASCII character; percent-encode
-  it; a query string and a fragment are kept), a date the headers cannot
-  write (a `sunset` late on 31 December 9999 west of UTC), a
-  `urls_namespace` that is not a plain non-empty `str` or holds a `:`,
-  whitespace or a control character, and a namespace another label
-  already uses). A stored type
+  space, `"`, `<`, `>`, a control or non-ASCII character, a `%` not
+  followed by two hex digits; percent-encode it; a query string and a
+  fragment are kept), a date the headers cannot write (a `sunset` late on
+  31 December 9999 west of UTC), a `urls_namespace` that is not a plain
+  non-empty `str` or holds a `:`, whitespace, a control character (Unicode
+  Cc), a line or paragraph separator, or a lone surrogate, and a namespace
+  another label already uses). A stored type
   is served under a
   slug of its own in a version with `TypeSpec.with_slug(slug)`.
   `based_on` carries the base's types and router factories only, neither
@@ -243,7 +244,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   router factory is called with: `label`, `urls_namespace` (which a
   version's context requires; `ImproperlyConfigured` for a label no
   version could have, or a version's namespace that is not a plain
-  non-empty `str` without `:`, whitespace or a control character),
+  non-empty `str` without `:`, whitespace, a control character (Unicode
+  Cc), a line or paragraph separator, or a lone surrogate),
   `full_namespace()`, `reverse(...)`, `register_documents(...)`,
   `schema_link(iri)` and `context_link(iri)`; `full_namespace()` and
   `reverse(...)` read the URLconf in use, as Django's `reverse` does (a
@@ -379,7 +381,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   and recording its label, even under `ATOMIC_REQUESTS`, so the saves they
   make record it. `write` and `delete` refuse an `api_label` that is not a
   plain `str` (not a subclass) of 1 to 64 characters (the outbox column's
-  width) without a control character (a trailing newline included) with a
+  width) without a control character (Unicode Cc, a trailing newline
+  included), a line or paragraph separator, or a lone surrogate with a
   `ValueError`, before any check, and so do `audit_as` and a
   `WorkflowDecision` built with one; such a label need not look like a
   version's. `serving_as` refuses a label no version could have (a plain
@@ -393,7 +396,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   before, unversioned), as do `workflow_check(..., label=...)` and
   `core.transitions.govern(..., label=...)` for a governed model;
   `ApiContext.label` is the label a router factory builds for. `label`
-  names a version everywhere; `version=` is only django-ninja's.
+  names a version everywhere; `version=` is only django-ninja's. Each
+  helper refuses a `label` no version could have (`"v1\n"`, say, which
+  would register under a key no version serves) with a `ValueError`, as
+  `serving_as` does, before it registers anything.
 * **`OutboxEvent.api_label`.** The outbox records the label too. The
   migration `scrud_django_outbox.0002_outboxevent_api_label` adds the
   column: run `migrate`.

@@ -95,7 +95,12 @@ class ScrudServices:
         naming the route differently), or a function ``f(request=None)``
         returning a URL. With a `label` (an API version's), it is
         that version's entry (its slug for the type), apart from the
-        unversioned ones."""
+        unversioned ones; a `label` no version could have is a
+        ``ValueError`` (``core.versions.check_version_label``), nothing
+        added."""
+        from scrud_django.core.versions import check_version_label
+
+        check_version_label(label, what=f"add_service({type_uri!r})")
         if callable(value):
             url_func = value
         elif isinstance(value, str):

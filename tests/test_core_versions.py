@@ -1,5 +1,6 @@
 """The version registry, the serving label and full-namespace discovery."""
 
+import unicodedata
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
@@ -20,6 +21,11 @@ from scrud_django.core.versions import (
     version_for_namespace,
     versions,
 )
+
+#: Characters no label, namespace or link holds: control characters (Unicode
+#: Cc, C0 and C1, NEL included), line and paragraph separators and a lone
+#: surrogate (which passes a ``str`` check, then fails an insert encoding it).
+UNICODE_REFUSED = ["\x85", "\x9b", "\x80", "\u2028", "\u2029", "\ud800"]
 
 
 @pytest.fixture
@@ -365,7 +371,16 @@ def test_a_label_or_namespace_that_is_a_str_subclass_is_refused():
         versions_module.check_api_label(_LyingStr("v0"))
 
 
-@pytest.mark.parametrize("namespace", ["scrud-v1\n", "a b", "a\tb", "a\x00"])
+@pytest.mark.parametrize(
+    "namespace",
+    [
+        "scrud-v1\n",
+        "a b",
+        "a\tb",
+        "a\x00",
+        *(f"a{character}" for character in UNICODE_REFUSED),
+    ],
+)
 def test_a_namespace_with_whitespace_or_a_control_character_is_refused(namespace):
     with pytest.raises(ImproperlyConfigured, match="urls_namespace"):
         ApiVersion("v1", namespace)
@@ -406,6 +421,10 @@ def test_a_date_whose_header_cannot_be_written_is_refused_when_declared():
         "https://example.org/a|b",
         "https://example.org/a^b",
         "https://example.org/a`b",
+        "https://example.org/a%zz",
+        "https://example.org/a%4",
+        "https://example.org/a%",
+        *(f"https://example.org/a{character}" for character in UNICODE_REFUSED),
     ],
 )
 def test_a_link_with_a_character_a_uri_does_not_hold_is_refused(name, link):
@@ -446,6 +465,10 @@ def test_a_link_with_a_query_and_a_fragment_is_accepted(name):
         ("v1", "scrud-v1\n"),
         ("v1", 5),
         ("v1", _LyingStr("scrud-v1")),
+        ("v1", "a\x80"),
+        ("v1", "a\x9b"),
+        ("v1", "a\u2028"),
+        ("v1", "a\ud800"),
         (None, 5),
         (None, _LyingStr("scrud")),
     ],
@@ -472,11 +495,22 @@ def test_an_unversioned_context_keeps_the_namespaces_it_took():
 
 @pytest.mark.parametrize(
     "label",
-    ["v0\n", "legacy V0\n", "v\x000", "a\tb", "a\rb", "\x1fv0", "v0\x7f"],
+    [
+        "v0\n",
+        "legacy V0\n",
+        "v\x000",
+        "a\tb",
+        "a\rb",
+        "\x1fv0",
+        "v0\x7f",
+        *(f"v0{character}" for character in UNICODE_REFUSED),
+    ],
 )
 def test_an_audit_label_with_a_control_character_is_refused(label):
     # An audit label is free text (it names no scrud version), but a
-    # control character, a trailing newline included, is refused.
+    # control character (Unicode Cc: C0, DEL and C1, a trailing newline
+    # included), a line or paragraph separator, or a lone surrogate is
+    # refused.
     with pytest.raises(ValueError, match="api_label"):
         versions_module.check_api_label(label)
     with pytest.raises(ValueError, match="api_label"):
@@ -495,10 +529,33 @@ def test_an_audit_label_that_is_a_str_subclass_is_refused():
 
 
 @pytest.mark.parametrize(
-    "label", ["legacy V0", "anything goes but its length: V0 /", "V0", "v" * 64]
+    "label",
+    [
+        "legacy V0",
+        "anything goes but its length: V0 /",
+        "V0",
+        "v" * 64,
+        "légacy V0",
+        "legacy\xa0V0",
+    ],
 )
 def test_an_audit_label_is_free_text(label):
     # A hand-written route's label need not match ``LABEL_PATTERN``.
     versions_module.check_api_label(label)
     with audit_as(label):
         assert audit_label() == label
+
+
+def test_check_api_labels_doc_holds_no_control_character():
+    # A docstring naming ``\x00`` is a raw string: the escape is shown, not
+    # a NUL put into ``__doc__``.
+    for documented in (
+        versions_module.check_api_label,
+        versions_module.check_version_label,
+        versions_module.audit_as,
+        versions_module.ApiVersion,
+    ):
+        assert not any(
+            unicodedata.category(character) == "Cc" and character != "\n"
+            for character in documented.__doc__
+        ), documented

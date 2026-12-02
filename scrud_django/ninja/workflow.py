@@ -59,7 +59,7 @@ from scrud_django.core.transitions import (
     log_overrides,
     transitions_between,
 )
-from scrud_django.core.versions import audit_as, audit_label
+from scrud_django.core.versions import audit_as, audit_label, check_version_label
 from scrud_django.core.workflow import Create, Update, authorizing_write
 from scrud_django.core.workflow import workflow_check as check_write
 from scrud_django.exceptions import (
@@ -1385,7 +1385,10 @@ def workflow_check(
     registration's state and contexts, not its own, so a transition is
     decided alike whichever route carries it, whether or not the system
     checks ran. Unversioned, the last registration governs, as before
-    versions, and each workflow checks with its own."""
+    versions, and each workflow checks with its own. A `label` no version
+    could have is a ``ValueError`` (``core.versions.check_version_label``),
+    before anything is governed."""
+    check_version_label(label, what=f"workflow_check({iri!r})")
     if (schema_out is None) == (state_of is None):
         raise TypeError(
             "workflow_check takes exactly one of schema_out (the state is its "

@@ -842,8 +842,12 @@ urlpatterns = [
   `^[a-z0-9][a-z0-9._-]*\Z` whole (so no trailing newline), has at
   most 64 characters and is unique in the process. The version's URL
   namespace is `scrud-<label>` (`scrud-v1`) unless `urls_namespace` names
-  one (a plain non-empty `str` without `:`, whitespace or a control
-  character), never `scrud`, the unversioned API's (`ImproperlyConfigured`). A
+  one (a plain non-empty `str` without `:`, whitespace, a control
+  character (Unicode Cc), a line or paragraph separator, or a lone
+  surrogate), never `scrud`, the unversioned API's (`ImproperlyConfigured`).
+  The registration helpers' `label=` (`TypeSpec.register`, `add_service`,
+  `register_role_services`, `workflow_check`, `govern`) take only such a
+  label too (`ValueError` otherwise, as `serving_as` raises it). A
   label's declaration is fixed for the process: declaring it again alike
   (the same types under the same slugs, the same router prefixes and the
   same namespace: a URLconf imported twice, or a second URLconf routing
@@ -1272,10 +1276,11 @@ Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/h
   GMT), or a link without its date is `ImproperlyConfigured`. They need a
   `label` (`TypeError`).
 * A link holds only the characters a URI holds unencoded (RFC 3986: a
-  query string and a fragment included); any other (a space, `"`, `<`,
-  `>`, a control or non-ASCII character) is `ImproperlyConfigured`:
-  percent-encode it (an IDN host in its punycode form), as it is written
-  in a `Link` header.
+  query string and a fragment included) and percent-encoded octets (`%`
+  and two hex digits); any other (a space, `"`, `<`, `>`, a control or
+  non-ASCII character, a `%` not followed by two hex digits) is
+  `ImproperlyConfigured`: percent-encode it (an IDN host in its punycode
+  form), as it is written in a `Link` header.
 * Two answers do not carry the headers, as no route of the version answers
   them: Django's 404 for a path under the version's prefix that matches none
   of its routes, and an exception that escapes the view as a 500 outside
@@ -1534,8 +1539,9 @@ def legacy_posts(workflow):
   the version serving the request, never the one the label names
   (`scrud_django.core.versions.audit_as`, beside `serving_as`). A label is
   a plain `str` (not a subclass) of 1 to 64 characters, which the outbox's
-  column holds, without a control character (a trailing newline included);
-  it need not look like a version's label (`"legacy V0"` is one). Any other
+  column holds, without a control character (Unicode Cc, a trailing newline
+  included), a line or paragraph separator, or a lone surrogate; it need
+  not look like a version's label (`"legacy V0"` is one). Any other
   is a `ValueError` before any check.
 * **No conditional request.** `write` and `delete` evaluate no
   precondition: no `If-Match` (412) and no required precondition (428),

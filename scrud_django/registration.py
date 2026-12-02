@@ -36,7 +36,7 @@ from scrud_django.core.types import (
     versioned_type_iri,
 )
 from scrud_django.core.urls import note_api_routes
-from scrud_django.core.versions import serving_label
+from scrud_django.core.versions import check_version_label, serving_label
 from scrud_django.models import Resource, ResourceType
 from scrud_django.workflow import (
     WORKFLOW_POLICY_TYPE_HELD,
@@ -1452,7 +1452,10 @@ class TypeSpec:
         its slug (the slug of the type's first registration).
 
         Returns its routes, ``urls_func(slug)`` (built when it registers, or
-        when its registration is deferred), or ``[]`` without `urls_func`."""
+        when its registration is deferred), or ``[]`` without `urls_func`.
+        A `label` no version could have is a ``ValueError``
+        (`scrud_django.core.versions.check_version_label`), before anything
+        is registered."""
         return self._register(urls_func=urls_func, label=label)
 
     def _register(
@@ -1466,6 +1469,7 @@ class TypeSpec:
         type's spec claims none) to `claims`, when given, once it is
         registered: ``api()`` withdraws them should its build fail after
         (`_withdraw_claims`)."""
+        check_version_label(label, what=f"TypeSpec.register({self.slug!r})")
         register_row = self._register_row
         if label is not None:
             register_row = functools.partial(self._register_row, versioned=True)
@@ -2406,7 +2410,9 @@ def register_role_services(*, label=None):
     (by their collection type URIs), each on the front end serving the
     request (`ROLE_LIST_ROUTES`): ``scrud_django.drf.urls`` and the ninja API
     (``scrud_django.ninja.api``), which mount them, both call it; a
-    versioned API to its `label`'s catalog."""
+    versioned API to its `label`'s catalog (a `label` no version could have
+    is a ``ValueError``, before anything is added)."""
+    check_version_label(label, what="register_role_services")
     from scoped_rbac.models import Role, RoleAssignment
 
     from scrud_django import collection_type_uri_for

@@ -6,6 +6,7 @@ here: the ninja and UI adapters call this."""
 
 import re
 import threading
+import unicodedata
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -24,20 +25,30 @@ LABEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
 #: (``OutboxEvent.api_label``) in a column of this many characters.
 MAX_LABEL_LENGTH = 64
 
-#: What a header's ``Link`` target is made of, matched whole: the
-#: characters a URI holds unencoded (RFC 3986: unreserved, reserved and
-#: ``%``). Any other is percent-encoded: a CR or LF would fail every
+#: What a header's ``Link`` target is made of, matched whole
+#: (``fullmatch``): the characters a URI holds unencoded (RFC 3986:
+#: unreserved and reserved) and percent-encoded octets (``%`` and two hex
+#: digits). Any other is percent-encoded: a CR or LF would fail every
 #: response (Django's ``BadHeaderError``), an angle bracket end the
 #: ``<...>`` target early, a space or ``"`` add parameters to it.
-_LINK_CHARACTERS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+\Z")
+_LINK_CHARACTERS = re.compile(
+    r"(?:[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})+"
+)
 
-#: What an audit label (`check_api_label`) may not hold: a control
-#: character (a trailing newline included).
-_AUDIT_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f]")
+#: The Unicode categories no label, namespace or audit label holds: a
+#: control character (``Cc``: C0, DEL and C1, a newline or NEL included),
+#: a lone surrogate (``Cs``: a ``str`` holds one, an encoder refuses it),
+#: and a line or paragraph separator (``Zl``, ``Zp``).
+_FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
-#: What a short URL namespace may not hold: a ``:`` (which separates an
-#: outer ``include``'s namespace), whitespace or a control character.
-_NAMESPACE_FORBIDDEN = re.compile(r"[:\s\x00-\x1f\x7f]")
+#: What a short URL namespace may not hold besides those: a ``:`` (which
+#: separates an outer ``include``'s namespace) or whitespace.
+_NAMESPACE_FORBIDDEN = re.compile(r"[:\s]")
+
+
+def _has_forbidden_character(value: str) -> bool:
+    """Whether `value` holds a character of `_FORBIDDEN_CATEGORIES`."""
+    return any(unicodedata.category(c) in _FORBIDDEN_CATEGORIES for c in value)
 
 
 def is_label(value) -> bool:
@@ -54,30 +65,48 @@ def is_label(value) -> bool:
 def is_short_namespace(value) -> bool:
     """Whether `value` is a short URL namespace a version can be routed
     in: a plain non-empty ``str`` (not a subclass) without ``:``,
-    whitespace or a control character."""
+    whitespace, a control character (Unicode ``Cc``), a line or paragraph
+    separator, or a lone surrogate."""
     return (
         type(value) is str
         and bool(value)
         and _NAMESPACE_FORBIDDEN.search(value) is None
+        and not _has_forbidden_character(value)
     )
 
 
+def check_version_label(label, *, what: str) -> None:
+    """``ValueError`` unless `label` is ``None`` or a label an API version
+    could have (`is_label`), as `serving_as` raises it: a registration
+    helper's ``label=`` (`what` names it), which no version could serve
+    under another."""
+    if label is not None and not is_label(label):
+        raise ValueError(
+            f"{what}: label {label!r} names no API version: a version label "
+            f"is a str matching {LABEL_PATTERN.pattern} of at most "
+            f"{MAX_LABEL_LENGTH} characters."
+        )
+
+
 def check_api_label(label) -> None:
-    """``ValueError`` unless `label`, a write's ``api_label``
+    r"""``ValueError`` unless `label`, a write's ``api_label``
     (``ModelWorkflow.write``, ``.delete``, `audit_as`, a
     ``WorkflowDecision``'s), is a plain ``str`` (not a subclass) of 1 to
     `MAX_LABEL_LENGTH` characters, which the outbox can record, holding no
-    control character (``\x00``-``\x1f``, ``\x7f``: a trailing newline
-    included). A hand-written route's label need not match
+    control character (Unicode ``Cc``: ``\x00``-``\x1f``, ``\x7f`` and
+    ``\x80``-``\x9f``, a trailing newline included), line or paragraph
+    separator (``Zl``, ``Zp``), or lone surrogate (``Cs``, which no
+    database encoding takes). A hand-written route's label need not match
     `LABEL_PATTERN` (it names no scrud version): ``"legacy V0"`` is one."""
     if (
         type(label) is not str
         or not 0 < len(label) <= MAX_LABEL_LENGTH
-        or _AUDIT_FORBIDDEN.search(label) is not None
+        or _has_forbidden_character(label)
     ):
         raise ValueError(
             f"api_label {label!r} must be a str of 1 to {MAX_LABEL_LENGTH} "
-            "characters without a control character."
+            "characters without a control character, a line or paragraph "
+            "separator, or a lone surrogate."
         )
 
 
@@ -91,8 +120,10 @@ class ApiVersion:
     `LABEL_PATTERN` whole, of at most `MAX_LABEL_LENGTH` characters);
     `urls_namespace` is a short name (`is_short_namespace`: a plain
     non-empty ``str`` without ``:``, which separates an outer
-    ``include``'s namespace, whitespace or a control character); a link
-    holds only the characters a URI holds unencoded (RFC 3986), any other
+    ``include``'s namespace, whitespace, a control character (Unicode
+    ``Cc``), a line or paragraph separator, or a lone surrogate); a link
+    holds only the characters a URI holds unencoded (RFC 3986) and
+    percent-encoded octets (``%`` and two hex digits), any other
     percent-encoded (an IDN host in its punycode form); and the headers
     the dates make can be written (`headers` is built once here).
     ``ImproperlyConfigured`` otherwise."""
@@ -121,8 +152,9 @@ class ApiVersion:
             raise ImproperlyConfigured(
                 f"API version {label!r}: urls_namespace {namespace!r} must be "
                 "a non-empty short namespace (a str) without ':' (an outer "
-                "include names the namespaces around it), whitespace or a "
-                "control character."
+                "include names the namespaces around it), whitespace, a "
+                "control character, a line or paragraph separator, or a lone "
+                "surrogate."
             )
         for name in ("deprecation_link", "sunset_link"):
             link = getattr(self, name)
@@ -131,7 +163,8 @@ class ApiVersion:
             ):
                 raise ImproperlyConfigured(
                     f"API version {label!r}: {name} {link!r} must be a URL of "
-                    "the characters a URI holds unencoded (RFC 3986), as it "
+                    "the characters a URI holds unencoded (RFC 3986) and "
+                    "percent-encoded octets ('%' and two hex digits), as it "
                     "is written in a Link header: percent-encode any other "
                     "(a space, '\"', '<', '>', a control or non-ASCII "
                     "character; an IDN host in its punycode form)."
@@ -313,8 +346,8 @@ def audit_as(label: str | None) -> Iterator[None]:
     ``"v0"`` (``ModelWorkflow.write(api_label=...)``). ``None``: the
     serving label is recorded. ``ValueError`` (`check_api_label`) for one
     that is not a plain ``str`` of 1 to `MAX_LABEL_LENGTH` characters
-    without a control character, which the outbox could not record as
-    given; it need not match `LABEL_PATTERN`. It is reset however the
+    without a control character, a line or paragraph separator, or a lone
+    surrogate; it need not match `LABEL_PATTERN`. It is reset however the
     block ends."""
     if label is not None:
         check_api_label(label)

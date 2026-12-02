@@ -50,9 +50,10 @@ class ApiContext:
     A version's context names a label a version could have
     (`scrud_django.core.versions.is_label`) and its short namespace
     (``is_short_namespace``: a plain non-empty ``str`` without ``:``,
-    whitespace or a control character), ``ImproperlyConfigured``
-    otherwise: its links are reversed in it, never outside. An unversioned
-    context's namespace is a plain ``str`` or ``None``.
+    whitespace, a control character (Unicode ``Cc``), a line or paragraph
+    separator, or a lone surrogate), ``ImproperlyConfigured`` otherwise:
+    its links are reversed in it, never outside. An unversioned context's
+    namespace is a plain ``str`` or ``None``.
 
     An own-model router factory registers its type's schema and JSON-LD
     context with it (`register_documents`) and links to them
@@ -81,7 +82,8 @@ class ApiContext:
             raise ImproperlyConfigured(
                 f"ApiContext(label={label!r}) needs the version's "
                 f"urls_namespace, a non-empty short namespace (a str without "
-                f"':', whitespace or a control character), not "
+                f"':', whitespace, a control character, a line or paragraph "
+                f"separator, or a lone surrogate), not "
                 f"{namespace!r}: its links are reversed in it."
             )
 

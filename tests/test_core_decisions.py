@@ -656,7 +656,21 @@ def test_same_transitions_does_not_match_a_valid_transition_with_an_error():
 
 @pytest.mark.parametrize(
     "api_label",
-    ["v" * 65, "v1\n", "a\x00b", "a\tb", "", 0, type("Sub", (str,), {})("v1")],
+    [
+        "v" * 65,
+        "v1\n",
+        "a\x00b",
+        "a\tb",
+        "v0\x85",
+        "v0\x9b",
+        "v0\x80",
+        "v0\u2028",
+        "v0\u2029",
+        "\ud800",
+        "",
+        0,
+        type("Sub", (str,), {})("v1"),
+    ],
 )
 def test_a_decision_refuses_an_api_label_the_outbox_cannot_record(api_label):
     # `types.md` M4: a hand-built decision's label reaches
