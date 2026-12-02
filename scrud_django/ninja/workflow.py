@@ -788,8 +788,8 @@ class ModelWorkflow:
         ``router.db_for_write(model)``, and a save to another alias is
         refused. The rollback covers ``db`` only (the transaction is
         opened on it), so a route's save must not go to another alias: its
-        row may stay there. It sees the model's own row only: an ancestor row a
-        multi-table save updates sends no ``post_save`` (follow-up
+        row may stay there. It sees the model's own row only: an ancestor
+        row a multi-table save updates sends no ``post_save`` (follow-up
         ``checked-create-mti-parent-race``)."""
         concrete = self.model._meta.concrete_model
         pk = concrete._meta.pk
