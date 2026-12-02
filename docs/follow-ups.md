@@ -1998,6 +1998,30 @@ register `json_resource_type_spec("tests://A", "things")` for a version
 unversioned; outside any version, `get_resource_type_for("things")` should
 answer B's row (it answers A's).
 
+A deferred registration reaches the same ambiguity. An unversioned
+registration of a type under slug `a` whose row write fails on a database
+error is left pending by `a` (`register_or_defer`); a version then
+registering the same type under another slug
+(`spec.with_slug("b").register(label=...)`) writes the row as `b`. Its
+commit forgets what is pending by `b` or by the IRI (`_written`), not
+the entry pending by `a`, so it stays: every read of `a`
+(`retry_registration`) registers the type again, which keeps the stored
+slug `b` (outside `DEBUG`), and raises `ImproperlyConfigured` ("... is
+stored with the slug 'b', but its routes were built for 'a' ..."),
+rolled back, pending again.
+With the database down at startup, both registrations are left pending,
+and which slug the row takes depends on which route is hit first: a read
+of `a` first writes `a` and forgets the version's entry (a version reads
+its type by IRI, whatever the slug); a read of the version's route first
+writes `b`, and `a` then raises on every read. The pending-by-slug retry
+and its slug check predate the versioning work. Test (in
+`tests/test_versioned_registries.py`): register a type unversioned under
+`"a"` with the type database failing (as `tests/test_type_registration.py`'s
+`deferred_routes` does), then `spec.with_slug("b").register(label=...)`
+with it back; `retry_registration("a")` raises `ImproperlyConfigured`
+today, and should serve the type (or the version's registration should be
+refused, or forget the entry pending by `a`).
+
 <a id="studio-catalog-under-version"></a>
 ## studio-catalog-under-version: the studio's type catalog ignores the version
 
@@ -2499,6 +2523,24 @@ where `allow` and `deny` are `lambda r, t, b, c: True` and `lambda r, t,
 b, c: False` built by one function (`(lambda ...: True) if flag else
 (lambda ...: False)`); no WARNING is logged today, one should be. Fix:
 use `_same_hook_code` for the WARNING too.
+
+<a id="deferred-routes-urlconf-module"></a>
+## deferred-routes-urlconf-module: `ensure_hooks_loaded` imports a `ROOT_URLCONF` that is a module object
+
+`tests/test_type_registration.py` run alone fails
+`test_a_type_not_registered_at_import_is_served_once_the_database_is_back`,
+on `develop` too: its `deferred_routes` fixture sets `ROOT_URLCONF` to a
+module object (Django's resolver accepts one), and the test's POST is the
+process's first call of `core.types.ensure_hooks_loaded` (through
+`core.writes.write_hooks`), which passes it to `importlib.import_module`:
+`AttributeError: module 'deferred_urls' has no attribute 'startswith'`.
+In the full suite an earlier test has loaded the hooks, so the import is
+skipped and the test passes. It predates the versioning work. Fix: in
+`ensure_hooks_loaded`, import `ROOT_URLCONF` only when it is a `str` (a
+module is imported already). Test: `uv run pytest
+tests/test_type_registration.py` fails today and should pass; or, in a
+test of `ensure_hooks_loaded` with its `_loaded` flag reset, a
+`ROOT_URLCONF` that is a `ModuleType` should load without raising.
 
 # Decided
 

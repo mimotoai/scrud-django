@@ -193,7 +193,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   function and none, whatever the function's `__eq__` says, nor two
   arguments whose comparison raises an `Exception` (never one out of
   `api()`). A spec's kind and media type are compared type-strictly, and
-  are plain `str`s: a `str` subclass, whose own `==` or `!=` would decide
+  are plain `str`s (or `None`, for the media type): a `str` subclass,
+  whose own `==` or `!=` would decide
   every comparison of them, is `ImproperlyConfigured` when the spec is
   built. A
   function's module globals, and anything it reads when called (settings,

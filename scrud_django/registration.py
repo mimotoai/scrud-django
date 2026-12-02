@@ -1251,8 +1251,9 @@ class TypeSpec:
     context, ...): those are private, and its IRI and slug are always the
     fields', so a spec derived with ``dataclasses.replace`` stores its row
     where it records its hooks. A spec whose fields disagree (an unknown
-    kind, a kind or media type that is not a plain ``str`` (a subclass's
-    own ``==`` would decide their comparisons), an empty or non-string
+    kind, a kind or media type that is not a plain ``str``, or ``None``
+    for the media type (a subclass's own ``==`` would decide their
+    comparisons), an empty or non-string
     slug or IRI, a computed type without
     ``compute`` or a json one with it, a computed type with any hook but
     its ``compute`` (its ``checks``, ``object_checks`` and ``content_filter``

@@ -783,11 +783,14 @@ class ModelWorkflow:
         recorded for that create only) and then saves that row again leaves
         the race's sign, an update of it: it cannot be told from the race
         inside the transaction, and gets the client's 400, unlogged.
-        ``db`` is ``router.db_for_write(model)``: a create whose instance a
+        ``db`` is ``router.db_for_write(model)``. A create whose instance a
         database router sends to another alias (one picking it from the
-        instance) is refused with a ``CheckedBodyMismatch``, while a router
-        that reads the instance and answers the same alias passes. The
-        rollback covers ``db`` only (the transaction is
+        instance) never gets here: scoped-rbac's ``save_checked`` refuses
+        it first (``ImproperlyConfigured``, a 500: the save cannot be
+        checked or rolled back), while a router that reads the instance and
+        answers the same alias passes. The ``CheckedBodyMismatch`` here is
+        for a save that returns a row of ``db`` it did not insert there.
+        The rollback covers ``db`` only (the transaction is
         opened on it), so a route's save must not go to another alias: its
         row may stay there. It sees the model's own row only: an ancestor
         row a multi-table save updates sends no ``post_save`` (follow-up

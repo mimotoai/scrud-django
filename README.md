@@ -196,8 +196,9 @@ urlpatterns = [
   ninja.
 * `TypeSpec` refuses, when it is built or derived with `dataclasses.replace`
   (`ImproperlyConfigured`): an empty or non-string slug or IRI; a kind or
-  `document_media_type` that is not a plain `str` (a subclass's own `==`
-  would decide every comparison of it); a computed
+  `document_media_type` that is not a plain `str` (or `None`, for the
+  media type; a subclass's own `==` would decide every comparison of it);
+  a computed
   type that carries any hook but `compute` (`checks`, `object_checks` and
   `content_filter` would never be asked); a plain spec that reuses a built-in
   type's IRI or slug (use `built_in_type_specs()`); and a built-in type with
@@ -626,8 +627,11 @@ def destroy_article(request, pk: str, obj):
   row no key named. The workflow checks the save against
   `router.db_for_write(model)`: a create whose instance a database router
   sends to another alias (one picking it from the instance,
-  `db_for_write(model, instance=obj)`) gets `CheckedBodyMismatch`, while
-  a router that reads the instance and answers the same alias passes. The
+  `db_for_write(model, instance=obj)`) gets scoped-rbac's
+  `ImproperlyConfigured` (the save cannot be checked or rolled back), a
+  500, before the workflow's own check, while a router that reads the
+  instance and answers the same alias passes; `CheckedBodyMismatch` is for
+  a save that returns a row of that database it did not insert there. The
   rollback covers that database only (the transaction is opened on it), so
   a route's `save` must not go to another alias: its row may stay there.
   That check sees the workflow model's own row only:

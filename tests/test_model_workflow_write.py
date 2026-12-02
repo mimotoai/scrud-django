@@ -10,6 +10,8 @@ import logging
 import uuid
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
+from django.test import override_settings
 from django.urls import get_resolver
 from ninja import Schema
 from scoped_rbac import access
@@ -1720,6 +1722,84 @@ def test_a_create_whose_save_inserts_its_key_on_another_database_is_refused(
     assert _all_posts() == before
     assert received == []
     assert "was not inserted" in caplog.text
+
+
+class InstanceRouter:
+    """Sends a ``tests.Post`` write that names its instance (a model's own
+    ``save()``) to `ALIAS`, any other to "default": the write database of
+    the model alone (``router.db_for_write(Post)``) is "default"."""
+
+    ALIAS = "other"
+
+    def db_for_write(self, model, **hints):
+        if model is Post and hints.get("instance") is not None:
+            return self.ALIAS
+        return "default"
+
+    def allow_relation(self, obj1, obj2, **hints):
+        return True
+
+
+class SameAliasRouter(InstanceRouter):
+    """Reads the instance, as `InstanceRouter` does, and answers "default"."""
+
+    ALIAS = "default"
+
+
+@pytest.mark.django_db(databases=["default", "other"])
+@VERSIONED
+def test_a_create_a_router_sends_to_another_alias_is_refused_before_the_check(
+    served, received, caplog
+):
+    # The write's transaction is opened on "default" (the model's write
+    # database); the route's save goes where the router sends its instance,
+    # "other". scoped-rbac's save_checked reads the saved row back from the
+    # write database only and refuses it first (ImproperlyConfigured: it can
+    # neither check nor roll back that save), so the workflow's own check of
+    # the insert (CheckedBodyMismatch) is never reached. The rollback covers
+    # "default": the row stays on "other".
+    user = assign_role(POSTER_A, "a")
+    before = _all_posts()
+    values = {"title": "elsewhere", "state": "draft", "rbac_context": "a"}
+    with override_settings(
+        DATABASE_ROUTERS=["tests.test_model_workflow_write.InstanceRouter"]
+    ):
+        with pytest.raises(ImproperlyConfigured) as refused:
+            _v0_workflow().write(
+                _request(user, "post"),
+                instance=None,
+                values=values,
+                save=_overwriting_create(values),
+            )
+    assert str(refused.value) == (
+        "Post was saved to database 'other', but its write database is "
+        "'default'; the save cannot be checked or rolled back."
+    )
+    assert _all_posts() == before
+    assert list(
+        Post.objects.using("other").values("title", "state", "rbac_context")
+    ) == [values]
+    assert received == []
+    assert "was not inserted" not in caplog.text
+
+
+@pytest.mark.django_db(databases=["default", "other"])
+@VERSIONED
+def test_a_create_a_router_reads_and_sends_to_the_same_alias_creates(served, received):
+    values = {"title": "here", "state": "draft", "rbac_context": "a"}
+    with override_settings(
+        DATABASE_ROUTERS=["tests.test_model_workflow_write.SameAliasRouter"]
+    ):
+        created = _v0_workflow().write(
+            _request(assign_role(POSTER_A, "a"), "post"),
+            instance=None,
+            values=values,
+            save=_overwriting_create(values),
+        )
+    assert created._state.db == "default"
+    assert list(Post.objects.filter(pk=created.pk).values(*values)) == [values]
+    assert not Post.objects.using("other").exists()
+    assert [sent["action"] for sent in received] == ["CREATE"]
 
 
 STORY = "tests://Story"

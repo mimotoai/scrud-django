@@ -685,7 +685,7 @@ def _forget_version(label: str) -> None:
     A ``ResourceType`` row it wrote stays: the row is the type's, not the
     version's. Run holding `building_version(label)`: by
     `_reset_version` (a test's reset), and by `api` when the label's first
-    build fails, which leaves nothing of it behind."""
+    build fails, which leaves nothing of the label behind."""
     core_versions._forget_version(label)
     ninja_versions._forget_version(label)
     core_types._forget_version(label)
