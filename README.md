@@ -601,9 +601,9 @@ def destroy_article(request, pk: str, obj):
   constraint (the insert fails: a clash on the model's own table). A
   composite primary key (Django 5.2's `CompositePrimaryKey`) named as
   `pk` (a tuple) is named and looked up like any key the client chooses
-  (untested); a create naming a stored one by its member fields (`a` and `b` of `CompositePrimaryKey("a",
-  "b")`) is not, and is caught only after `save`, as below. After `save`,
-  the object it returns must be a row of the workflow's own model that
+  (untested); a create naming a stored one by its member fields (`a`
+  and `b` of `CompositePrimaryKey("a", "b")`) is not, and is caught only
+  after `save`, as below. After `save`, the object it returns must be a row of the workflow's own model that
   `save` inserted (Django's `post_save` with `created`, of the model's
   concrete class, sent in the write); otherwise the write is rolled back,
   with the same `RequestFieldsInvalidError` when `values` names its key
