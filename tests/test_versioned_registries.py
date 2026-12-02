@@ -2575,6 +2575,126 @@ def test_same_value_remembers_a_pair_by_both_values():
     assert not _same_value((alike, alike), (other, old))
 
 
+class _Probe:
+    """Equal to any other `_Probe`, counting the comparisons in `calls` (a
+    one-item list) and raising `_TooManyComparisons` past `bound`."""
+
+    __hash__ = object.__hash__
+
+    def __init__(self, calls, bound):
+        self.calls, self.bound = calls, bound
+
+    def __eq__(self, other):
+        self.calls[0] += 1
+        if self.calls[0] > self.bound:
+            raise _TooManyComparisons(self.calls[0])
+        return type(other) is _Probe
+
+
+@dataclasses.dataclass(frozen=True)
+class _Leaf:
+    value: object
+    probe: object
+
+
+def _shared_dataclasses(depth, leaf):
+    """`_Fork`s holding one value twice, `depth` times over (``v = _Fork(v,
+    v)``) around `leaf`."""
+    value = leaf
+    for _ in range(depth):
+        value = _Fork(value, value)
+    return value
+
+
+def test_same_value_compares_shared_dataclasses_once(monkeypatch):
+    # A dataclass's generated __eq__ compares its fields with their own ==,
+    # remembering nothing: 2 ** depth comparisons of the leaf for a
+    # dataclass holding one value twice at every level. `_same_value`
+    # compares the fields type-strictly instead, each pair once.
+    depth = 30
+    probed = [0]
+
+    def build(value):
+        return _shared_dataclasses(depth, _Leaf(value, _Probe(probed, 20 * depth)))
+
+    _counting_same(monkeypatch, 20 * depth)
+    assert _same_value(build(1), build(1))
+    assert not _same_value(build(1), build(True))
+    assert probed[0] <= 2
+
+
+@dataclasses.dataclass(frozen=True)
+class _NeverEqual:
+    value: object
+
+    def __eq__(self, other):
+        return False
+
+    __hash__ = object.__hash__
+
+
+@dataclasses.dataclass(frozen=True)
+class _EqualParent:
+    first: object
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class _InheritedEqualChild(_EqualParent):
+    second: object = 0
+
+
+def test_a_dataclass_with_an_equality_of_its_own_is_still_compared_by_it():
+    assert _NeverEqual(1) != _NeverEqual(1)
+    assert not _same_value(_NeverEqual(1), _NeverEqual(1))
+
+
+def test_a_dataclass_inheriting_a_generated_equality_is_compared_by_its_fields():
+    # `eq=False` keeps the parent's generated __eq__, which compares the
+    # parent's fields only: `_same_value` compares every field instead.
+    assert _InheritedEqualChild(1, 2) == _InheritedEqualChild(1, 3)
+    assert _same_value(_InheritedEqualChild(1, 2), _InheritedEqualChild(1, 2))
+    assert not _same_value(_InheritedEqualChild(1, 1), _InheritedEqualChild(1, True))
+    assert not _same_value(_InheritedEqualChild(1, 2), _InheritedEqualChild(True, 2))
+
+
+_NAN = float("nan")
+
+
+def test_a_nan_below_a_dataclass_is_compared_by_its_generated_equality():
+    # A NaN built again is the same type-strictly but not equal by ``==``:
+    # a dataclass holding one is still compared by its generated __eq__,
+    # also when the pair holding the NaN was compared before, elsewhere.
+    old, new = (float("nan"),), (float("nan"),)
+    assert not _same_value(_FrozenGuard(old), _FrozenGuard(new))
+    assert _same_value(old, new)
+    assert not _same_value((old, _FrozenGuard(old)), (new, _FrozenGuard(new)))
+    # One NaN object in both is equal inside a tuple (``is`` first); as a
+    # field, as its generated __eq__ answers (3.13 compares a field with
+    # ``==`` alone, 3.11 and 3.12 inside a tuple).
+    assert _same_value(_FrozenGuard((_NAN,)), _FrozenGuard((_NAN,)))
+    equal = _FrozenGuard(_NAN) == _FrozenGuard(_NAN)
+    assert _same_value(_FrozenGuard(_NAN), _FrozenGuard(_NAN)) is equal
+    assert _same_value((_NAN, _FrozenGuard(_NAN)), (_NAN, _FrozenGuard(_NAN))) is equal
+
+
+@dataclasses.dataclass(frozen=True)
+class _AnsweringOtherwise:
+    """A dataclass whose attribute reads answer another value than it
+    holds: a NaN built afresh, which its generated __eq__ reads."""
+
+    value: object
+
+    def __getattribute__(self, name):
+        if name == "value":
+            return float("nan")
+        return object.__getattribute__(self, name)
+
+
+def test_a_dataclass_hooking_attribute_reads_is_compared_by_its_equality():
+    assert _AnsweringOtherwise(1) != _AnsweringOtherwise(1)
+    assert not _same_value(_AnsweringOtherwise(1), _AnsweringOtherwise(1))
+
+
 def _partial_factory(value):
     return collections.defaultdict(functools.partial(int, value))
 

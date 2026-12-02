@@ -434,7 +434,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   field, `compare=False` ones too, its instance state, `vars()` and
   `__slots__` values, so an attribute set from an `InitVar` counts, and the
   instance equal by its own `==`: one with `eq=False` built again is not the
-  same). Instance state counts whatever it holds: a
+  same; an `__eq__` that `dataclasses` generated is not called, the fields
+  it compares being compared type-strictly instead, except where a field
+  it compares is unset (it raises), a NaN is found within (it may not call
+  one equal to itself) or a class of the dataclass's MRO defines its own
+  `__getattribute__`, `__getattr__` or `__class__`). Instance state counts
+  whatever it holds: a
   `functools.cached_property` populated on one instance and not on the other
   (or populated with values not the same), or a function built in
   `__post_init__`, makes a value built again not the same, and a version
@@ -469,9 +474,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   one comparison a pair of values found the same is not compared again, so
   nested and shared values (a dataclass, whose instance state holds its
   fields again; a tuple holding one value twice at every level) cost one
-  comparison per distinct pair, besides what their own `==` costs (a
-  dataclass's, follow-up `same-value-own-eq-cost`). A value of a class
-  defined again (an `IntEnum` member or a `namedtuple` whose class a
+  comparison per distinct pair, besides the cost of a value's own `==`
+  where it is called (follow-up `same-value-own-eq-cost`). A value of a
+  class defined again (an `IntEnum` member or a `namedtuple` whose class a
   URLconf module executed again defines) is not the same, since its class
   is new. A NaN built again (a distinct `float("nan")` of the same
   sign), directly or inside a plain

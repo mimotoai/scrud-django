@@ -354,12 +354,24 @@ _PROXIED = frozenset(
 )
 
 
-# The pairs of values `_same_value` found the same within its outermost call
-# under way in this context (thread or task), by their ids, holding both
-# values; ``None`` outside a call. Only completed comparisons that answered
-# the same are remembered.
-_SAME_PAIRS: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
-    "_SAME_PAIRS", default=None
+class _Comparison:
+    """What one outermost `_same_value` call remembers: `pairs`, the pairs
+    of values it found the same (completed comparisons only), by their ids,
+    each holding both values (no id is reused while remembered) and whether
+    a NaN was matched within it; and `nans`, how many NaNs it has matched
+    (`_matched_nan`)."""
+
+    __slots__ = ("pairs", "nans")
+
+    def __init__(self):
+        self.pairs = {}
+        self.nans = 0
+
+
+# The `_Comparison` of the outermost `_same_value` call under way in this
+# context (thread or task), else ``None``.
+_COMPARISON: contextvars.ContextVar[_Comparison | None] = contextvars.ContextVar(
+    "_COMPARISON", default=None
 )
 
 
@@ -393,24 +405,36 @@ def _same_value(old, new) -> bool:
     state its ``__eq__`` does not read (follow-up
     ``same-value-equality-fallback``).
 
+    A dataclass whose ``__eq__`` is the one ``dataclasses`` generated
+    (`_generated_equality`) is compared by its fields and instance state
+    without it: its fields' own ``==``, which it calls, remembers nothing
+    and costs exponential time on shared values. Its answer is kept where
+    the type-strict comparison may not give it: a field it compares unset
+    is not the same (its ``==`` raises), and where a NaN is matched within
+    (`_matched_nan`; ``==`` does not call a NaN equal to itself) it is
+    still called. A class's own ``__eq__`` of any other kind is called.
+
     Within one call, a pair of values found the same is not compared again
-    (`_SAME_PAIRS`), so nested and shared values (a dataclass's fields and
+    (`_Comparison`), so nested and shared values (a dataclass's fields and
     its instance state, which hold the same values; a tuple holding one
     value twice) are compared once per distinct pair, not once per path to
-    it; the cost of the values' own ``==``, which it also calls (a
-    dataclass's), is theirs (follow-up ``same-value-own-eq-cost``). A pair
-    still being compared is not taken as the same, so two distinct values
-    each referring to itself stay not the same."""
-    pairs = _SAME_PAIRS.get()
-    if pairs is None:  # the outermost call: it remembers for the nested ones
-        token = _SAME_PAIRS.set({})
+    it; the cost of an own ``==`` it calls is the value's (follow-up
+    ``same-value-own-eq-cost``). A pair still being compared is not taken
+    as the same, so two distinct values each referring to itself stay not
+    the same."""
+    comparison = _COMPARISON.get()
+    if comparison is None:  # the outermost call: it remembers for the nested
+        token = _COMPARISON.set(_Comparison())
         try:
             return _same_value(old, new)
         finally:
-            _SAME_PAIRS.reset(token)
+            _COMPARISON.reset(token)
     key = (id(old), id(new))
-    if key in pairs:
+    found = comparison.pairs.get(key)
+    if found is not None:
+        comparison.nans += found[2]  # the NaNs matched within it count again
         return True
+    nans = comparison.nans
     try:
         same = _same(old, new)
     except Exception:  # an exotic __eq__, a value referring to itself
@@ -418,12 +442,14 @@ def _same_value(old, new) -> bool:
     if same:
         # Both values are held until the outermost call returns, so that
         # neither id is reused (by a value built on the fly) while remembered.
-        pairs[key] = (old, new)
+        comparison.pairs[key] = (old, new, comparison.nans > nans)
     return same
 
 
 def _same(old, new) -> bool:
     if old is new:
+        if _is_nan(old):
+            _matched_nan()
         return True
     if type(old) is not type(new):
         return False
@@ -437,22 +463,102 @@ def _same(old, new) -> bool:
         )
     dataclass = dataclasses.is_dataclass(cls) and not issubclass(cls, type)
     subclass = issubclass(cls, (*_STRUCTURAL, SimpleNamespace)) and cls not in _EXACT
+    generated = dataclass and not subclass and _generated_equality(cls)
+    nans = _nans_matched()
     if dataclass or subclass:
-        # Its own equality, every field, then its instance state (below).
-        if not _equal(old, new):
+        # Its own equality (but a generated one), every field, then its
+        # instance state (below).
+        if not generated and not _equal(old, new):
             return False
-        if dataclass and not all(
-            _same_value(_field(old, f.name), _field(new, f.name))
-            for f in dataclasses.fields(old)
-        ):
+        if dataclass and not _same_fields(old, new, generated=generated):
             return False
     if dataclass or subclass or issubclass(cls, _STATEFUL):
         if not _same_state(old, new):
             return False
+        if generated and _nans_matched() > nans and not _equal(old, new):
+            return False  # a NaN within, which its generated == may refuse
         if not issubclass(cls, _STRUCTURAL):
             return True
         # A subclass of a structural type: what its base type holds too.
-    return _same_held(old, new)
+    same = _same_held(old, new)
+    if same and _is_nan(old):
+        _matched_nan()
+    return same
+
+
+def _same_fields(old, new, *, generated) -> bool:
+    """Whether two dataclasses' fields, every one (``compare=False`` ones
+    too), are the same type-strictly. When their generated ``__eq__`` is
+    not called (`generated`), a field it compares unset in either is not
+    the same, as that ``__eq__`` raises reading it."""
+    for f in dataclasses.fields(old):
+        old_value, new_value = _field(old, f.name), _field(new, f.name)
+        if generated and f.compare and (old_value is _EMPTY or new_value is _EMPTY):
+            return False
+        if not _same_value(old_value, new_value):
+            return False
+    return True
+
+
+# Class attributes through which a class answers attribute reads (the ones
+# a generated ``__eq__`` makes) otherwise than from its instance state.
+_ATTRIBUTE_HOOKS = ("__getattribute__", "__getattr__", "__class__")
+
+
+def _generated_equality(cls) -> bool:
+    """Whether the ``__eq__`` that applies to `cls` is the one
+    ``dataclasses`` generated, read past any metaclass: that of the first
+    class of its MRO defining ``__eq__`` itself, when that class has its
+    own ``__dataclass_params__`` with ``eq`` true and the ``__eq__`` is a
+    plain function named ``<that class's __qualname__>.__eq__`` whose code
+    was executed from a string (as ``dataclasses`` builds its methods on
+    3.11 to 3.13). Not when a class of its MRO (but ``object``) defines a
+    ``__getattribute__``, ``__getattr__`` or ``__class__`` of its own: the
+    values that ``__eq__`` reads may then not be the fields'."""
+    mro = _CLASS_MRO(cls)
+    for base in mro:
+        if base is not object and any(
+            name in _CLASS_DICT(base) for name in _ATTRIBUTE_HOOKS
+        ):
+            return False
+    for base in mro:
+        attributes = _CLASS_DICT(base)
+        if "__eq__" in attributes:
+            found = attributes["__eq__"]
+            params = attributes.get("__dataclass_params__")
+            return (
+                params is not None
+                and getattr(params, "eq", False) is True
+                and type(found) is FunctionType
+                and found.__qualname__ == f"{_CLASS_QUALNAME(base)}.__eq__"
+                and found.__code__.co_filename == "<string>"
+            )
+    return False
+
+
+def _is_nan(value) -> bool:
+    """Whether `value` is a ``float``, ``complex`` or ``Decimal`` NaN (read
+    through its base type), which ``==`` does not call equal to itself."""
+    cls = type(value)
+    if issubclass(cls, float):
+        return float.__ne__(value, value) is True
+    if issubclass(cls, complex):
+        return complex.__ne__(value, value) is True
+    if issubclass(cls, decimal.Decimal):
+        return decimal.Decimal.is_nan(value)
+    return False
+
+
+def _matched_nan() -> None:
+    """Count a NaN the comparison under way found the same (`_Comparison`)."""
+    comparison = _COMPARISON.get()
+    if comparison is not None:
+        comparison.nans += 1
+
+
+def _nans_matched() -> int:
+    comparison = _COMPARISON.get()
+    return 0 if comparison is None else comparison.nans
 
 
 def _same_held(old, new) -> bool:
@@ -530,6 +636,7 @@ _UNREADABLE = object()
 _CLASS_DICT = type.__dict__["__dict__"].__get__
 _CLASS_MRO = type.__dict__["__mro__"].__get__
 _CLASS_NAME = type.__dict__["__name__"].__get__
+_CLASS_QUALNAME = type.__dict__["__qualname__"].__get__
 _DICT_OFFSET = type.__dict__["__dictoffset__"].__get__
 _STATE_DESCRIPTORS = (GetSetDescriptorType, MemberDescriptorType)
 # Built-in classes whose own member descriptors hold what `_same_value`
