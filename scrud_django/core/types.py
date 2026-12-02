@@ -28,12 +28,15 @@ the core's checks are complete for it (``ui_authorization="core"``).
 import collections
 import dataclasses
 import decimal
+import functools
+import gc
 import importlib
 import logging
+import struct
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Protocol
 
 from django.conf import settings
@@ -310,121 +313,222 @@ def _cells(hook):
     return cells
 
 
-# The containers `_same_value` looks inside, and those of them whose
-# equality it reads all of (a subclass of one is also compared by its own
-# ``==``, which may read state of its own).
-_CONTAINERS = (
+# The types `_same_value` compares by what they hold, read through the base
+# type; a subclass of one (or of ``SimpleNamespace``) is also compared by
+# its own ``==`` and its instance state.
+_STRUCTURAL = (
     tuple,
     list,
     frozenset,
     set,
     dict,
-    MappingProxyType,
     collections.deque,
     collections.ChainMap,
-    range,
-    slice,
+    float,
+    complex,
+    decimal.Decimal,
+    int,
+    str,
+    bytes,
 )
-_BASE_CONTAINERS = frozenset(_CONTAINERS) | {collections.defaultdict}
+# The classes compared without their own ``==`` or instance state.
+_EXACT = frozenset(_STRUCTURAL) | {bool, collections.defaultdict, SimpleNamespace}
+# The classes of mapping a mapping proxy is compared over.
+_PROXIED = frozenset(
+    {dict, collections.OrderedDict, collections.defaultdict, collections.ChainMap}
+)
 
 
 def _same_value(old, new) -> bool:
     """Whether two values are the same, compared type-strictly: ``1`` is not
     ``True``, ``0`` is not ``0.0``, ``-0.0`` is not ``0.0``, a ``frozenset``
-    is not a ``set`` (``==`` says they are equal), at any depth of a tuple,
-    list, set, dict (whose keys are compared type-strictly too), mapping
-    proxy (compared by the ``copy()`` of the mapping each wraps when both
-    copies are a ``dict``, of any subclass, or a ``ChainMap``: a
-    ``defaultdict``'s factory and an ``OrderedDict``'s order count, as far
-    as the wrapped class's ``copy()`` keeps its type, ``dict.copy``
-    returning a plain ``dict``; otherwise, a ``copy()`` raising or
-    missing included, by its items as a ``dict``), ``defaultdict`` (and
-    its ``default_factory``), ``deque`` (and its ``maxlen``),
-    ``ChainMap``, ``range``, ``slice`` or dataclass instance. A dataclass
-    instance is the same only when it is equal by its own ``==`` and
-    every field (``compare=False`` ones too) is the same: one with
-    ``eq=False``, or an ``__eq__`` of its own that is identity, built
-    again is not the same, whatever its fields hold. A
-    subclass of one of those containers (a ``namedtuple``, a dataclass
-    subclassing ``dict``) is also compared by its own ``==``, which may
-    read state of its own. An ``==`` that raises means not the same. A
-    ``Decimal`` is compared by sign, digits and exponent (``Decimal("-0")``
-    is not ``Decimal("0")``, ``Decimal("1.0")`` is not ``Decimal("1")``)
-    and a ``complex`` by its two parts as floats. Equal NaNs are the same
-    directly or inside a tuple, list, ``deque`` or ``slice``, but not
-    inside a subclass of a tuple or list, as a dataclass field, a set
-    element, a dict key or a value of a dict, mapping proxy,
-    ``defaultdict`` or ``ChainMap`` (those are checked by ``==`` first,
-    and distinct NaN objects are unequal), so a value holding a NaN in one
-    of those is not the same (fail closed). Any other value, a plain class
-    with its own ``__eq__`` for one, is compared with ``==``, so ``1``
-    against ``True`` inside it is not caught, nor is state its ``__eq__``
-    does not read (a dataclass's attribute that is not a field). A value
-    of a class defined again (an ``IntEnum`` member or a ``namedtuple``
-    whose class is defined in a URLconf module executed again) is not the
-    same, since the class is new (``type(old) is not type(new)``)."""
+    is not a ``set`` (``==`` says they are equal). It raises nothing: an
+    exception while comparing (an ``==`` that raises, a value that refers
+    to itself, a ``RecursionError``) means not the same.
+
+    Values of two types are not the same, so neither is a value of a class
+    defined again (an ``IntEnum`` member or a ``namedtuple`` whose class a
+    URLconf module executed again defines: the class is new). At any depth
+    of what it looks inside: a tuple, list or ``deque`` (and its
+    ``maxlen``) is compared item by item; a set by its elements and a dict
+    by its keys and values, from both sides (as many, and each element or
+    key of either has a type-strict partner in the other, so a loose
+    ``==``, a ``Counter``'s ignoring zero counts, hides none); a plain
+    dict's order is not compared, an ``OrderedDict``'s is (by its own
+    ``==``); a ``defaultdict``'s factory as a hook is (`_same_hook_code`: a
+    lambda built again is the same, another lambda is not), or two
+    ``functools.partial`` objects of one type by their functions so, their
+    arguments, keywords and attributes; a ``ChainMap`` by its maps; a
+    ``range`` or ``slice`` by its start, stop and step; a mapping proxy by
+    the mapping it wraps (its one referent, ``gc.get_referents``) when both
+    are of one class among ``dict``, ``OrderedDict``, ``defaultdict`` and
+    ``ChainMap`` exactly, and otherwise it is not the same (a proxy over a
+    ``UserDict``, a dict subclass or another ``Mapping``, even built again
+    alike: fail closed); a ``types.SimpleNamespace`` by its ``__dict__``.
+    A ``float`` is compared by its IEEE 754 bytes (a NaN built again is the
+    same; a NaN's sign counts, as ``-0.0``'s does) and a ``complex`` by its
+    two parts so; a ``Decimal`` by sign, digits and exponent
+    (``Decimal("-0")`` is not ``Decimal("0")``, ``Decimal("1.0")`` is not
+    ``Decimal("1")``); an ``int``, ``str`` or ``bytes`` by its value.
+
+    A dataclass instance is the same only when it is equal by its own
+    ``==``, every field (``compare=False`` ones too) is the same, and so is
+    its instance state (its ``vars()`` and its ``__slots__`` values, so an
+    attribute set from an ``InitVar`` counts): one with ``eq=False``, or
+    an ``__eq__`` of its own that is identity, built again is not the same.
+    A subclass of one of the types above (a ``namedtuple``, a ``Counter``,
+    a ``float`` subclass) is compared by its own ``==``, by its instance
+    state so, and by what its base type holds, read through the base type
+    (not through methods of its own, its ``__iter__`` or ``items``).
+
+    Distinct NaNs of equal bits are the same except where an ``==``
+    compares them: as a set element or a dict key (found by hash and
+    ``==``), or where a value's own ``==`` reads them (a dataclass field,
+    an item of a tuple or list subclass); there a value holding one is not
+    the same (fail closed). Any other value, a plain class with its own
+    ``__eq__`` for one, is compared with ``==``, so ``1`` against ``True``
+    inside it is not caught, nor is state its ``__eq__`` does not read."""
+    try:
+        return _same(old, new)
+    except Exception:  # an exotic __eq__, a value referring to itself
+        return False
+
+
+def _same(old, new) -> bool:
     if old is new:
         return True
     if type(old) is not type(new):
         return False
-    if dataclasses.is_dataclass(old) and not isinstance(old, type):
-        if not (
-            _equal(old, new)
-            and all(
-                _same_value(getattr(old, f.name, _EMPTY), getattr(new, f.name, _EMPTY))
-                for f in dataclasses.fields(old)
-            )
-        ):
-            return False
-        if not isinstance(old, _CONTAINERS):
-            return True
-        # A dataclass that is also a container: what it holds too, below.
-    if (
-        isinstance(old, _CONTAINERS)
-        and type(old) not in _BASE_CONTAINERS
-        and not _equal(old, new)
-    ):
-        # A subclass's state of its own is compared by its own equality.
-        return False
-    if isinstance(old, tuple | list):
-        return _same_items(old, new)
-    if isinstance(old, frozenset | set):
-        if old != new:
-            return False
-        partners = {x: x for x in new}
-        return all(_same_value(x, partners.get(x, _EMPTY)) for x in old)
-    if isinstance(old, dict):
-        return _same_dict(old, new) and (
-            not isinstance(old, collections.defaultdict)
-            or _same_value(old.default_factory, new.default_factory)
-        )
     if isinstance(old, MappingProxyType):
-        # The wrapped mappings' copies when both are dicts (a defaultdict's
-        # factory, an OrderedDict's order) or ChainMaps; else the items.
-        try:
-            old_copy, new_copy = old.copy(), new.copy()
-        except Exception:
-            old_copy = new_copy = None
-        if all(
-            isinstance(x, dict | collections.ChainMap) for x in (old_copy, new_copy)
+        old_mapping, new_mapping = _proxied(old), _proxied(new)
+        return (
+            type(old_mapping) is type(new_mapping)
+            and type(old_mapping) in _PROXIED
+            and _same_value(old_mapping, new_mapping)
+        )
+    dataclass = dataclasses.is_dataclass(old) and not isinstance(old, type)
+    subclass = (
+        isinstance(old, (*_STRUCTURAL, SimpleNamespace)) and type(old) not in _EXACT
+    )
+    if dataclass or subclass:
+        # Its own equality, every field, then its instance state (below).
+        if not _equal(old, new):
+            return False
+        if dataclass and not all(
+            _same_value(getattr(old, f.name, _EMPTY), getattr(new, f.name, _EMPTY))
+            for f in dataclasses.fields(old)
         ):
-            return _same_value(old_copy, new_copy)
-        return _same_dict(dict(old), dict(new))
+            return False
+    if dataclass or subclass or isinstance(old, SimpleNamespace):
+        if not _same_state(old, new):
+            return False
+        if not isinstance(old, _STRUCTURAL):
+            return True
+        # A subclass of a structural type: what its base type holds too.
+    return _same_held(old, new)
+
+
+def _same_held(old, new) -> bool:
+    """Whether two values of one type hold the same, read through their
+    base type (never a subclass's own ``__iter__``, ``items``, ...)."""
+    if isinstance(old, tuple):
+        return _same_items(tuple(tuple.__iter__(old)), tuple(tuple.__iter__(new)))
+    if isinstance(old, list):
+        return _same_items(list(list.__iter__(old)), list(list.__iter__(new)))
     if isinstance(old, collections.deque):
-        return old.maxlen == new.maxlen and _same_items(list(old), list(new))
+        maxlen, items = collections.deque.maxlen.__get__, collections.deque.__iter__
+        return maxlen(old) == maxlen(new) and _same_items(
+            list(items(old)), list(items(new))
+        )
+    if isinstance(old, frozenset | set):
+        items = set.__iter__ if isinstance(old, set) else frozenset.__iter__
+        old_items, new_items = list(items(old)), list(items(new))
+        return (
+            len(old_items) == len(new_items)
+            and _partnered(old_items, new_items)
+            and _partnered(new_items, old_items)
+        )
+    if isinstance(old, dict):
+        return _same_entries(list(dict.items(old)), list(dict.items(new))) and (
+            not isinstance(old, collections.defaultdict)
+            or _same_factory(_factory(old), _factory(new))
+        )
     if isinstance(old, collections.ChainMap):
-        return _same_items(old.maps, new.maps)
+        return _same_value(old.maps, new.maps)
     if isinstance(old, range | slice):
         return _same_items(
             (old.start, old.stop, old.step), (new.start, new.stop, new.step)
         )
     if isinstance(old, decimal.Decimal):
-        return old.as_tuple() == new.as_tuple()
+        return decimal.Decimal.as_tuple(old) == decimal.Decimal.as_tuple(new)
     if isinstance(old, complex):
-        return old.real.hex() == new.real.hex() and old.imag.hex() == new.imag.hex()
+        return _complex_bytes(old) == _complex_bytes(new)
     if isinstance(old, float):
-        return old.hex() == new.hex()
+        return struct.pack("<d", old) == struct.pack("<d", new)
+    for base in (int, str, bytes):
+        if isinstance(old, base):
+            return base.__eq__(old, new) is True
     return bool(old == new)
+
+
+def _complex_bytes(value) -> bytes:
+    return struct.pack("<dd", complex.real.__get__(value), complex.imag.__get__(value))
+
+
+def _factory(value):
+    return collections.defaultdict.default_factory.__get__(value)
+
+
+def _proxied(proxy):
+    """The mapping a mapping proxy wraps (its one referent), else
+    ``_EMPTY``."""
+    referents = gc.get_referents(proxy)
+    return referents[0] if len(referents) == 1 else _EMPTY
+
+
+def _same_state(old, new) -> bool:
+    """Whether two objects' instance state is the same: their ``vars()``
+    (when they have a ``__dict__``) and every ``__slots__`` value (an unset
+    slot only against an unset one)."""
+    return _same_value(
+        getattr(old, "__dict__", _EMPTY), getattr(new, "__dict__", _EMPTY)
+    ) and _same_items(_slot_values(old), _slot_values(new))
+
+
+def _slot_values(value) -> list:
+    values = []
+    for cls in type(value).__mro__:
+        slots = cls.__dict__.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            if name in ("__dict__", "__weakref__"):
+                continue
+            owner = cls.__name__.lstrip("_")
+            if name.startswith("__") and not name.endswith("__") and owner:
+                name = f"_{owner}{name}"  # a private slot's mangled name
+            get = getattr(cls.__dict__.get(name), "__get__", None)
+            try:
+                values.append(get(value, cls) if get else getattr(value, name))
+            except AttributeError:  # a slot never set
+                values.append(_EMPTY)
+    return values
+
+
+def _same_factory(old, new) -> bool:
+    """Whether two ``defaultdict`` factories are one: as hooks are
+    (`_same_hook_code`: by name, closure, defaults and code), or two
+    ``functools.partial`` objects of one type by their functions so and
+    their arguments, keywords and attributes (`_same_value`)."""
+    if old is new:
+        return True
+    if isinstance(old, functools.partial) or isinstance(new, functools.partial):
+        return (
+            type(old) is type(new)
+            and _same_factory(old.func, new.func)
+            and _same_value(old.args, new.args)
+            and _same_value(old.keywords, new.keywords)
+            and _same_state(old, new)
+        )
+    return _same_hook_code(old, new)
 
 
 def _equal(old, new) -> bool:
@@ -442,13 +546,24 @@ def _same_items(old, new) -> bool:
     )
 
 
-def _same_dict(old, new) -> bool:
-    if old != new:
-        return False
-    partners = {k: k for k in new}
-    return all(
-        _same_value(k, partners.get(k, _EMPTY)) and _same_value(v, new[k])
-        for k, v in old.items()
+def _partnered(values, others) -> bool:
+    """Whether each of `values` has a type-strict partner among `others`
+    (found by hash and ``==``)."""
+    partners = {other: other for other in others}
+    return all(_same_value(value, partners.get(value, _EMPTY)) for value in values)
+
+
+def _same_entries(old, new) -> bool:
+    """Whether two dicts' ``(key, value)`` entries are the same: as many,
+    each key of either with a type-strict partner in the other, holding
+    the same value."""
+    old_keys, new_keys = [key for key, _ in old], [key for key, _ in new]
+    new_values = dict(new)
+    return (
+        len(old) == len(new)
+        and _partnered(old_keys, new_keys)
+        and _partnered(new_keys, old_keys)
+        and all(_same_value(value, new_values[key]) for key, value in old)
     )
 
 

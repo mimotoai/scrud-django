@@ -2073,24 +2073,26 @@ class _PlainMapping(collections.abc.Mapping):
         return len(self._items)
 
 
-def test_a_proxy_over_a_mapping_copied_as_another_type_compares_its_items():
-    # `UserDict.copy()` is a UserDict, which `_same_value` does not look
-    # inside: the proxy's items are compared type-strictly instead.
+def test_a_proxy_over_a_mapping_of_another_class_is_not_the_same():
+    # A `UserDict`, which `_same_value` does not look inside: not the same,
+    # even built again alike (fail closed; it was compared by its items).
     old = types_module.MappingProxyType(collections.UserDict(a=1))
     new = types_module.MappingProxyType(collections.UserDict(a=True))
     assert not _same_value(old, new)
     assert not _same_value(new, old)
-    assert _same_value(
+    assert not _same_value(
         old, types_module.MappingProxyType(collections.UserDict(a=int("1")))
     )
 
 
-def test_a_proxy_over_a_mapping_without_copy_built_again_is_the_same():
+def test_a_proxy_over_a_mapping_without_copy_built_again_is_not_the_same():
     def build(value):
         return types_module.MappingProxyType(_PlainMapping(a=value))
 
-    assert _same_value(build(int("1000")), build(int("1000")))
-    assert _same_hook_values(
+    # Fail closed: a custom `Mapping` is not looked inside (it was compared
+    # by its items).
+    assert not _same_value(build(int("1000")), build(int("1000")))
+    assert not _same_hook_values(
         _closing_over(build(int("1000"))), _closing_over(build(int("1000")))
     )
     assert not _same_value(build(1), build(True))
@@ -2123,6 +2125,439 @@ def test_a_version_built_again_with_a_guard_of_other_hidden_state_is_refused():
         assert guard(None, None, None, None) is True
     finally:
         _reset_version(label)
+
+
+def _strict_guard_version(iri, slug, label, *guards):
+    """Builds the version `label` serving the stored type `iri` with
+    `guards` as its checks, as a URLconf imported again builds it."""
+    spec = registration.json_resource_type_spec(iri, slug, checks=guards)
+    return scrud_django.ninja.api(label=label, types=[spec], ui_types=False)
+
+
+class _LooseSet(frozenset):
+    """A set whose ``==`` ignores its empty strings, as `Counter`'s ignores
+    zero counts."""
+
+    def __eq__(self, other):
+        return {x for x in self if x} == {x for x in other if x}
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = frozenset.__hash__
+
+
+class _HidingList(list):
+    """A list that iterates as empty and calls every one of its kind equal."""
+
+    __hash__ = None
+
+    def __iter__(self):
+        return iter(())
+
+    def __eq__(self, other):
+        return isinstance(other, _HidingList)
+
+    def __ne__(self, other):
+        return not self == other
+
+
+class _HidingDict(dict):
+    """A dict whose ``items`` are empty and ``==`` calls every one of its
+    kind equal."""
+
+    def items(self):
+        return {}.items()
+
+    def __eq__(self, other):
+        return isinstance(other, _HidingDict)
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = None
+
+
+def _counter(**extra):
+    return collections.Counter(admin=1, **extra)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (_counter(), _counter(**{"/public/": 0})),
+        (
+            types_module.MappingProxyType(_counter()),
+            types_module.MappingProxyType(_counter(**{"/public/": 0})),
+        ),
+        (_LooseSet({"admin"}), _LooseSet({"admin", ""})),
+        (_HidingList([1]), _HidingList([True])),
+        (_HidingDict(a=1), _HidingDict(a=True)),
+    ],
+    ids=["counter", "counter-proxy", "loose-set", "hiding-list", "hiding-dict"],
+)
+def test_a_loose_equality_does_not_hide_a_key_or_element(old, new):
+    assert old == new  # the value's own equality: the trap
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_equal_counters_built_again_are_the_same():
+    assert _same_value(_counter(**{"/public/": 0}), _counter(**{"/public/": 0}))
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_closing_over_a_loose_counter_is_refused():
+    iri, slug, label = "tests://CounterGuard", "counter-guards", "counter-guard"
+
+    def guard_of(grants):
+        return lambda r, t, b, c: c in grants
+
+    try:
+        _strict_guard_version(iri, slug, label, guard_of(_counter()))
+        with pytest.raises(ImproperlyConfigured):
+            _strict_guard_version(
+                iri, slug, label, guard_of(_counter(**{"/public/": 0}))
+            )
+        (guard,) = type_options(iri, label=label).checks
+        assert guard(None, None, None, "/public/") is False
+        _strict_guard_version(iri, slug, label, guard_of(_counter()))
+    finally:
+        _reset_version(label)
+
+
+def test_sets_of_other_elements_are_not_the_same():
+    assert not _same_value(frozenset({1}), frozenset({1, 2}))
+    assert not _same_value(frozenset({1, 2}), frozenset({1}))
+    assert not _same_value({1}, {1, 2})
+
+
+class _MissingIsTrue(dict):
+    def __missing__(self, key):
+        return True
+
+
+class _UserDictMissingIsTrue(collections.UserDict):
+    def __missing__(self, key):
+        return True
+
+
+class _CopiesEmpty(_PlainMapping):
+    def copy(self):
+        return {}
+
+
+def _proxy_of(mapping):
+    return types_module.MappingProxyType(mapping)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (_proxy_of(_UserDictMissingIsTrue(a=1)), _proxy_of({"a": 1})),
+        (_proxy_of(_CopiesEmpty(a=1)), _proxy_of(_CopiesEmpty(a=2))),
+        (_proxy_of(_MissingIsTrue(a=1)), _proxy_of({"a": 1})),
+        (
+            _proxy_of(collections.ChainMap(collections.defaultdict(lambda: True))),
+            _proxy_of(collections.ChainMap({})),
+        ),
+        (
+            _proxy_of(collections.ChainMap(_MissingIsTrue())),
+            _proxy_of(collections.ChainMap({})),
+        ),
+    ],
+    ids=[
+        "userdict-missing",
+        "copies-empty",
+        "dict-missing",
+        "chainmap",
+        "chainmap-sub",
+    ],
+)
+def test_a_proxy_is_compared_only_over_a_mapping_of_a_known_class(old, new):
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def _always_false():
+    return collections.defaultdict(lambda: False, {"a": int("1000")})
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: {"a": int("1000")},
+        lambda: collections.OrderedDict([("a", int("1000")), ("b", 2)]),
+        _always_false,
+        lambda: collections.ChainMap({"a": int("1000")}, _always_false()),
+    ],
+    ids=["dict", "ordered-dict", "defaultdict-lambda", "chainmap"],
+)
+def test_a_proxy_over_a_known_mapping_built_again_is_the_same(build):
+    old, new = _proxy_of(build()), _proxy_of(build())
+    assert _same_value(old, new)
+    assert _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+@dataclasses.dataclass(frozen=True)
+class _InitVarGuard:
+    """A guard with ``==`` (``eq=True``) but no fields: its state is derived
+    from an ``InitVar`` into a private attribute, so ``==`` is ``() == ()``."""
+
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "_allowed", role == "admin")
+
+    def check(self, request, resource_type, body, context):
+        return self._allowed
+
+
+@dataclasses.dataclass(frozen=True)
+class _SlottedInitVarGuard:
+    __slots__ = ("_allowed",)
+    role: dataclasses.InitVar[str]
+
+    def __post_init__(self, role):
+        object.__setattr__(self, "_allowed", role == "admin")
+
+
+def _with_mode(value, mode):
+    value.mode = mode
+    return value
+
+
+class _ModeFloat(float):
+    pass
+
+
+class _ModeComplex(complex):
+    pass
+
+
+class _ModeDecimal(decimal.Decimal):
+    pass
+
+
+class _ModeInt(int):
+    pass
+
+
+class _SlottedFloat(float):
+    __slots__ = ("mode",)
+
+
+class _AnyInt(int):
+    """An int whose ``==`` says every one of its kind is equal."""
+
+    def __eq__(self, other):
+        return isinstance(other, _AnyInt)
+
+    __hash__ = int.__hash__
+
+
+_STATE_NOT_THE_SAME = [
+    (_InitVarGuard("anyone"), _InitVarGuard("admin")),
+    (_SlottedInitVarGuard("anyone"), _SlottedInitVarGuard("admin")),
+    (types_module.SimpleNamespace(a=1), types_module.SimpleNamespace(a=True)),
+    (_with_mode(_ModeFloat(1.5), 1), _with_mode(_ModeFloat(1.5), True)),
+    (_with_mode(_ModeComplex(1.5), 1), _with_mode(_ModeComplex(1.5), True)),
+    (
+        _with_mode(_ModeDecimal("1.5"), 1),
+        _with_mode(_ModeDecimal("1.5"), True),
+    ),
+    (_with_mode(_ModeInt(2), 1), _with_mode(_ModeInt(2), True)),
+    (_with_mode(_SlottedFloat(1.5), 1), _with_mode(_SlottedFloat(1.5), True)),
+    (_AnyInt(1), _AnyInt(2)),
+    (_with_mode(_counter(), 1), _with_mode(_counter(), True)),
+]
+
+
+@pytest.mark.parametrize("old, new", _STATE_NOT_THE_SAME, ids=repr)
+def test_instance_state_its_equality_does_not_read_is_compared(old, new):
+    assert old == new  # its own equality: the trap
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _InitVarGuard("".join(["ad", "min"])),
+        lambda: _SlottedInitVarGuard("admin"),
+        lambda: types_module.SimpleNamespace(a=int("1000"), b=[int("2000")]),
+        lambda: _with_mode(_ModeFloat("1.5"), int("1000")),
+        lambda: _with_mode(_ModeComplex(1.5, -0.0), int("1000")),
+        lambda: _with_mode(_ModeDecimal("1.50"), int("1000")),
+        lambda: _with_mode(_ModeInt("1000"), int("1000")),
+        lambda: _with_mode(_SlottedFloat("1.5"), int("1000")),
+    ],
+    ids=[
+        "initvar",
+        "slotted-initvar",
+        "namespace",
+        "float",
+        "complex",
+        "decimal",
+        "int",
+        "slotted-float",
+    ],
+)
+def test_instance_state_built_again_alike_is_the_same(build):
+    old, new = build(), build()
+    assert old is not new
+    assert _same_value(old, new)
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_with_a_guard_of_other_initvar_state_is_refused():
+    iri, slug, label = "tests://InitVarGuard", "initvar-guards", "initvar-guard"
+    try:
+        _strict_guard_version(iri, slug, label, _InitVarGuard("admin").check)
+        with pytest.raises(ImproperlyConfigured):
+            _strict_guard_version(iri, slug, label, _InitVarGuard("anyone").check)
+        (guard,) = type_options(iri, label=label).checks
+        assert guard(None, None, None, None) is True
+        # A new, equal instance is the same version.
+        _strict_guard_version(iri, slug, label, _InitVarGuard("admin").check)
+    finally:
+        _reset_version(label)
+
+
+class _RaisingEquality:
+    __hash__ = object.__hash__
+
+    def __eq__(self, other):
+        raise ValueError("no equality")
+
+
+class _CollidingRaisingEquality(_RaisingEquality):
+    def __hash__(self):
+        return 0
+
+
+def _self_referencing_deque():
+    value = collections.deque()
+    value.append(value)
+    return value
+
+
+def _self_referencing_chain_map():
+    value = collections.ChainMap()
+    value.maps.append(value)
+    return value
+
+
+def _proxy_holding_itself():
+    held = {}
+    proxy = types_module.MappingProxyType(held)
+    held["proxy"] = proxy
+    return proxy
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        _RaisingEquality,
+        lambda: {"a": _RaisingEquality()},
+        lambda: frozenset({_CollidingRaisingEquality()}),
+        _self_referencing_deque,
+        _self_referencing_chain_map,
+        _proxy_holding_itself,
+    ],
+    ids=["eq", "dict", "set", "deque", "chainmap", "proxy"],
+)
+def test_same_value_never_raises_and_a_comparison_that_raises_is_not_the_same(
+    build,
+):
+    assert not _same_value(build(), build())
+
+
+@pytest.mark.django_db
+def test_a_version_built_again_closing_over_a_raising_value_is_refused():
+    iri, slug, label = "tests://RaisingGuard", "raising-guards", "raising-guard"
+    try:
+        _strict_guard_version(iri, slug, label, _closing_over(_RaisingEquality()))
+        with pytest.raises(ImproperlyConfigured):
+            _strict_guard_version(iri, slug, label, _closing_over(_RaisingEquality()))
+    finally:
+        _reset_version(label)
+
+
+class _ExoticHook:
+    """A callable whose attribute lookups raise something other than
+    ``AttributeError``."""
+
+    def __getattr__(self, name):
+        raise ValueError(name)
+
+    def __call__(self, request, resource_type, body, context):
+        return True
+
+
+def test_a_hook_whose_attributes_raise_is_not_the_same():
+    assert not _same_hook_values(_ExoticHook(), _ExoticHook())
+    assert not types._same_hook_code(_ExoticHook(), _ExoticHook())
+
+
+def _either_lambda(flag):
+    return collections.defaultdict((lambda: True) if flag else (lambda: False))
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        _always_false,
+        lambda: collections.defaultdict(functools.partial(dict, x=int("1000"))),
+        lambda: collections.defaultdict(None, {"a": 1}),
+    ],
+    ids=["lambda", "partial", "none"],
+)
+def test_a_defaultdict_built_again_with_its_factory_is_the_same(build):
+    old, new = build(), build()
+    assert old is not new
+    assert _same_value(old, new)
+    assert _same_hook_values(_closing_over(old), _closing_over(new))
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (_either_lambda(True), _either_lambda(False)),
+        (
+            collections.defaultdict(functools.partial(dict, x=1)),
+            collections.defaultdict(functools.partial(dict, x=True)),
+        ),
+        (
+            collections.defaultdict(functools.partial(dict, x=1)),
+            collections.defaultdict(functools.partial(list, (1,))),
+        ),
+        (collections.defaultdict(None), collections.defaultdict(int)),
+    ],
+    ids=["other-lambda", "partial-keyword", "partial-func", "none"],
+)
+def test_a_defaultdict_with_another_factory_is_not_the_same(old, new):
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
+
+
+def test_a_plain_dicts_order_is_not_compared():
+    assert _same_value({"x": 1, "y": 2}, {"y": 2, "x": 1})
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (float("nan"), -float("nan")),
+        (complex(float("nan"), 0.0), complex(-float("nan"), 0.0)),
+        (complex(0.0, float("nan")), complex(0.0, -float("nan"))),
+        ((float("nan"),), (-float("nan"),)),
+    ],
+    ids=["float", "complex-real", "complex-imag", "tuple"],
+)
+def test_a_nans_sign_counts(old, new):
+    assert not _same_value(old, new)
+    assert not _same_value(new, old)
 
 
 def _named_spec(iri, slug, required, **hooks):

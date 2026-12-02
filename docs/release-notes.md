@@ -421,32 +421,47 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `==` (and so is a bound hook's object, which 0.18.0 did not compare,
   above): `1` is not `True`, `0` is not `0.0`, `-0.0` is not `0.0`, a
   `frozenset` is not a `set`, directly and at any depth of a tuple, list,
-  set, dict (its keys too), mapping proxy, `defaultdict` (and its
-  factory), `deque` (and its `maxlen`), `ChainMap`, `range`, `slice` or
-  dataclass instance (every field, `compare=False` ones too, and the
-  instance equal by its own `==`: one with `eq=False` built again is not
-  the same); a `Decimal` is compared by sign, digits and exponent
-  (`Decimal("-0")` is not `Decimal("0")`) and a `complex` by its two
-  parts; a subclass of one of those containers (a `namedtuple`) is also
-  compared by its own `==`; and a value of a class defined again (an
-  `IntEnum` member or a `namedtuple` whose class a URLconf module executed
-  again defines) is not the same, since its class is new. A NaN built
-  again (a distinct `float("nan")`), directly or inside a plain tuple or
-  list, a `deque` or a `slice`, is now the same, where `==` said it
-  differed. In 0.18.0 this comparison only decided whether an unversioned
-  registration replacing a type's hooks under the same slug logged its
-  WARNING: that WARNING now also fires for values only `==` called equal
-  (and no longer for such a NaN); what is registered is unchanged. Where
-  this release requires hooks to be the same, the comparison is
-  type-strict and a difference is refused: a version's hooks for a stored
-  type against its unversioned registration's, a version registering a
-  type again, the one-representation check wherever a version registers
-  the type (Breaking changes: "A stored type has one representation in the
-  process", whose document functions, `schema_func` and the like, are
-  compared this way between unversioned registrations too) and a version
-  governing a model again (its `state_of` and `contexts_for`). Two
-  unversioned registrations under different slugs still need the very same
-  hook objects, as in 0.18.0.
+  set, dict, `defaultdict` (and its factory, compared as a hook is: a lambda
+  or `functools.partial` built again is the same, another lambda is not),
+  `deque` (and its `maxlen`), `ChainMap`, `range`, `slice`,
+  `types.SimpleNamespace` (its attributes) or dataclass instance (every
+  field, `compare=False` ones too, its instance state, `vars()` and
+  `__slots__` values, so an attribute set from an `InitVar` counts, and the
+  instance equal by its own `==`: one with `eq=False` built again is not the
+  same). A set's elements and a dict's keys are compared from both sides, so
+  a loose `==` (a `Counter`'s, which ignores zero counts) does not hide one;
+  a plain dict's order is not compared, an `OrderedDict`'s is. A mapping
+  proxy is compared by the mapping it wraps when that is a `dict`,
+  `OrderedDict`, `defaultdict` or `ChainMap` exactly, the same class in
+  both; a proxy over any other mapping (a `UserDict`, a dict subclass, a
+  `Mapping` of the app's own) is not the same, even built again alike (fail
+  closed: such a mapping may answer a missing key, or copy itself, in ways
+  its items do not show), so a version whose hook closes over one cannot be
+  built twice. A `float` is compared by its IEEE 754 bytes (a NaN's sign
+  counts, as `-0.0`'s does) and a `complex` by its two parts so; a `Decimal`
+  by sign, digits and exponent (`Decimal("-0")` is not `Decimal("0")`). A
+  subclass of one of those types (a `namedtuple`, a `Counter`, a `float` or
+  `int` subclass) is also compared by its own `==` and by its instance
+  state, and what it holds is read through its base type. A comparison that
+  raises, or a value referring to itself, is not the same. A value of a
+  class defined again (an `IntEnum` member or a `namedtuple` whose class a
+  URLconf module executed again defines) is not the same, since its class is
+  new. A NaN built again (a distinct `float("nan")` of the same sign),
+  directly or inside a plain tuple, list, `deque`, `slice` or as a dict's
+  value, is now the same, where `==` said it differed. In 0.18.0 this
+  comparison only decided whether an unversioned registration replacing a
+  type's hooks under the same slug logged its WARNING: that WARNING now also
+  fires for values only `==` called equal (and no longer for such a NaN);
+  what is registered is unchanged. Where this release requires hooks to be
+  the same, the comparison is type-strict and a difference is refused: a
+  version's hooks for a stored type against its unversioned registration's,
+  a version registering a type again, the one-representation check wherever
+  a version registers the type (Breaking changes: "A stored type has one
+  representation in the process", whose document functions, `schema_func`
+  and the like, are compared this way between unversioned registrations too)
+  and a version governing a model again (its `state_of` and `contexts_for`).
+  Two unversioned registrations under different slugs still need the very
+  same hook objects, as in 0.18.0.
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).
