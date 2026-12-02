@@ -407,7 +407,10 @@ def _same_value(old, new) -> bool:
     it wraps, read from its instance dict and set up first through its
     class's ``_setup`` if it is not yet (`_lazy_wrapped`), by its instance
     state but its setup function, and by its own ``==`` when a class of
-    its MRO but Django's defines one (`_same_lazy`). A mapping proxy
+    its MRO but Django's defines one (`_same_lazy`); one whose class
+    redefines how it reads what it wraps (a class of its MRO but Django's
+    defining ``_wrapped``, ``_setupfunc``, ``__getattribute__`` or
+    ``__getattr__``) is the same as no other. A mapping proxy
     is compared by the mapping it wraps, found through CPython's garbage
     collector (`_proxied`): on another implementation no proxy is the
     same.
@@ -521,15 +524,38 @@ _LAZY_EQUALITIES = frozenset({LazyObject, SimpleLazyObject, object})
 # function, which the wrapped value decides (built again, it is another
 # function).
 _LAZY_ENTRIES = frozenset({"_wrapped", "_setupfunc"})
+# The class attributes through which a lazy object's class may make its
+# proxy read something else than its instance dict's ``_wrapped``, the
+# value `_same_lazy` compares (`_redefines_lazy_reads`).
+_LAZY_READS = ("_wrapped", "_setupfunc", "__getattribute__", "__getattr__")
+
+
+def _redefines_lazy_reads(cls) -> bool:
+    """Whether a class of `cls`'s MRO but Django's ``LazyObject`` and
+    ``SimpleLazyObject`` (and ``object``) defines ``_wrapped``,
+    ``_setupfunc``, ``__getattribute__`` or ``__getattr__`` in its own
+    dict: its proxy may then read another value than the one its instance
+    dict wraps (a ``_wrapped`` property calling the setup function afresh,
+    say)."""
+    return any(
+        name in _CLASS_DICT(base)
+        for base in _CLASS_MRO(cls)
+        if base not in _LAZY_EQUALITIES
+        for name in _LAZY_READS
+    )
 
 
 def _same_lazy(old, new) -> bool:
-    """Whether two Django lazy objects of one class are the same: the
-    values they wrap (`_lazy_wrapped`, set up if they are not yet) are the
-    same; so is their instance state (`_same_state`, without the
+    """Whether two distinct Django lazy objects of one class are the same:
+    never when their class redefines how they read what they wrap
+    (`_redefines_lazy_reads`: fail closed, even built again alike); else
+    when the values they wrap (`_lazy_wrapped`, set up if they are not yet)
+    are the same; so is their instance state (`_same_state`, without the
     ``_wrapped`` and ``_setupfunc`` entries of their instance dict); and
     they are equal by their own ``==`` when a class of their MRO but
     Django's ``LazyObject`` and ``SimpleLazyObject`` defines ``__eq__``."""
+    if _redefines_lazy_reads(type(old)):
+        return False
     old_wrapped, new_wrapped = _lazy_wrapped(old), _lazy_wrapped(new)
     if old_wrapped is _EMPTY or new_wrapped is _EMPTY:
         return False

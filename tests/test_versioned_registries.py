@@ -3748,9 +3748,8 @@ def test_lazy_objects_whose_equality_calls_them_equal_are_compared_by_what_they_
     [
         lambda: _lazy_guard("".join(["ad", "min"])),
         lambda: SimpleLazyObject(lambda: (int("1000"), [int("2000")])),
-        lambda: _MisreportingLazy(lambda: int("1000")),
     ],
-    ids=["initvar-guard", "tuple", "misreporting"],
+    ids=["initvar-guard", "tuple"],
 )
 def test_a_lazy_object_wrapping_a_value_built_again_alike_is_the_same(build, evaluate):
     old, new = build(), build()
@@ -3759,6 +3758,87 @@ def test_a_lazy_object_wrapping_a_value_built_again_alike_is_the_same(build, eva
     assert _same_value(old, new)
     assert _same_value(new, old)
     assert _same_hook_values(_closing_over(build()), _closing_over(build()))
+
+
+class _PropertyLazy(SimpleLazyObject):
+    """A lazy object whose ``_wrapped``, read through it (as its proxied
+    methods read it), is its setup function's result called afresh: its
+    instance dict's ``_wrapped`` is always ``0``."""
+
+    def _setup(self):
+        self.__dict__["_wrapped"] = 0
+
+    _wrapped = property(lambda self: self.__dict__["_setupfunc"]())
+
+
+class _GetattrLazy(SimpleLazyObject):
+    """A lazy object answering attribute reads from its setup function's
+    result, past its instance dict's ``_wrapped`` (always ``0``)."""
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_setupfunc"](), name)
+
+    def _setup(self):
+        self.__dict__["_wrapped"] = 0
+
+
+class _GetattributeLazy(SimpleLazyObject):
+    """As `_GetattrLazy`, through a ``__getattribute__`` of its own."""
+
+    def __getattribute__(self, name):
+        if name.startswith("_"):
+            return object.__getattribute__(self, name)
+        return getattr(object.__getattribute__(self, "__dict__")["_setupfunc"](), name)
+
+    def _setup(self):
+        self.__dict__["_wrapped"] = 0
+
+
+class _SetupfuncLazy(SimpleLazyObject):
+    """A lazy object with a class attribute ``_setupfunc`` of its own."""
+
+    _setupfunc = staticmethod(lambda: 0)
+
+
+_REDEFINING_LAZIES = pytest.mark.parametrize(
+    "lazy_class",
+    [
+        _PropertyLazy,
+        _GetattrLazy,
+        _GetattributeLazy,
+        _SetupfuncLazy,
+        _MisreportingLazy,
+    ],
+    ids=["wrapped-property", "getattr", "getattribute", "setupfunc", "misreporting"],
+)
+
+
+@_REDEFINING_LAZIES
+def test_a_lazy_object_whose_class_redefines_its_reads_is_not_the_same(lazy_class):
+    # Its proxy may read something else than its instance dict's
+    # `_wrapped`, which alone the comparison reads: fail closed, even built
+    # again alike.
+    anyone, admin = lazy_class(lambda: "anyone"), lazy_class(lambda: "admin")
+    if lazy_class is not _SetupfuncLazy and lazy_class is not _MisreportingLazy:
+        assert (anyone.upper(), admin.upper()) == ("ANYONE", "ADMIN")
+    assert not _same_value(anyone, admin)
+    assert not _same_value(admin, anyone)
+    assert not _same_value(lazy_class(lambda: "admin"), lazy_class(lambda: "admin"))
+    assert not _same_hook_values(
+        _closing_over(lazy_class(lambda: "anyone")),
+        _closing_over(lazy_class(lambda: "admin")),
+    )
+    assert not _same_hook_values(
+        _closing_over(lazy_class(lambda: "admin")),
+        _closing_over(lazy_class(lambda: "admin")),
+    )
+    assert not types._same_hook_code(
+        _closing_over(lazy_class(lambda: "anyone")),
+        _closing_over(lazy_class(lambda: "admin")),
+    )
+    # The same object is the same.
+    assert _same_value(admin, admin)
+    assert _same_hook_values(_closing_over(admin), _closing_over(admin))
 
 
 class _RoleEqualLazy(SimpleLazyObject):

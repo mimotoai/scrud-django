@@ -2442,12 +2442,16 @@ value it wraps, is compared by that `==` alone, so the wrapped value is
 compared loosely and the wrapper's own state not at all. Django's
 `LazyObject`s are no longer such a wrapper (`_same_lazy` compares the
 wrapped value type-strictly, the instance state but the setup function,
-and a subclass's own `==`), but the proxies Django's `lazy()` builds
+and a subclass's own `==`, and finds no other the same when its class
+redefines `_wrapped`, `_setupfunc`, `__getattribute__` or
+`__getattr__`), but the proxies Django's `lazy()` builds
 (`gettext_lazy`, `reverse_lazy`) are no `LazyObject` and still are: two
-results of one `lazy()` function, `f(1)` against `f(True)`, are the same.
-A `LazyObject`'s setup function is not compared (both are set up, and
-the wrapped values decide), so a subclass that calls its setup function
-again later, to wrap a fresh value, may diverge from one found the same.
+results of `f = lazy(g, int)` for a function `g` returning its argument,
+`f(1)` against `f(True)`, are the same (their results are compared by
+`==`). A `LazyObject`'s setup function is not compared (both are set up,
+and the wrapped values decide), so a subclass with a method of its own
+(other than those four) that calls its setup function again later, to
+wrap a fresh value, may diverge from one found the same.
 Cases proved the same today, though they differ:
 
 - a pydantic `BaseModel` with an `Any` field, `M(x=1)` against

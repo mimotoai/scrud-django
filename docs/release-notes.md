@@ -502,7 +502,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   same, and when it is equal by its own `==` if a subclass defines one;
   one whose setup raises is not the same. Its setup function is not
   compared (built again, it is another function): the wrapped value
-  decides. A
+  decides. One whose class redefines how it reads what it wraps (a class
+  of its MRO other than Django's `LazyObject` and `SimpleLazyObject`
+  defines `_wrapped`, `_setupfunc`, `__getattribute__` or `__getattr__`,
+  through which its proxy may read another value than the one compared,
+  such as its setup function's result called afresh) is the same as no
+  other object, even built again alike (fail closed): a version whose hook
+  closes over one cannot be built twice. A
   comparison that raises an `Exception`, or would never end (two distinct
   values each referring to itself, stopped by Python's recursion limit),
   is not the same. Within one comparison a pair of values found the same is
