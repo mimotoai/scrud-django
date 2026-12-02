@@ -435,11 +435,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `__slots__` values, so an attribute set from an `InitVar` counts, and the
   instance equal by its own `==`: one with `eq=False` built again is not the
   same; an `__eq__` that `dataclasses` generated is not called, the fields
-  it compares being compared type-strictly instead, except where a field
-  it compares is unset (it raises), a NaN is found within (it may not call
-  one equal to itself) or a class of the dataclass's MRO defines its own
-  `__getattribute__`, `__getattr__` or `__class__`). Instance state counts
-  whatever it holds: a
+  it compares being compared type-strictly instead, and a field it
+  compares unset is not the same, as it raises; it is still called when a
+  class of the dataclass's MRO defines its own `__getattribute__`,
+  `__getattr__` or `__class__`). Instance state counts whatever it holds: a
   `functools.cached_property` populated on one instance and not on the other
   (or populated with values not the same), or a function built in
   `__post_init__`, makes a value built again not the same, and a version
@@ -479,8 +478,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   class defined again (an `IntEnum` member or a `namedtuple` whose class a
   URLconf module executed again defines) is not the same, since its class
   is new. A NaN built again (a distinct `float("nan")` of the same
-  sign), directly or inside a plain
-  tuple, list, `deque`, `slice` or as a dict's value, is now the same, where
+  sign), directly or inside a plain tuple, list, `deque`, `slice`, as a
+  dict's value or as a dataclass's field, is now the same, where
   `==` said it differed. In 0.18.0 this comparison only decided whether an
   unversioned registration replacing a type's hooks under the same slug
   logged its WARNING: that WARNING now also fires for values only `==`

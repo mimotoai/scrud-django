@@ -354,24 +354,12 @@ _PROXIED = frozenset(
 )
 
 
-class _Comparison:
-    """What one outermost `_same_value` call remembers: `pairs`, the pairs
-    of values it found the same (completed comparisons only), by their ids,
-    each holding both values (no id is reused while remembered) and whether
-    a NaN was matched within it; and `nans`, how many NaNs it has matched
-    (`_matched_nan`)."""
-
-    __slots__ = ("pairs", "nans")
-
-    def __init__(self):
-        self.pairs = {}
-        self.nans = 0
-
-
-# The `_Comparison` of the outermost `_same_value` call under way in this
-# context (thread or task), else ``None``.
-_COMPARISON: contextvars.ContextVar[_Comparison | None] = contextvars.ContextVar(
-    "_COMPARISON", default=None
+# The pairs of values `_same_value` found the same within its outermost call
+# under way in this context (thread or task), by their ids, holding both
+# values; ``None`` outside a call. Only completed comparisons that answered
+# the same are remembered.
+_SAME_PAIRS: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "_SAME_PAIRS", default=None
 )
 
 
@@ -406,35 +394,32 @@ def _same_value(old, new) -> bool:
     ``same-value-equality-fallback``).
 
     A dataclass whose ``__eq__`` is the one ``dataclasses`` generated
-    (`_generated_equality`) is compared by its fields and instance state
-    without it: its fields' own ``==``, which it calls, remembers nothing
-    and costs exponential time on shared values. Its answer is kept where
-    the type-strict comparison may not give it: a field it compares unset
-    is not the same (its ``==`` raises), and where a NaN is matched within
-    (`_matched_nan`; ``==`` does not call a NaN equal to itself) it is
-    still called. A class's own ``__eq__`` of any other kind is called.
+    (`_generated_equality`, which says when) is compared by its fields and
+    instance state without it: its fields' own ``==``, which it calls,
+    remembers nothing and costs exponential time on shared values. A field
+    it compares unset is still not the same (its ``==`` raises); a field
+    holding a NaN built again (the same bytes) is the same, as inside a
+    tuple, though that ``==`` does not call it equal. A class's own
+    ``__eq__`` of any other kind is called.
 
     Within one call, a pair of values found the same is not compared again
-    (`_Comparison`), so nested and shared values (a dataclass's fields and
+    (`_SAME_PAIRS`), so nested and shared values (a dataclass's fields and
     its instance state, which hold the same values; a tuple holding one
     value twice) are compared once per distinct pair, not once per path to
     it; the cost of an own ``==`` it calls is the value's (follow-up
     ``same-value-own-eq-cost``). A pair still being compared is not taken
     as the same, so two distinct values each referring to itself stay not
     the same."""
-    comparison = _COMPARISON.get()
-    if comparison is None:  # the outermost call: it remembers for the nested
-        token = _COMPARISON.set(_Comparison())
+    pairs = _SAME_PAIRS.get()
+    if pairs is None:  # the outermost call: it remembers for the nested ones
+        token = _SAME_PAIRS.set({})
         try:
             return _same_value(old, new)
         finally:
-            _COMPARISON.reset(token)
+            _SAME_PAIRS.reset(token)
     key = (id(old), id(new))
-    found = comparison.pairs.get(key)
-    if found is not None:
-        comparison.nans += found[2]  # the NaNs matched within it count again
+    if key in pairs:
         return True
-    nans = comparison.nans
     try:
         same = _same(old, new)
     except Exception:  # an exotic __eq__, a value referring to itself
@@ -442,14 +427,12 @@ def _same_value(old, new) -> bool:
     if same:
         # Both values are held until the outermost call returns, so that
         # neither id is reused (by a value built on the fly) while remembered.
-        comparison.pairs[key] = (old, new, comparison.nans > nans)
+        pairs[key] = (old, new)
     return same
 
 
 def _same(old, new) -> bool:
     if old is new:
-        if _is_nan(old):
-            _matched_nan()
         return True
     if type(old) is not type(new):
         return False
@@ -464,7 +447,6 @@ def _same(old, new) -> bool:
     dataclass = dataclasses.is_dataclass(cls) and not issubclass(cls, type)
     subclass = issubclass(cls, (*_STRUCTURAL, SimpleNamespace)) and cls not in _EXACT
     generated = dataclass and not subclass and _generated_equality(cls)
-    nans = _nans_matched()
     if dataclass or subclass:
         # Its own equality (but a generated one), every field, then its
         # instance state (below).
@@ -475,15 +457,10 @@ def _same(old, new) -> bool:
     if dataclass or subclass or issubclass(cls, _STATEFUL):
         if not _same_state(old, new):
             return False
-        if generated and _nans_matched() > nans and not _equal(old, new):
-            return False  # a NaN within, which its generated == may refuse
         if not issubclass(cls, _STRUCTURAL):
             return True
         # A subclass of a structural type: what its base type holds too.
-    same = _same_held(old, new)
-    if same and _is_nan(old):
-        _matched_nan()
-    return same
+    return _same_held(old, new)
 
 
 def _same_fields(old, new, *, generated) -> bool:
@@ -534,31 +511,6 @@ def _generated_equality(cls) -> bool:
                 and found.__code__.co_filename == "<string>"
             )
     return False
-
-
-def _is_nan(value) -> bool:
-    """Whether `value` is a ``float``, ``complex`` or ``Decimal`` NaN (read
-    through its base type), which ``==`` does not call equal to itself."""
-    cls = type(value)
-    if issubclass(cls, float):
-        return float.__ne__(value, value) is True
-    if issubclass(cls, complex):
-        return complex.__ne__(value, value) is True
-    if issubclass(cls, decimal.Decimal):
-        return decimal.Decimal.is_nan(value)
-    return False
-
-
-def _matched_nan() -> None:
-    """Count a NaN the comparison under way found the same (`_Comparison`)."""
-    comparison = _COMPARISON.get()
-    if comparison is not None:
-        comparison.nans += 1
-
-
-def _nans_matched() -> int:
-    comparison = _COMPARISON.get()
-    return 0 if comparison is None else comparison.nans
 
 
 def _same_held(old, new) -> bool:

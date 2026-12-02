@@ -3372,9 +3372,8 @@ under `_OPTIONS_LOCK`. That remains for:
   subclassing one included);
 - any other class with an `__eq__` that compares its children (an
   `attrs` class, a hand-written `__eq__`, on a dataclass too);
-- a dataclass whose generated `__eq__` is still called: one holding a
-  NaN within (that `__eq__` may refuse it), or whose MRO defines its own
-  `__getattribute__`, `__getattr__` or `__class__`.
+- a dataclass whose generated `__eq__` is still called: one whose MRO
+  defines its own `__getattribute__`, `__getattr__` or `__class__`.
 
 Test (in `tests/test_versioned_registries.py`): a `namedtuple` `N(a, b)`
 holding one value twice at every level, depth 30, built twice around a

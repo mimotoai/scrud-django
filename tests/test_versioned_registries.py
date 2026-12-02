@@ -1973,10 +1973,21 @@ def test_a_dataclass_whose_equality_raises_is_not_the_same():
     assert not _same_value(first, second)
 
 
-def test_equal_dataclasses_holding_distinct_nans_are_not_the_same():
+def test_equal_dataclasses_holding_distinct_nans_built_again_are_the_same():
+    # Its generated __eq__, which compares the NaNs with ==, is not called:
+    # the fields are compared type-strictly, a float by its bytes, as in a
+    # tuple.
     old, new = _FrozenGuard(float("nan")), _FrozenGuard(float("nan"))
-    assert old != new  # its generated __eq__ compares the NaNs with ==
-    assert not _same_value(old, new)
+    assert old != new
+    assert _same_value(old, new)
+    assert _same_value(_FrozenGuard((float("nan"),)), _FrozenGuard((float("nan"),)))
+
+
+def test_dataclasses_holding_nans_of_other_signs_are_not_the_same():
+    assert not _same_value(_FrozenGuard(float("nan")), _FrozenGuard(-float("nan")))
+    assert not _same_value(
+        _FrozenGuard((float("nan"),)), _FrozenGuard((-float("nan"),))
+    )
 
 
 @dataclasses.dataclass
@@ -2655,26 +2666,6 @@ def test_a_dataclass_inheriting_a_generated_equality_is_compared_by_its_fields()
     assert _same_value(_InheritedEqualChild(1, 2), _InheritedEqualChild(1, 2))
     assert not _same_value(_InheritedEqualChild(1, 1), _InheritedEqualChild(1, True))
     assert not _same_value(_InheritedEqualChild(1, 2), _InheritedEqualChild(True, 2))
-
-
-_NAN = float("nan")
-
-
-def test_a_nan_below_a_dataclass_is_compared_by_its_generated_equality():
-    # A NaN built again is the same type-strictly but not equal by ``==``:
-    # a dataclass holding one is still compared by its generated __eq__,
-    # also when the pair holding the NaN was compared before, elsewhere.
-    old, new = (float("nan"),), (float("nan"),)
-    assert not _same_value(_FrozenGuard(old), _FrozenGuard(new))
-    assert _same_value(old, new)
-    assert not _same_value((old, _FrozenGuard(old)), (new, _FrozenGuard(new)))
-    # One NaN object in both is equal inside a tuple (``is`` first); as a
-    # field, as its generated __eq__ answers (3.13 compares a field with
-    # ``==`` alone, 3.11 and 3.12 inside a tuple).
-    assert _same_value(_FrozenGuard((_NAN,)), _FrozenGuard((_NAN,)))
-    equal = _FrozenGuard(_NAN) == _FrozenGuard(_NAN)
-    assert _same_value(_FrozenGuard(_NAN), _FrozenGuard(_NAN)) is equal
-    assert _same_value((_NAN, _FrozenGuard(_NAN)), (_NAN, _FrozenGuard(_NAN))) is equal
 
 
 @dataclasses.dataclass(frozen=True)
