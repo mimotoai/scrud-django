@@ -604,8 +604,9 @@ def destroy_article(request, pk: str, obj):
   (untested); a create naming a stored one by its member fields (`a`
   and `b` of `CompositePrimaryKey("a", "b")`) is not, and is caught only
   after `save`, as below. After `save`, the object it returns must be a
-  row of the workflow's own model that `save` inserted (Django's `post_save` with `created`, of the model's
-  concrete class, sent in the write); otherwise the write is rolled back,
+  row of the workflow's own model that `save` inserted (Django's
+  `post_save` with `created`, of the model's concrete class, sent in the
+  write); otherwise the write is rolled back,
   with the same `RequestFieldsInvalidError` when `values` names its key
   and `save` updated that row (a `post_save` of it without `created`: a
   concurrent write stored it after the lookup), else `CheckedBodyMismatch`
