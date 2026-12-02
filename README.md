@@ -1533,9 +1533,10 @@ def legacy_posts(workflow):
   is an audit label only: the lookups (slugs, hooks, the catalog) still read
   the version serving the request, never the one the label names
   (`scrud_django.core.versions.audit_as`, beside `serving_as`). A label is
-  one a version could have (a plain `str` matching `^[a-z0-9][a-z0-9._-]*\Z`
-  whole, of at most 64 characters, which the outbox's column holds), as
-  `"v0"` is; any other is a `ValueError` before any check.
+  a plain `str` (not a subclass) of 1 to 64 characters, which the outbox's
+  column holds, without a control character (a trailing newline included);
+  it need not look like a version's label (`"legacy V0"` is one). Any other
+  is a `ValueError` before any check.
 * **No conditional request.** `write` and `delete` evaluate no
   precondition: no `If-Match` (412) and no required precondition (428),
   which scrudful's routes evaluate. Two clients that read the same row and

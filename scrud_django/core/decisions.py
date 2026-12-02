@@ -167,7 +167,8 @@ class WorkflowDecision:
     the API version that carried the write (``"v1"``; ``None``: an
     unversioned API, or server code), for audit only: it never changes what
     is decided. It is checked as ``audit_as`` checks it (``ValueError``,
-    `scrud_django.core.versions.check_api_label`): the outbox records it."""
+    `scrud_django.core.versions.check_api_label`: a plain ``str`` of 1 to
+    64 characters without a control character): the outbox records it."""
 
     type_iri: str
     stored_pk: object | None

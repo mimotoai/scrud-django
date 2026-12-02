@@ -31,6 +31,10 @@ MAX_LABEL_LENGTH = 64
 #: ``<...>`` target early, a space or ``"`` add parameters to it.
 _LINK_CHARACTERS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+\Z")
 
+#: What an audit label (`check_api_label`) may not hold: a control
+#: character (a trailing newline included).
+_AUDIT_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f]")
+
 #: What a short URL namespace may not hold: a ``:`` (which separates an
 #: outer ``include``'s namespace), whitespace or a control character.
 _NAMESPACE_FORBIDDEN = re.compile(r"[:\s\x00-\x1f\x7f]")
@@ -61,14 +65,19 @@ def is_short_namespace(value) -> bool:
 def check_api_label(label) -> None:
     """``ValueError`` unless `label`, a write's ``api_label``
     (``ModelWorkflow.write``, ``.delete``, `audit_as`, a
-    ``WorkflowDecision``'s), is a label an API version could have
-    (`is_label`), a hand-written route's own (``"v0"``) included: the
-    outbox records it in a column of `MAX_LABEL_LENGTH` characters."""
-    if not is_label(label):
+    ``WorkflowDecision``'s), is a plain ``str`` (not a subclass) of 1 to
+    `MAX_LABEL_LENGTH` characters, which the outbox can record, holding no
+    control character (``\x00``-``\x1f``, ``\x7f``: a trailing newline
+    included). A hand-written route's label need not match
+    `LABEL_PATTERN` (it names no scrud version): ``"legacy V0"`` is one."""
+    if (
+        type(label) is not str
+        or not 0 < len(label) <= MAX_LABEL_LENGTH
+        or _AUDIT_FORBIDDEN.search(label) is not None
+    ):
         raise ValueError(
-            f"api_label {label!r} must be a str matching "
-            f"{LABEL_PATTERN.pattern} of at most {MAX_LABEL_LENGTH} "
-            "characters."
+            f"api_label {label!r} must be a str of 1 to {MAX_LABEL_LENGTH} "
+            "characters without a control character."
         )
 
 
@@ -302,8 +311,11 @@ def audit_as(label: str | None) -> Iterator[None]:
     outbox event), in this thread or task, without changing
     `serving_label`, which the lookups read: a hand-written route's
     ``"v0"`` (``ModelWorkflow.write(api_label=...)``). ``None``: the
-    serving label is recorded. ``ValueError`` (`check_api_label`) for a
-    label no version could have. It is reset however the block ends."""
+    serving label is recorded. ``ValueError`` (`check_api_label`) for one
+    that is not a plain ``str`` of 1 to `MAX_LABEL_LENGTH` characters
+    without a control character, which the outbox could not record as
+    given; it need not match `LABEL_PATTERN`. It is reset however the
+    block ends."""
     if label is not None:
         check_api_label(label)
     token = _AUDIT.set(label)

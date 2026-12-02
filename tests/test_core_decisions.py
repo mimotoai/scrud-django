@@ -655,19 +655,23 @@ def test_same_transitions_does_not_match_a_valid_transition_with_an_error():
 
 
 @pytest.mark.parametrize(
-    "api_label", ["v" * 65, "V 0", "v1\n", "", 0, type("Sub", (str,), {})("v1")]
+    "api_label",
+    ["v" * 65, "v1\n", "a\x00b", "a\tb", "", 0, type("Sub", (str,), {})("v1")],
 )
 def test_a_decision_refuses_an_api_label_the_outbox_cannot_record(api_label):
     # `types.md` M4: a hand-built decision's label reaches
     # ``OutboxEvent.api_label`` (64 characters), unchecked: SQLite
     # truncated a longer one, PostgreSQL and MySQL failed the write's
-    # transaction. It is checked as ``audit_as`` checks it.
+    # transaction. It is checked as ``audit_as`` checks it (free text, no
+    # control character).
     with pytest.raises(ValueError, match="api_label"):
         make(api_label=api_label)
     with pytest.raises(ValueError, match="api_label"):
         dataclasses.replace(make(), api_label=api_label)
 
 
-@pytest.mark.parametrize("api_label", [None, "v0", "2024-01", "beta.2", "v" * 64])
+@pytest.mark.parametrize(
+    "api_label", [None, "v0", "2024-01", "beta.2", "legacy V0", "v" * 64]
+)
 def test_a_decision_keeps_an_ordinary_api_label(api_label):
     assert make(api_label=api_label).api_label == api_label

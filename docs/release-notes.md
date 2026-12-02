@@ -378,11 +378,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   workflow actions a write schedules run, on commit, serving its version
   and recording its label, even under `ATOMIC_REQUESTS`, so the saves they
   make record it. `write` and `delete` refuse an `api_label` that is not a
-  label a version could have (a plain `str` matching the label pattern
-  whole, of at most 64 characters, the outbox column's width) with a
+  plain `str` (not a subclass) of 1 to 64 characters (the outbox column's
+  width) without a control character (a trailing newline included) with a
   `ValueError`, before any check, and so do `audit_as` and a
-  `WorkflowDecision` built with one; `serving_as` refuses such a label
-  too.
+  `WorkflowDecision` built with one; such a label need not look like a
+  version's. `serving_as` refuses a label no version could have (a plain
+  `str` matching the version label pattern whole, of at most 64
+  characters).
 * **`label=` on the registration helpers.** `TypeSpec.register(label=...)`,
   `scrud_django.services.add_service(..., label=...)` and
   `scrud_django.registration.register_role_services(label=...)` register a

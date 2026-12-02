@@ -1097,11 +1097,11 @@ class ModelWorkflow:
         save that wrote other content than it checked (a create's save
         updating a stored row, or inserting another model's, included)
         ``CheckedBodyMismatch``. Nothing is saved or sent then. An
-        `api_label` that is not a label a version could have (a plain
-        ``str`` matching ``core.versions.LABEL_PATTERN`` whole, of at most
-        ``core.versions.MAX_LABEL_LENGTH`` characters, which the outbox
-        records: ``core.versions.check_api_label``) is a ``ValueError``,
-        before any check. Returns the saved object."""
+        `api_label` that is not a plain ``str`` of 1 to 64 characters
+        (``core.versions.MAX_LABEL_LENGTH``, which the outbox records)
+        without a control character (``core.versions.check_api_label``; it
+        need not match ``LABEL_PATTERN``) is a ``ValueError``, before any
+        check. Returns the saved object."""
         labelled = (
             contextlib.nullcontext() if api_label is None else audit_as(api_label)
         )
@@ -1206,8 +1206,8 @@ class ModelWorkflow:
         `request` whose method is ``"DELETE"``; with `api_label`, the
         delete records that label (``scrud_post_delete`` carries it), as
         `write` records it, without changing the lookups' serving label
-        (``ValueError`` first, as `write` raises it, for a label no
-        version could have)."""
+        (``ValueError`` first, as `write` raises it, for one it
+        refuses)."""
         labelled = (
             contextlib.nullcontext() if api_label is None else audit_as(api_label)
         )

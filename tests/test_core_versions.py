@@ -110,9 +110,8 @@ def test_a_label_is_at_most_64_characters():
 def test_an_api_label_is_checked():
     assert versions_module.MAX_LABEL_LENGTH == 64
     versions_module.check_api_label("v" * 64)
-    # A label is one an API version could have (``LABEL_PATTERN``), as
-    # ``ApiVersion`` and ``serving_as`` take it.
-    for label in ("v" * 65, 0, b"v0", "", "anything goes but its length: V0 /"):
+    versions_module.check_api_label("anything goes but its length: V0 /")
+    for label in ("v" * 65, 0, b"v0", ""):
         with pytest.raises(ValueError, match="api_label"):
             versions_module.check_api_label(label)
 
@@ -277,13 +276,13 @@ def test_the_audit_label_is_apart_from_the_serving_label():
     with serving_as("v1"):
         assert audit_label() == "v1"
         assert explicit_audit_label() is None
-        with audit_as("legacy-v0"):
-            assert audit_label() == "legacy-v0"
-            assert explicit_audit_label() == "legacy-v0"
+        with audit_as("legacy V0"):
+            assert audit_label() == "legacy V0"
+            assert explicit_audit_label() == "legacy V0"
             assert serving_label() == "v1"
             with serving_as("v2"):
                 assert serving_label() == "v2"
-                assert audit_label() == "legacy-v0"
+                assert audit_label() == "legacy V0"
         assert audit_label() == "v1"
     with audit_as("v0"):
         assert serving_label() is None
@@ -469,3 +468,37 @@ def test_an_unversioned_context_keeps_the_namespaces_it_took():
         assert ApiContext(label=None, urls_namespace=namespace).urls_namespace == (
             namespace
         )
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["v0\n", "legacy V0\n", "v\x000", "a\tb", "a\rb", "\x1fv0", "v0\x7f"],
+)
+def test_an_audit_label_with_a_control_character_is_refused(label):
+    # An audit label is free text (it names no scrud version), but a
+    # control character, a trailing newline included, is refused.
+    with pytest.raises(ValueError, match="api_label"):
+        versions_module.check_api_label(label)
+    with pytest.raises(ValueError, match="api_label"):
+        with audit_as(label):
+            pass
+    assert audit_label() is None
+
+
+def test_an_audit_label_that_is_a_str_subclass_is_refused():
+    for label in (_LyingStr("v0"), _LyingStr("legacy V0")):
+        with pytest.raises(ValueError, match="api_label"):
+            versions_module.check_api_label(label)
+        with pytest.raises(ValueError, match="api_label"):
+            with audit_as(label):
+                pass
+
+
+@pytest.mark.parametrize(
+    "label", ["legacy V0", "anything goes but its length: V0 /", "V0", "v" * 64]
+)
+def test_an_audit_label_is_free_text(label):
+    # A hand-written route's label need not match ``LABEL_PATTERN``.
+    versions_module.check_api_label(label)
+    with audit_as(label):
+        assert audit_label() == label
