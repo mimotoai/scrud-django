@@ -754,6 +754,13 @@ def _same_hook_values(old, new) -> bool:
 
 
 def _same_hooks(old: TypeOptions, new: TypeOptions, *, same) -> bool:
+    """Whether two sets of hooks are the same: their hook callables by
+    `same` (`_same_hook_code`, `_same_hook_values` or `_identical`, none of
+    which raises), their other options (``content_filter``, ``methods``,
+    ``ui_authorization``) by ``==`` (`_equal`: a comparison that raises, as
+    a ``content_filter`` that is no bool may, means not the same). It never
+    raises."""
+
     def pairs(a, b):
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b, strict=True))
 
@@ -763,13 +770,13 @@ def _same_hooks(old: TypeOptions, new: TypeOptions, *, same) -> bool:
     return (
         pairs(old.checks, new.checks)
         and pairs(old.object_checks, new.object_checks)
-        and old.content_filter == new.content_filter
+        and _equal(old.content_filter, new.content_filter)
         and all(
             optional(getattr(old, name), getattr(new, name))
             for name in ("compute", *WRITE_HOOKS, *READ_HOOKS)
         )
-        and old.methods == new.methods
-        and old.ui_authorization == new.ui_authorization
+        and _equal(old.methods, new.methods)
+        and _equal(old.ui_authorization, new.ui_authorization)
     )
 
 
@@ -783,13 +790,17 @@ def _same_hook_code(old, new) -> bool:
     (`_same_hook_values`, and equal code objects): a URLconf imported again
     builds new, equal closures, while two functions of one name (two
     lambdas) are not one hook. A hook with no code (a callable object, a
-    ``functools.partial``, a built-in) is one only with itself."""
+    ``functools.partial``, a built-in) is one only with itself, as is one
+    whose code cannot be read (its lookup raising)."""
     if old is new:
         return True
     if not _same_hook_values(old, new):
         return False
-    old_code = getattr(getattr(old, "__func__", old), "__code__", None)
-    new_code = getattr(getattr(new, "__func__", new), "__code__", None)
+    try:
+        old_code = getattr(getattr(old, "__func__", old), "__code__", None)
+        new_code = getattr(getattr(new, "__func__", new), "__code__", None)
+    except Exception:  # an exotic __getattr__: not the same
+        return False
     return old_code is not None and new_code is not None and old_code == new_code
 
 

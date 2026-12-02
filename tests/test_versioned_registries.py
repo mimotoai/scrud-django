@@ -4557,3 +4557,95 @@ def test_hooks_whose_comparison_raises_are_another_representation(
             assert "options" in str(raised.value)
         finally:
             _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_unversioned_hooks_whose_comparison_raises_are_replaced_with_a_warning(
+    isolated_registries, caplog
+):
+    iri = "tests://RaisingHooksUnversioned"
+
+    def spec(**hooks):
+        return registration.json_resource_type_spec(
+            iri, "raising-hooks-u", schema_func=_register_service_schema, **hooks
+        )
+
+    for number, (first, second) in enumerate(
+        (
+            (spec(content_filter=_RaisingValue()), spec()),
+            (spec(), spec(content_filter=_RaisingValue())),
+        )
+    ):
+        scrud_django.ninja.api(
+            types=[first], ui_types=False, urls_namespace=f"raising-hooks-u{number}a"
+        )
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="scrud_django.core.types"):
+            # Under the same slug, unversioned, other hooks replace them.
+            scrud_django.ninja.api(
+                types=[second],
+                ui_types=False,
+                urls_namespace=f"raising-hooks-u{number}b",
+            )
+        assert types._OPTIONS[iri] is second.options
+        assert any(
+            "replace different ones" in record.getMessage() for record in caplog.records
+        ), caplog.records
+
+
+def test_versioned_hooks_whose_comparison_raises_are_refused(monkeypatch):
+    _empty_registries(monkeypatch)
+    iri = "tests://RaisingHooksVersioned"
+    raising, plain = TypeOptions(content_filter=_RaisingValue()), TypeOptions()
+    for label, first, second in (
+        ("raising-hooks-v1", raising, plain),
+        ("raising-hooks-v2", plain, raising),
+    ):
+        register_type_options(iri, first, slug="raising-hooks-v", label=label)
+        # Again within the version, with other hooks: refused.
+        with pytest.raises(ImproperlyConfigured, match="again with other hooks"):
+            register_type_options(iri, second, slug="raising-hooks-v", label=label)
+        assert type_options(iri, label=label) is first
+    # A version against the unversioned registration (of another type):
+    # refused.
+    other_iri = "tests://RaisingHooksAgainstUnversioned"
+    register_type_options(other_iri, raising, slug="raising-hooks-u")
+    with pytest.raises(ImproperlyConfigured, match="other hooks than its unversioned"):
+        register_type_options(
+            other_iri, plain, slug="raising-hooks-u", label="raising-hooks-v3"
+        )
+
+
+class _CodelessHook:
+    """A callable object answering its name but raising for its code."""
+
+    def __call__(self, request, resource_type, body, context):
+        return True
+
+    def __getattr__(self, name):
+        if name == "__code__":
+            raise ValueError("no code to show")
+        if name == "__qualname__":
+            return "_CodelessHook"
+        raise AttributeError(name)
+
+
+def test_hooks_whose_code_cannot_be_read_are_other_hooks(monkeypatch):
+    _empty_registries(monkeypatch)
+    iri, label = "tests://CodelessHooks", "codeless-hooks"
+    first = TypeOptions(checks=(_CodelessHook(),))
+    register_type_options(iri, first, slug="codeless", label=label)
+    # Another such hook (by name and values the same, its code unreadable):
+    # not the same, refused, not the ValueError.
+    with pytest.raises(ImproperlyConfigured, match="again with other hooks"):
+        register_type_options(
+            iri, TypeOptions(checks=(_CodelessHook(),)), slug="codeless", label=label
+        )
+    assert type_options(iri, label=label) is first
+    spec = registration.json_resource_type_spec(
+        iri, "codeless", checks=(_CodelessHook(),)
+    )
+    other = registration.json_resource_type_spec(
+        iri, "codeless", checks=(_CodelessHook(),)
+    )
+    assert registration.representation_differences(spec, other) == ["options"]

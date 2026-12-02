@@ -1494,13 +1494,10 @@ def representation_differences(spec: TypeSpec, other: TypeSpec) -> list[str]:
     and, bound to an object, by that object (the same one, or an equal
     one), as `register_type_options` compares an unversioned and a
     versioned registration of a stored type (`_same_hook_code`). A
-    comparison that raises means they differ: it never raises."""
+    comparison that raises means they differ (`_same_hooks`,
+    `_same_argument`): it never raises."""
     names = []
-    try:
-        same_hooks = _same_hooks(spec.options, other.options, same=_same_hook_code)
-    except Exception:  # an exotic __eq__ (of a content_filter, say): not the same
-        same_hooks = False
-    if not same_hooks:
+    if not _same_hooks(spec.options, other.options, same=_same_hook_code):
         names.append("options")
     if spec.document_media_type != other.document_media_type:
         names.append("document_media_type")

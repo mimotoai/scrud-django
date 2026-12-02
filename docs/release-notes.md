@@ -478,6 +478,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   between unversioned registrations too) and a version governing a model
   again (its `state_of` and `contexts_for`). Two unversioned registrations
   under different slugs still need the very same hook objects, as in 0.18.0.
+  Comparing two sets of hooks never raises: an option compared with `==`
+  whose comparison raises (a `content_filter` that is no bool, with such
+  an `__eq__`), or a hook whose code cannot be read, makes them other
+  hooks, so an unversioned registration under the same slug replaces them
+  with the WARNING and a version refuses them (0.18.0 raised such a
+  `content_filter`'s error out of the unversioned registration).
 * **`api(urls_namespace=None)` passed explicitly means `scrud`.** It was
   ninja's own default namespace (`api-1.0.0`); the parameter now defaults to
   `None`, which is `scrud` (a version's `scrud-<label>`).
