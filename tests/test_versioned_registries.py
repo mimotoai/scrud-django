@@ -4942,6 +4942,128 @@ def test_computed_registrations_of_one_type_with_other_documents_still_build(
         _reset_version("twice-v2")
 
 
+def _computed_spec_with(iri, slug, required, context_term):
+    """A computed type's spec under `iri`, whose schema requires the field
+    `required` and whose context defines `context_term`."""
+    schema = _schema_named(iri, required)
+    context = {context_term: "http://example.org/computed#"}
+    return registration.computed_resource_type_spec(
+        iri,
+        slug,
+        lambda: schema,
+        lambda: context,
+        compute=_computed_named,
+    )
+
+
+def _served_documents(label, iri):
+    found = documents.documents_for(label, iri)
+    return documents.resolved(found.schema), documents.resolved(found.context)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("other", "differing"),
+    [(("title", "ex"), "schema_func"), (("name", "other"), "context_func")],
+    ids=["schema_func", "context_func"],
+)
+def test_a_label_declared_again_with_a_computed_types_other_documents_is_refused(
+    isolated_registries, other, differing
+):
+    # The label's documents of a computed type are its declaration's: built
+    # again with another schema or context function, every URLconf routing
+    # the label would serve the later one (its Links, its type-documents).
+    iri, label, slug = "tests://RedeclaredComputed", "redeclared-computed", "redec"
+    try:
+        scrud_django.ninja.api(
+            label=label,
+            types=[_computed_spec_with(iri, slug, "name", "ex")],
+            ui_types=False,
+        )
+        served = _served_documents(label, iri)
+        assert served[0]["required"] == ["name"]
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label=label,
+                types=[_computed_spec_with(iri, slug, *other)],
+                ui_types=False,
+            )
+        message = str(raised.value)
+        assert iri in message and f"'{label}'" in message, message
+        assert f"different {differing};" in message, message
+        # Refused before anything was registered: the first build's
+        # documents stay served.
+        assert _served_documents(label, iri) == served
+        # Through `TypeSpec.register` too, and under another slug.
+        with pytest.raises(ImproperlyConfigured):
+            _computed_spec_with(iri, slug, *other).register(label=label)
+        with pytest.raises(ImproperlyConfigured) as raised:
+            _computed_spec_with(iri, "redec-other", "name", "ex").register(label=label)
+        assert "different slug;" in str(raised.value), raised.value
+        assert _served_documents(label, iri) == served
+        assert slug_for(iri, label=label) == slug
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_a_label_declared_again_alike_with_a_computed_type_builds(
+    isolated_registries,
+):
+    iri, label, slug = "tests://RedeclaredComputedAlike", "redeclared-alike", "alike"
+    try:
+        for _ in range(2):
+            scrud_django.ninja.api(
+                label=label,
+                types=[_computed_spec_with(iri, slug, "name", "ex")],
+                ui_types=False,
+            )
+        assert _served_documents(label, iri)[0]["required"] == ["name"]
+        _computed_spec_with(iri, slug, "name", "ex").register(label=label)
+    finally:
+        _reset_version(label)
+
+
+@pytest.mark.django_db
+def test_labels_serving_a_computed_type_with_their_own_documents_build(
+    isolated_registries,
+):
+    # Each label's documents of a computed type are its own: versions may
+    # differ (follow-up `versioned-computed-row-churn` for its one row).
+    iri, slug = "tests://ComputedPerLabel", "per-label"
+    first, second = "per-label-v1", "per-label-v2"
+    try:
+        scrud_django.ninja.api(
+            label=first,
+            types=[_computed_spec_with(iri, slug, "name", "ex")],
+            ui_types=False,
+        )
+        scrud_django.ninja.api(
+            label=second,
+            types=[_computed_spec_with(iri, slug, "title", "other")],
+            ui_types=False,
+        )
+        assert _served_documents(first, iri) == (
+            _schema_named(iri, "name"),
+            {"ex": "http://example.org/computed#"},
+        )
+        assert _served_documents(second, iri) == (
+            _schema_named(iri, "title"),
+            {"other": "http://example.org/computed#"},
+        )
+        # A label forgotten (a test's reset) may be declared otherwise.
+        _reset_version(first)
+        scrud_django.ninja.api(
+            label=first,
+            types=[_computed_spec_with(iri, slug, "title", "ex")],
+            ui_types=False,
+        )
+        assert _served_documents(first, iri)[0]["required"] == ["title"]
+    finally:
+        _reset_version(first)
+        _reset_version(second)
+
+
 @pytest.mark.django_db
 def test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing(
     isolated_registries, monkeypatch

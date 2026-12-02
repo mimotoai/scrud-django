@@ -1752,9 +1752,10 @@ bare `reverse` in UI code.
 A computed type registered several times with different schema or
 context functions under one IRI (by several API versions, as
 `tests.versioned`'s `word_count_v1` and `word_count_v2` are, or by two
-unversioned registrations, which both build: two computed registrations
-of one IRI are not compared) has one `ResourceType` row, whose schema and
-JSON-LD context are one `Resource` each. Each registration
+unversioned registrations, which both build: computed registrations of
+one IRI by different labels, or unversioned, are not compared; one
+label's are, `versioned-redeclared-documents`) has one `ResourceType`
+row, whose schema and JSON-LD context are one `Resource` each. Each registration
 (`TypeSpec.register(label=...)`, `ResourceTypeRegistration` with the
 spec's `schema_func` and `context_func`) writes its own documents into
 those Resources (`register_json_file`, which updates them through
@@ -1836,8 +1837,17 @@ check: `unrouted` is reported before the reload and not after.
 ## versioned-redeclared-documents: a version declared again alike replaces its documents in place
 
 A label's declaration is fixed for the process (its served set, its
-`ApiVersion`, its governance and its types' hooks are compared, and a
-different one is `ImproperlyConfigured`), but the documents its own-model
+`ApiVersion`, its governance, its types' hooks and its computed types'
+specs are compared, and a different one is `ImproperlyConfigured`). A
+computed type's documents are covered: a later registration of its IRI
+under the same label whose `schema_func`, `context_func` (by
+`registration._same_argument`) or slug differs from the label's earlier
+spec is refused before anything is registered
+(`registration._refuse_other_computed`; through `api()` another slug is
+another served set, which `check_served` refuses first), and the first
+build's documents stay served (`tests/test_versioned_registries.py`,
+`test_a_label_declared_again_with_a_computed_types_other_documents_is_refused`).
+Still open: the documents its own-model
 router factories register (`ApiContext.register_documents`,
 `core.documents.register_documents`) are not compared: a second URLconf
 declaring the same label alike, whose factory under the same prefix

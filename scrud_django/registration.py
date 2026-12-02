@@ -1604,12 +1604,15 @@ class _Representation:
     unversioned registrations, with the slug it first registered it under),
     in order, with how many of each registrant's claims stand (`claims`:
     running or registered), so that a failed claim withdraws only its
-    own."""
+    own, and, a computed type's, the spec each API version registered it
+    with first (`computed_specs`, by label), which its declaration fixes
+    (`_refuse_other_computed`)."""
 
     kind: str
     spec: TypeSpec | None
     registrants: dict[str | None, str]
     claims: dict[str | None, int] = field(default_factory=dict)
+    computed_specs: dict[str, TypeSpec] = field(default_factory=dict)
 
 
 # How each type IRI is registered in the process (by IRI), unversioned and
@@ -1668,9 +1671,11 @@ def _refuse_other_claim(
     Kinds are compared type-strictly (`_same_value`, which raises no
     ``Exception``): one not found the same is another kind, and a kind not
     found ``"computed"`` has its representation compared. Two computed
-    registrations of one IRI are each one's own (follow-up
-    ``versioned-computed-row-churn``). An IRI or slug that is not a
-    non-empty plain ``str`` is refused first (`_refuse_names_not_plain`:
+    registrations of one IRI, by different labels or unversioned, are each
+    one's own (follow-up ``versioned-computed-row-churn``); registered
+    again for the label `label`, a computed type's spec is compared with
+    the one the label registered it with (`_refuse_other_computed`). An
+    IRI or slug that is not a non-empty plain ``str`` is refused first (`_refuse_names_not_plain`:
     hashed otherwise, it would miss the claims registered before it). Run
     holding `_REPRESENTATIONS_LOCK`."""
     _refuse_names_not_plain("A registration of a type", iri, slug)
@@ -1680,6 +1685,7 @@ def _refuse_other_claim(
     if not _same_value(first.kind, kind):
         _refuse_other_kind(first, iri, slug, kind, label)
     if _same_value(kind, "computed"):
+        _refuse_other_computed(first, iri, slug, spec, label)
         return
     differing = representation_differences(first.spec, spec)
     if _unversioned_alone(first, label):
@@ -1715,6 +1721,52 @@ def _refuse_other_claim(
     )
 
 
+def _refuse_other_computed(
+    first: _Representation,
+    iri: str,
+    slug: str,
+    spec: TypeSpec | None,
+    label: str | None,
+) -> None:
+    """``ImproperlyConfigured`` when the API version `label` registered the
+    computed type `iri` (`first`) with a spec that differs from `spec` by
+    its slug or by an argument it stores the type with (``schema_func``,
+    ``context_func``, compared by `_same_argument`, as
+    `representation_differences` compares a stored type's): the version's
+    documents of the type (`core.documents`), which every URLconf routing
+    the label serves, are its declaration's, fixed for the process. Its
+    ``compute`` hook is compared as it registers
+    (`core.types._register_versioned`). Another label's spec, an
+    unversioned registration, and one without a spec (DRF's
+    `computed_resource_type`) are not compared. Run holding
+    `_REPRESENTATIONS_LOCK`."""
+    earlier = first.computed_specs.get(label) if label is not None else None
+    if earlier is None or spec is None:
+        return
+    differing = [] if earlier.slug == slug else ["slug"]
+    mine, theirs = earlier._storage, spec._storage
+    differing.extend(
+        sorted(
+            name
+            for name in set(mine) | set(theirs)
+            if not _same_argument(mine.get(name, _ABSENT), theirs.get(name, _ABSENT))
+        )
+    )
+    if not differing:
+        return
+    name = _registrant(label, slug)
+    raise ImproperlyConfigured(
+        f"{name[:1].upper()}{name[1:]} registers the computed type {iri!r} "
+        "again with another spec than it registered before (different "
+        f"{', '.join(differing)}; slug {earlier.slug!r} before): a label's "
+        "declaration is fixed for the process, and every API built for it "
+        "serves the documents (JSON Schema and JSON-LD context) of the type "
+        "it registered first, so another would replace them under every "
+        "URLconf routing the version. Declare the type alike wherever the "
+        "label is built, or give the other declaration a label of its own."
+    )
+
+
 def _refuse_other_kind(
     first: _Representation, iri: str, slug: str, kind: str, label: str | None
 ) -> None:
@@ -1746,9 +1798,10 @@ def check_representations(specs, *, label: str | None = None) -> None:
     registered in the process with another kind (a stored type and a
     computed type, by any registrations, unversioned ones included), or,
     a stored type's, with another representation
-    (`representation_differences`; `TypeSpec.register`), before any of
-    them is registered: ``api()`` asks it of its specs before it builds
-    anything."""
+    (`representation_differences`; `TypeSpec.register`), or, a computed
+    type's registered before by `label`, with another spec
+    (`_refuse_other_computed`), before any of them is registered:
+    ``api()`` asks it of its specs before it builds anything."""
     with _REPRESENTATIONS_LOCK:
         for spec in specs:
             _refuse_other_representation(spec, label)
@@ -1803,6 +1856,8 @@ def _claiming(iri: str, slug: str, kind: str, spec: TypeSpec | None, label: str 
             _refuse_other_representation(spec, label)
         entry = _REPRESENTATIONS.setdefault(iri, _Representation(kind, spec, {}))
         entry.registrants.setdefault(label, slug)
+        if kind == "computed" and spec is not None and label is not None:
+            entry.computed_specs.setdefault(label, spec)
         entry.claims[label] = entry.claims.get(label, 0) + 1
     try:
         yield claim
@@ -1830,6 +1885,7 @@ def _withdraw_claim(entry: _Representation, iri: str, label: str | None) -> None
     else:
         entry.claims.pop(label, None)
         entry.registrants.pop(label, None)
+        entry.computed_specs.pop(label, None)
         if not entry.registrants and _REPRESENTATIONS.get(iri) is entry:
             del _REPRESENTATIONS[iri]
 
@@ -1872,6 +1928,7 @@ def _forget_representations(label: str) -> None:
         for iri, entry in list(_REPRESENTATIONS.items()):
             entry.registrants.pop(label, None)
             entry.claims.pop(label, None)
+            entry.computed_specs.pop(label, None)
             if not entry.registrants:
                 del _REPRESENTATIONS[iri]
         with _PENDING_LOCK:

@@ -1081,9 +1081,11 @@ writes to governed models go through the workflow (see
   later registration of the other kind is `ImproperlyConfigured`, naming
   both registrations and both kinds, whoever registers them, two
   unversioned APIs included; give the computed type an IRI of its own.
-  (Two computed registrations of one IRI are each one's own, follow-up
-  `versioned-computed-row-churn`.) `api()` refuses either before it
-  registers anything; the same spec built again (a URLconf imported
+  (Two computed registrations of one IRI, by different API versions or
+  unversioned, are each one's own, follow-up
+  `versioned-computed-row-churn`; one version registering it again with
+  another spec is `ImproperlyConfigured`, its declaration being fixed.)
+  `api()` refuses either before it registers anything; the same spec built again (a URLconf imported
   again, or one spec served by several APIs) is accepted. A registration
   that fails withdraws its claim, and so does an `api()` build that fails
   after registering its types (a router factory raising, say), so that a

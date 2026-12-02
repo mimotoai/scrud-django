@@ -174,8 +174,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   hooks were replaced by the computed type's `compute`. Such apps are now
   refused at their URLconf's import (`scrud_django.E016` reports either
   between versions only should that check be bypassed). Two computed
-  registrations of one IRI are still each one's own (follow-up
-  `versioned-computed-row-churn`).
+  registrations of one IRI, by different API versions or unversioned,
+  are still each one's own (follow-up `versioned-computed-row-churn`);
+  one version's are compared (below).
   Functions are compared by value, as hooks are: the same function, or one
   built again alike (a URLconf imported again), is the same, and so is a
   `functools.partial` whose function is the same by these rules
@@ -284,7 +285,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   alike (a second URLconf routing it) it is registered again in place,
   nothing of it forgotten meanwhile; building it again with another
   version (namespace, deprecation, OpenAPI `version`), or re-registering
-  a type with another spec (hooks, schema or context function, ...) or a
+  a type with another spec (hooks, schema or context function, ...; a
+  computed type's `schema_func`, `context_func` and slug too, compared
+  with the label's earlier spec by value before anything is registered,
+  so the documents its first build registered stay served) or a
   governed model with another state (its
   `contexts_for` and `state_of` compared by the same by-value rule as
   hooks), is `ImproperlyConfigured`, and a label's first build that fails

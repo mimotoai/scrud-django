@@ -88,7 +88,10 @@ def isolate_representations(monkeypatch):
         "_REPRESENTATIONS",
         {
             iri: dataclasses.replace(
-                entry, registrants=dict(entry.registrants), claims=dict(entry.claims)
+                entry,
+                registrants=dict(entry.registrants),
+                claims=dict(entry.claims),
+                computed_specs=dict(entry.computed_specs),
             )
             for iri, entry in registration._REPRESENTATIONS.items()
         },
