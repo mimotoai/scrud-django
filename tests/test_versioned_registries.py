@@ -2820,6 +2820,39 @@ def test_a_partial_referring_to_itself_is_another_representation(
         _reset_version(label)
 
 
+class _Ambiguous:
+    """An argument whose ``__eq__`` raises (as a numpy array's does)."""
+
+    __hash__ = object.__hash__
+
+    def __eq__(self, other):
+        raise ValueError("ambiguous")
+
+
+@pytest.mark.django_db
+def test_a_partial_whose_argument_raises_on_comparison_is_another_representation(
+    isolated_registries,
+):
+    iri, label = "tests://AmbiguousPartial", "ambiguous-partial"
+
+    def spec():
+        return _hooked_spec(
+            iri,
+            "ambiguous",
+            functools.partial(_schema_whatever, iri, _Ambiguous()),
+        )
+
+    scrud_django.ninja.api(label=label, types=[spec()], ui_types=False)
+    try:
+        # Not the same (fails closed), rather than the ValueError escaping
+        # the URLconf's import.
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(label=label, types=[spec()], ui_types=False)
+        assert "schema_func" in str(raised.value)
+    finally:
+        _reset_version(label)
+
+
 @pytest.mark.django_db
 def test_a_partial_with_an_equal_but_other_typed_argument_is_refused(
     isolated_registries,

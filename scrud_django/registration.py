@@ -1372,7 +1372,8 @@ def _same_argument(value, other) -> bool:
     functions are one by these rules (``functools.partial(SCHEMA.copy)``
     built again is the same) and their arguments and keywords are the
     same type-strictly (`_same_value`: a URLconf imported again builds
-    equal partials; arguments referring to themselves are not the same);
+    equal partials; arguments referring to themselves, or whose comparison
+    raises, are not the same);
     any other callable object, a built-in method
     (``SCHEMA.copy``: the same method of the same object, by Python's
     ``==``) included, when it is of the same type and equal by its own
@@ -1389,7 +1390,7 @@ def _same_argument(value, other) -> bool:
                 and _same_value(value.args, other.args)
                 and _same_value(value.keywords, other.keywords)
             )
-        except RecursionError:  # arguments referring to themselves
+        except Exception:  # arguments referring to themselves, an exotic __eq__
             return False
     if _same_hook_code(value, other):
         return True
