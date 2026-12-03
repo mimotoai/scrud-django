@@ -508,7 +508,10 @@ def api(
                 # The label's first build failed: it declares nothing, and
                 # leaves nothing of it behind (no URLconf routes it). This
                 # build is the label's only one (`building_version` refuses
-                # one within it), so nothing but its own is forgotten.
+                # one within it), so nothing of another build of the label
+                # is forgotten; registrations made under the label outside
+                # api() (govern(label=...), register_type_options(label=...))
+                # are (follow-up versioned-failed-build-reset).
                 _forget_version(label)
                 if earlier_version is not None:
                     register_version(earlier_version)
@@ -672,7 +675,7 @@ def _build(
 
 
 def _reset_version(label: str) -> None:
-    """Forget everything of the API version `label` in this process (as
+    """Forget the API version `label` in this process (as
     `_forget_version`), once no build of it is running (taking
     `building_version`: within a build of it, ``ImproperlyConfigured``),
     so that it may be declared afresh, with another served set. For tests
@@ -684,16 +687,20 @@ def _reset_version(label: str) -> None:
 
 
 def _forget_version(label: str) -> None:
-    """Forget everything of the API version `label` in this process: its
+    """Forget what this process recorded of the API version `label`: its
     registration and declaration (`register_version`,
     `scrud_django.ninja.versions.declare_served`), its types' options and
     slugs, its catalog entries, its documents, its governed-model
     registrations, and its claims on its types' IRIs with the
-    registrations it left pending (`registration._forget_representations`).
-    A ``ResourceType`` row it wrote stays: the row is the type's, not the
-    version's. Run holding `building_version(label)`: by
-    `_reset_version` (a test's reset), and by `api` when the label's first
-    build fails, which leaves nothing of the label behind."""
+    registrations it left pending (`registration._forget_representations`),
+    those made under the label outside ``api()`` included. A
+    ``ResourceType`` row it wrote stays: the row is the type's, not the
+    version's. So do the routes noted in its namespace
+    (`scrud_django.core.urls.note_api_routes`, as a build ends): after
+    `_reset_version` of a built label, its namespace is still among
+    `scrud_django.core.urls.api_namespaces`. Run
+    holding `building_version(label)`: by `_reset_version` (a test's
+    reset), and by `api` when the label's first build fails."""
     core_versions._forget_version(label)
     ninja_versions._forget_version(label)
     core_types._forget_version(label)

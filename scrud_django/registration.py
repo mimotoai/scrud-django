@@ -1439,12 +1439,20 @@ class TypeSpec:
         stored spec registered for its IRI, unversioned or by any version:
         a spec whose representation differs from it,
         `representation_differences`, is ``ImproperlyConfigured``, naming
-        both registrations and what differs; either way nothing of it is
+        both registrations and what differs; so is a computed spec
+        registered again with a `label` whose ``schema_func``,
+        ``context_func`` or slug differs from the one that label registered
+        it with, `_refuse_other_computed`; either way nothing of it is
         registered; between unversioned registrations alone, hooks follow
         `register_type_options`' rules), then record its hooks
-        (`register_type_options`, replacing any registered for its IRI
-        before; a different set logs a warning; not for a built-in type),
-        then store its row and add it to
+        (`register_type_options`, not for a built-in type: unversioned,
+        they replace those registered for its IRI under the same slug, a
+        different set logging a warning, while a set differing from another
+        slug's, or, for a stored type, from a version's, is
+        ``ImproperlyConfigured``; with a `label`, a set differing from the
+        one the label registered before, or, for a stored type, from its
+        unversioned registration's, is ``ImproperlyConfigured``; nothing is
+        recorded then), then store its row and add it to
         the service catalog (unless `register_service` is false),
         in a transaction on `type_db` (`register_or_defer`: on a database
         error the registration is left pending, and retried when the type

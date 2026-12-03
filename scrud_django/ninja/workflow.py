@@ -407,8 +407,10 @@ class ModelWorkflow:
            method on the IRI must be allowed on it in one of them
            (``AccessDenied`` otherwise, rolled back);
         4. the checked values are saved, field by field as the field
-           stores them, and the transitions are the authorized ones:
-           ``CheckedBodyMismatch``
+           stores them (by ``==`` of the values the field prepares, so a
+           JSON field's ``1``, ``1.0`` and ``true`` are one value: follow-up
+           ``checked-write-json-equality``), and the transitions are the
+           authorized ones: ``CheckedBodyMismatch``
            (rolled back) when a field `values` names holds another value
            in the object `save` returns (for an update, the row read back),
            compared as the field stores both (`_same_field_value`: an aware
@@ -1041,7 +1043,10 @@ class ModelWorkflow:
         3. in that transaction, what `save_checked` does (it makes no
            object check of its own; a route calling it directly authorizes
            the row itself): for a create, the refusal of a key the database
-           assigns or one its field cannot take, the workflow check, for a
+           assigns or one its field cannot take, for an update, the refusal
+           of `values` naming a key of the row with another value than the
+           stored one (``None`` included) or one its field cannot take, the
+           workflow check, for a
            create the refusal of a key a stored row has (a create never
            updates one), the save (a create's must insert the row it
            returns, an instance of the workflow's own model; the check sees
@@ -1091,9 +1096,12 @@ class ModelWorkflow:
         subclass, ``HiddenWorkflowTransitionError`` for a requester who may
         not read the policy or the row), a create naming a key the
         database assigns, a key value its field cannot take, or the
-        natural key of a stored row,
+        natural key of a stored row, and an update naming a key of the row
+        with another value than the stored one (``None`` included) or one
+        its field cannot take,
         ``scrud_django.exceptions.RequestFieldsInvalidError`` (400: a
-        create never updates a stored row, `save_checked` step 2), and a
+        create never updates a stored row, `save_checked` step 2; an
+        update never writes another row through a key), and a
         save that wrote other content than it checked (a create's save
         updating a stored row, or inserting another model's, included)
         ``CheckedBodyMismatch``. Nothing is saved or sent then. An
@@ -1316,9 +1324,11 @@ def _in_column_range(field, value, db: str) -> bool:
 
 def _same_field_value(model: type[Model], obj: Model, name: str, value) -> bool:
     """Whether the checked `value` of the attribute `name` is what `obj`
-    (the saved row) holds, compared as the field stores both, in Python:
-    an aware datetime is the same instant at any offset, a decimal the same
-    amount at any scale, a date given as text the date it parses to. An
+    (the saved row) holds, compared as the field stores both, in Python
+    (``==`` of the prepared values): an aware datetime is the same instant
+    at any offset, a decimal the same amount at any scale, a date given as
+    text the date it parses to; a JSON field's ``1``, ``1.0`` and ``true``
+    are one value (follow-up ``checked-write-json-equality``). An
     attribute that is no concrete field (a property, a many-to-many) is not
     stored with the row: not compared (the transitions are)."""
     field = _concrete_field(model, name)

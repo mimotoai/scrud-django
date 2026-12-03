@@ -522,8 +522,9 @@ def _endpoints() -> dict | None:
 
 
 def type_catalog(request, key):
-    """``ui-type-catalog/all/``: every registered type, as the bootstrap
-    studio lists them (`registered_types`: unfiltered). Served by an API
+    """``ui-type-catalog/all/``: every registered type outside a version,
+    as the bootstrap studio lists them (`registered_types`, with no search
+    and no permission filter). Served by an API
     version, that version's types, under its slugs; by the version the UI
     binds to, only those the UI serves (`answers.serves`), as the studio's
     type browser lists them: the types the studio has pages for."""

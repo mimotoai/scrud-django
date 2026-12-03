@@ -46,7 +46,11 @@ class ApiContext:
     are named in (`urls_namespace`, ``scrud-v1``; an outer ``include`` may
     nest it, `full_namespace`). ``api()`` always names one; ``None`` is
     only the context of an unversioned router built outside any API
-    (``routers.type_router(spec)``: links reversed outside any namespace).
+    (``routers.type_router(spec)``): its routes' links are reversed as
+    `scrud_django.core.urls.absolute_reverse` reverses a name given no
+    namespace (within the request's first), while its own
+    `full_namespace` and `reverse` have no namespace to reverse in
+    (``ImproperlyConfigured``).
     A version's context names a label a version could have
     (`scrud_django.core.versions.is_label`) and its short namespace
     (``is_short_namespace``: a plain non-empty ``str`` without ``:``,
@@ -89,14 +93,24 @@ class ApiContext:
 
     def full_namespace(self) -> str:
         """The namespace the URLconf routes this API in, outer namespaces
-        included (``x:scrud-v2``): `scrud_django.core.urls.full_namespace`."""
+        included (``x:scrud-v2``): `scrud_django.core.urls.full_namespace`.
+        ``ImproperlyConfigured`` when the URLconf in use routes none or
+        several namespaces ending in `urls_namespace` (a version not routed,
+        or routed under several: ``scrud_django.E014``; any context whose
+        `urls_namespace` is ``None``); while that URLconf is still
+        importing, `urls_namespace` itself."""
         return core_urls.full_namespace(self.urls_namespace)
 
     def reverse(self, name: str, *, args=(), kwargs=None, request=None) -> str:
         """The URL of this API's route `name`, reversed within its full
         namespace only (never another API's): absolute given a `request`,
         as `scrud_django.reverse` gives it. ``NoReverseMatch`` when the API
-        has no such route."""
+        has no such route; ``ImproperlyConfigured``, unlogged, when it has
+        no one full namespace (`full_namespace`: not routed, or routed under
+        several namespaces, ``scrud_django.E014``; no `urls_namespace`),
+        where the version's own links
+        (``scrud_django.core.urls.versioned_namespace``) log the same
+        condition and raise ``NoReverseMatch``."""
         return scrud_reverse(
             f"{self.full_namespace()}:{name}",
             args=args or None,

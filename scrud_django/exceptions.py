@@ -1074,8 +1074,10 @@ class CheckedBodyMismatch(ScrudException):
     """A checked save (``ModelWorkflow.save_checked``, ``.write``) whose
     `save` wrote other content than the workflow check authorized: a field
     the checked values name holds another value in the saved row (compared
-    as the field stores both), or the saved row takes other transitions
-    than the authorized ones.
+    as the field stores both, by ``==`` of the prepared values: a JSON
+    field's ``1``, ``1.0`` and ``true`` are one value, follow-up
+    ``checked-write-json-equality``), or the saved row takes other
+    transitions than the authorized ones.
 
     A create's save must also return a row it inserted: one of the
     workflow's own concrete model, with a ``post_save`` with ``created``

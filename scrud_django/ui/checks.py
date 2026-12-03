@@ -251,7 +251,8 @@ def check_ui_api_version(app_configs, **kwargs):
                     f"{len(apis)}: "
                     + ", ".join(_described(full, label) for full, label in apis)
                     + ". With no API_VERSION among versions it binds to no "
-                    "API: its pages, embeds and branch prefixes answer 404.",
+                    "API: its pages and the studio answer 404, its embeds "
+                    "refuse and its branch prefixes find no API base.",
                     hint=_unset_hint(once, several),
                     id=UI_API_VERSION_ID,
                 )

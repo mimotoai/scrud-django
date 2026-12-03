@@ -1208,13 +1208,15 @@ def rbac_context_placements(routed, problems=None):
 
 
 def check_rbac_context_versions(app_configs, **kwargs):
-    """An Error (``scrud_django.E018``) for each own-model type IRI that
-    the API versions the project's URLconf (``ROOT_URLCONF``) routes serve
-    with ``rbac_context`` at different places, or of different JSON Schema
-    types, in their input schemas (``ApiContext.register_documents(...,
-    input_schema=...)``, else their ``schema``): a grant's condition reads
-    the body's fields, and ``rbac_context`` is the one every version names
-    alike, so one grant answers alike whichever version carries a request.
+    """An Error (``scrud_django.E018``) for each own-model or computed type
+    IRI that the API versions the project's URLconf (``ROOT_URLCONF``)
+    routes serve with ``rbac_context`` at different places, or of different
+    JSON Schema types, in their input schemas
+    (``ApiContext.register_documents(..., input_schema=...)``, else their
+    ``schema``; a computed type's ``schema_func``): a grant's condition
+    reads the body's fields, and ``rbac_context`` is the one every version
+    names alike, so one grant answers alike whichever version carries a
+    request.
     A nullable ``rbac_context`` (``str | None``, whose type is the list
     of its options) is a different type from a plain string; an Enum's
     type is its JSON type (a ``str`` Enum is a string). The fields a CEL
@@ -1224,11 +1226,12 @@ def check_rbac_context_versions(app_configs, **kwargs):
     The check calls document callables, each under a savepoint when the
     default connection is in an atomic block (`_savepoint`); a callable
     querying another database alias is not wrapped. One that raises a
-    database error (``django.db.DatabaseError``: a callable querying a
-    database ``migrate`` has not created yet; or ``InterfaceError``, which
-    sits beside it under ``django.db.Error``) is a Warning
-    (``scrud_django.W011``), not an Error, naming the type, the version and
-    the exception: that version is left out of the comparison. One that
+    database error (``django.db.DatabaseError``, as a callable querying a
+    table ``migrate`` has not created yet does; or ``InterfaceError``,
+    which sits beside it under ``django.db.Error``; a lasting error on a
+    migrated database too, follow-up ``w011-lasting-database-error``) is a
+    Warning (``scrud_django.W011``), not an Error, naming the type, the
+    version and the exception: that version is left out of the comparison. One that
     raises anything else, and a document that is (or a callable returns)
     something other than a readable JSON Schema, is an E018."""
     from django.urls import get_resolver
