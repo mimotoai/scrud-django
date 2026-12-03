@@ -83,12 +83,12 @@ def stored_check(request):
     permission = Permission(access.action_iri_for(request.method), ARTICLE)
 
     def check(stored):
-        contexts = contexts_of(ARTICLE_WORKFLOW.contexts_for, stored)
         # A row in a reserved context is missing, even to a superuser: its
         # column, or any of its contexts (the object check drops those).
-        if access.stored_in_reserved_context(stored) or any(
-            access.is_reserved_context(context) for context in contexts
-        ):
+        if access.stored_in_reserved_context(stored):
+            raise access.ObjectNotFound()
+        contexts = contexts_of(ARTICLE_WORKFLOW.contexts_for, stored)
+        if any(access.is_reserved_context(context) for context in contexts):
             raise access.ObjectNotFound()
         with ARTICLE_WORKFLOW.covering(request, item=True):
             access.check_object_access(request, permission, stored, contexts)
