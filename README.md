@@ -921,8 +921,11 @@ A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
   of a table `migrate` has not created yet, is `scrud_django.W011`), and
   the JSON Schema of the body it accepts (`input_schema`, never served:
   what `scrud_django.E018` compares, falling back to `schema`). Call it
-  from the factory: a version serves them under the slug of the prefix the
-  router is mounted at (below);
+  from the factory, on the context it is called with: a version serves
+  them under the slug of the prefix the router is mounted at (below), and
+  a factory registering through a context of another label than the API
+  being built (another version's, or unversioned in a version) is
+  `ImproperlyConfigured`;
 * `ctx.schema_link(iri)` and `ctx.context_link(iri)`: `@scrudful`'s
   `schema_link_or_func` and `context_link_or_func` naming those documents
   (an unversioned API's are scoped-rbac's global `semantic/` documents, as

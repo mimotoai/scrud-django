@@ -1851,12 +1851,15 @@ refuses first). A router factory registering documents
 (`ApiContext.register_documents`) for a type the version serves through
 a type spec (stored, computed or built-in) is refused, and so is a type
 spec of a type whose documents a factory of the version registered,
-whichever comes first (`registration.claim_router_documents`). A build
-refused either way leaves that type's documents in place
-(`tests/test_versioned_registries.py`,
+whichever comes first (`registration.claim_router_documents`). A
+factory registering documents through a context of another label than
+the API `api()` is building (`ninja.versions.building_router`) is
+refused. A build refused any of these ways leaves that type's documents
+in place (`tests/test_versioned_registries.py`,
 `::test_a_label_declared_again_with_a_computed_types_other_documents_is_refused`,
 `::test_a_router_factory_cannot_register_a_type_specs_documents`,
-`::test_a_type_spec_cannot_take_a_router_factorys_documents`).
+`::test_a_type_spec_cannot_take_a_router_factorys_documents`,
+`::test_a_router_factory_registers_documents_only_for_its_own_version`).
 Still open: the documents an own-model router factory registers for its
 own model's type (`ApiContext.register_documents`,
 `core.documents.register_documents`) are not compared: a second URLconf
@@ -1901,7 +1904,7 @@ covering the first case when the factory registers them), and let
 `ApiContext` record the IRI a factory serves even when it registers no
 documents (a `ctx.serves(iri)`, or the governed models' IRIs from
 `core.transitions._SERVED_BY` with the prefix `api()` was building,
-`_building_prefix`). Test: a URLconf with one version serving
+`ninja.versions._building`). Test: a URLconf with one version serving
 `tests.versioned.folders_spec` (`tests://Folder` at `folders`) and, at
 `binders/`, a factory calling `tests.versioned._read_router(ctx,
 model=Note, iri=FOLDER, schema=NoteOut, name="binder")`: it builds

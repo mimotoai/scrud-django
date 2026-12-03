@@ -622,7 +622,7 @@ def _build(
         if not isinstance(router, ninja.Router):
             # A version's factory registers its documents under the slug of
             # its prefix (ApiContext.register_documents).
-            with building_router(prefix):
+            with building_router(label, prefix):
                 router = router(ctx)
             if not isinstance(router, ninja.Router):
                 raise TypeError(

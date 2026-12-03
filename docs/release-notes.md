@@ -326,7 +326,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   own-model router factory registering documents for it
   (`ApiContext.register_documents`) is `ImproperlyConfigured`, and so is
   a type spec of the version for a type whose documents a factory of it
-  registered.
+  registered. A factory registers documents only for the API `api()` is
+  building it for: through a context of another label (another version's,
+  or unversioned in a version) it is `ImproperlyConfigured`.
 * **Deprecation headers.** A deprecated version's responses carry
   `Deprecation` (RFC 9745), `Sunset` (RFC 8594) and `Link` relations
   `deprecation` and `sunset` (appended to the relations a response already

@@ -41,6 +41,7 @@ from django.db import OperationalError, connections
 from django.http import Http404
 from django.test import override_settings
 from django.utils.functional import SimpleLazyObject, empty
+from scoped_rbac import semantic
 
 import scrud_django.ninja
 from scrud_django import registration, services
@@ -68,7 +69,7 @@ from scrud_django.core.versions import (
 )
 from scrud_django.models import Resource, ResourceType
 from scrud_django.ninja.api import _reset_version
-from scrud_django.ninja.versions import representation_conflicts
+from scrud_django.ninja.versions import ApiContext, representation_conflicts
 
 from .fixtures import user_with
 from .models import Post
@@ -5185,6 +5186,69 @@ def test_a_type_spec_cannot_take_a_router_factorys_documents(isolated_registries
         _reset_version(label)
         _reset_version("factory-documents-spec")
         _reset_version("factory-documents-not-plain")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("other", ["cross-v1", None])
+@pytest.mark.parametrize("prefix", ["own/", "other/"])
+def test_a_router_factory_registers_documents_only_for_its_own_version(
+    isolated_registries, monkeypatch, other, prefix
+):
+    # A factory api() builds for one version is handed that version's
+    # context: registering documents through another API's context would
+    # replace that API's (under this factory's prefix as its slug), and
+    # claim the type there, refusing that API's later type spec of it.
+    import ninja
+
+    # scoped-rbac's registry, which an unversioned context registers in.
+    monkeypatch.setattr(semantic, "_generated_schemas", {})
+    monkeypatch.setattr(semantic, "served_by", {})
+    iri = "tests.CrossOwn"
+
+    def own(ctx):
+        ctx.register_documents(iri, schema=_schema_named(iri, "own"))
+        return ninja.Router()
+
+    def foreign(ctx):
+        namespace = "scrud-cross-v1" if other else "scrud"
+        ApiContext(other, namespace).register_documents(
+            iri, schema=_schema_named(iri, "hijacked")
+        )
+        return ninja.Router()
+
+    try:
+        scrud_django.ninja.api(
+            label="cross-v1", types=[], routers={"own/": own}, ui_types=False
+        )
+        before = documents.documents_for("cross-v1", iri)
+        assert documents.resolved(before.schema)["required"] == ["own"]
+        with pytest.raises(ImproperlyConfigured) as raised:
+            scrud_django.ninja.api(
+                label="cross-v2",
+                types=[],
+                routers={prefix: foreign},
+                ui_types=False,
+            )
+        message = str(raised.value)
+        assert iri in message and "'cross-v2'" in message, message
+        assert repr(other) in message, message
+        # Nothing of the other API's changed: its documents (the same
+        # prefix would replace them; another, serve them twice), and no
+        # claim for the refused factory's version.
+        assert documents.documents_for("cross-v1", iri) == before
+        assert documents.documents_for_slug("cross-v1", "own") == before
+        assert documents.documents_for_slug("cross-v1", "other") is None
+        assert ("cross-v2", iri) not in registration._ROUTER_DOCUMENTS
+        with pytest.raises(KeyError):
+            semantic.schema_for(iri)
+        # The own factory, built again, still registers its documents.
+        scrud_django.ninja.api(
+            label="cross-v1", types=[], routers={"own/": own}, ui_types=False
+        )
+        assert documents.documents_for("cross-v1", iri) == before
+    finally:
+        _reset_version("cross-v1")
+        _reset_version("cross-v2")
 
 
 @pytest.mark.django_db

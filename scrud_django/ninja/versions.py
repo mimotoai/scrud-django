@@ -142,7 +142,10 @@ class ApiContext:
         (``type-json-schema``, ``type-json-ld``), the slug being that of
         the prefix the router is mounted at (``"posts/"``: ``posts``;
         ``ImproperlyConfigured`` outside a factory ``api()`` calls, or for
-        a prefix that is not one URL segment). A type the version serves
+        a prefix that is not one URL segment). Within a factory ``api()``
+        calls, a context of another label than the API being built (another
+        version's, or unversioned in a version) is ``ImproperlyConfigured``,
+        before anything is registered. A type the version serves
         through a type spec (stored, computed or built-in) has its spec's
         documents: registering others for it is ``ImproperlyConfigured``,
         and a type spec of a type registered here is refused in the
@@ -151,20 +154,30 @@ class ApiContext:
         ``semantic/`` routes (``scoped_rbac.semantic.register_schema(...,
         front_end="ninja")`` and ``register_context``), as before
         versions."""
+        building = _building.get()
+        if building is not None and building[0] != self.label:
+            raise ImproperlyConfigured(
+                f"ApiContext.register_documents({iri!r}): the router factory "
+                f"api() is building for the API with the label "
+                f"{building[0]!r} (at {building[1]!r}) registers documents "
+                f"for the API with the label {self.label!r}: a factory "
+                "registers documents only for the API api() calls it for "
+                "(another API's would be replaced)."
+            )
         if self.label is None:
             if schema is not None:
                 semantic.register_schema(iri, schema, front_end="ninja")
             if context is not None:
                 semantic.register_context(iri, context)
             return
-        prefix = _building_prefix.get()
-        if prefix is None:
+        if building is None:
             raise ImproperlyConfigured(
                 f"ApiContext.register_documents({iri!r}): the API version "
                 f"{self.label!r} serves a type's documents under the slug "
                 "of the router being built (call it from a router factory "
                 "api() calls)."
             )
+        prefix = building[1]
         slug = router_slug(prefix)
         if not slug_re.fullmatch(slug):
             raise ImproperlyConfigured(
@@ -220,22 +233,24 @@ _DOCUMENT_KINDS = {
     "context_link_or_func": "context",
 }
 
-# The prefix of the own-model router ``api()`` is building (`building_router`).
-_building_prefix: ContextVar[str | None] = ContextVar(
-    "scrud_building_router_prefix", default=None
+# The label of the API whose own-model router ``api()`` is building, and
+# the router's prefix (`building_router`).
+_building: ContextVar[tuple[str | None, str] | None] = ContextVar(
+    "scrud_building_router", default=None
 )
 
 
 @contextmanager
-def building_router(prefix: str) -> Iterator[None]:
-    """Within, an own-model router factory is building the router mounted
-    at `prefix`, under whose slug `ApiContext.register_documents` serves
-    a version's documents."""
-    token = _building_prefix.set(prefix)
+def building_router(label: str | None, prefix: str) -> Iterator[None]:
+    """Within, an own-model router factory is building the router of the
+    API `label` (``None``: unversioned) mounted at `prefix`, under whose
+    slug `ApiContext.register_documents` serves a version's documents;
+    that method refuses to register another API's documents there."""
+    token = _building.set((label, prefix))
     try:
         yield
     finally:
-        _building_prefix.reset(token)
+        _building.reset(token)
 
 
 #: An own-model router factory: the router of one API, built for its

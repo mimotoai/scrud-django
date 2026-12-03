@@ -264,7 +264,7 @@ def test_a_versions_documents_are_registered_by_a_router_factory():
     with pytest.raises(ImproperlyConfigured, match="router factory"):
         ctx.register_documents(POST, schema={"type": "object"})
     with (
-        building_router("a/b/"),
+        building_router("v1", "a/b/"),
         pytest.raises(ImproperlyConfigured, match="one URL segment"),
     ):
         ctx.register_documents(POST, schema={"type": "object"})
