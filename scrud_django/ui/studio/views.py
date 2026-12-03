@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from functools import wraps
-from types import SimpleNamespace
 
 from django.core.handlers.exception import response_for_exception
 from django.http import Http404, HttpResponse
@@ -14,7 +13,6 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from scrud_django.core.bodies import request_json
 from scrud_django.core.computed import check_authenticated
 from scrud_django.core.errors import error_answer
-from scrud_django.core.types import served_slug
 from scrud_django.core.versions import serving_label
 from scrud_django.exceptions import (
     MethodNotAllowedError,
@@ -116,12 +114,15 @@ def registered_types(q: str = "") -> list[dict]:
 
     Run as an API version (`serving_label`: the studio's views run as the
     version the UI binds to, the type catalog as the version serving it),
-    that version's types only, each under the slug the version serves it
-    under (`core.types.served_slug`): a type it serves under a slug of its
-    own (v2's ``todo-items`` over the row's ``todo-lists``) is listed under
-    that slug, and a type it does not serve is not listed. Outside any
-    version, every row under its own slug, as before versions."""
+    the types that version serves only (`_version_slugs`: its built API's
+    types, the built-in and UI types' included), each under its slug there:
+    a type it serves under a slug of its own (v2's ``todo-items`` over the
+    row's ``todo-lists``) is listed under that slug, and a type it does not
+    serve (one only an unversioned API beside it serves, say) is not
+    listed. Outside any version, every row under its own slug, as before
+    versions."""
     label = serving_label()
+    served = None if label is None else _version_slugs(label)
     rows = by_pk(
         unsorted(
             ResourceType.objects.exclude(slug__isnull=True).values_list(
@@ -132,8 +133,8 @@ def registered_types(q: str = "") -> list[dict]:
     found = []
     needle = q.strip().lower()
     for _, slug, uri, schema in rows:
-        if label is not None:
-            slug = _version_slug(slug, uri, label)
+        if served is not None:
+            slug = served.get(uri)
             if slug is None:
                 continue
         title = schema.get("title") if isinstance(schema, dict) else None
@@ -144,13 +145,18 @@ def registered_types(q: str = "") -> list[dict]:
     return sorted(found, key=lambda t: t["slug"])
 
 
-def _version_slug(slug: str, type_uri: str, label: str) -> str | None:
-    """The slug the API version `label` serves the type `type_uri` (stored
-    under `slug`) under (`served_slug`), else ``None``: it serves none."""
-    try:
-        return served_slug(SimpleNamespace(slug=slug, type_uri=type_uri), label=label)
-    except LookupError:
-        return None
+def _version_slugs(label: str) -> dict[str, str]:
+    """The slug of each type the API version `label` serves, by IRI: the
+    types of its built API (`scrud_django.ninja.versions.built_versions`,
+    whose declaration is fixed for the process), never a slug only an
+    unversioned registration of a type gives it. Empty for a version no
+    ``api()`` built."""
+    from scrud_django.ninja.versions import built_versions
+
+    built = built_versions().get(label)
+    if built is None:
+        return {}
+    return {spec.resource_type_uri: spec.slug for spec in built.scrud_specs}
 
 
 @studio_view("GET")

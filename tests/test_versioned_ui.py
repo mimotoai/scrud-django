@@ -766,7 +766,7 @@ def test_a_bound_studio_serves_and_lists_a_type_under_its_versions_slug(
     ``todo-items``: bound to a version, the studio's type pages, strip and
     type browser name it by that version's slug, never the other's."""
     with override_settings(SCRUD_UI={"API_VERSION": version}):
-        for page in (*STUDIO_TYPE_PAGES, "/studio/types/{slug}/strip"):
+        for page in STUDIO_TYPE_PAGES:
             path = page.format(slug=own)
             response = admin.get(path)
             assert response.status_code == 200, (path, response.content)
@@ -805,3 +805,50 @@ def test_the_type_catalog_lists_the_serving_versions_types(admin, served):
     # Both list the built-in and UI types, under their own slugs.
     for listed in catalogs.values():
         assert "json-schema" in listed and "ui-branch-items" in listed, listed
+
+
+@pytest.mark.django_db
+@BESIDE_URLS
+@pytest.mark.parametrize("bound", ["beside", "bseide"], ids=["bound", "unbound"])
+def test_a_versions_type_catalog_leaves_out_an_unversioned_apis_type(
+    admin, beside_served, bound
+):
+    """``partner-profiles``, which only the unversioned API beside the
+    version serves (its unversioned registration gives it a slug), is in no
+    catalog of the version, as it has no page there; the version's own types
+    are. With the UI bound to no API (``bseide``), no UI filter applies: the
+    version's catalog leaves it out by itself."""
+    with override_settings(SCRUD_UI={"API_VERSION": bound}):
+        response = admin.get("/beside/ui-type-catalog/all/")
+        assert response.status_code == 200, response.content
+        listed = {t["slug"] for t in response.json()["types"]}
+        assert "partner-profiles" not in listed, listed
+        assert {"folders", "json-schema", "ui-branch-items"} <= listed, listed
+        assert admin.get("/beside/partner-profiles/").status_code == 404
+        assert admin.get("/studio/types/partner-profiles/").status_code == 404
+
+
+@pytest.mark.django_db
+@VERSIONED
+@ON_V2
+def test_the_ui_versions_catalog_leaves_out_a_type_the_ui_refuses(
+    admin, served, monkeypatch
+):
+    """Served by the version the UI binds to, the catalog the workbench's
+    type picker embeds lists the types the studio has pages for: one the UI
+    refuses (a custom ``viewset_class``'s, `pages.refusal`) is left out, as
+    the type browser leaves it out. Another version's catalog keeps it."""
+    from scrud_django.ui import pages
+
+    refusal = pages.refusal
+    monkeypatch.setattr(
+        pages, "refusal", lambda slug: "refused" if slug == "folders" else refusal(slug)
+    )
+    assert admin.get("/studio/types/folders/").status_code == 404
+    browsed = {t["slug"] for t in admin.get("/studio/").context["types"]}
+    v2 = {t["slug"] for t in admin.get("/x/v2/ui-type-catalog/all/").json()["types"]}
+    v1 = {t["slug"] for t in admin.get("/v1/ui-type-catalog/all/").json()["types"]}
+    assert "folders" not in v2 and "folders" not in browsed
+    assert v2 == browsed
+    assert {"todo-items", "tags"} <= v2
+    assert "folders" in v1

@@ -3532,15 +3532,20 @@ Test: in `tests/test_versioned_ui.py`, serve a version holding one of two
 registered types and GET its `ui-type-catalog/all/`; it should list that type
 only, and lists both today.
 
-Fixed in the commit "fix(ui): the studio names a version's types by the
-version's slugs": `ui.studio.views.registered_types`, which the type browser,
-the type pages and the catalog read, lists the types of the version it runs
-as (`serving_label`: the version the UI binds to for the studio's views, the
-version serving it for the catalog), each under the slug that version serves
-it under (`core.types.served_slug`), and leaves out a type the version does
-not serve. The same change gave the studio a type page, strip and browser
-entry for a type a version serves under a slug of its own (v2's
-`todo-items` over the row's `todo-lists`), which answered 404 and was not
-listed. Tests: `tests/test_versioned_ui.py`
-`::test_the_type_catalog_lists_the_serving_versions_types` and
+Fixed in the commits "fix(ui): the studio names a version's types by the
+version's slugs" and "fix(ui): a version's studio lists only the types it
+serves": `ui.studio.views.registered_types`, which the type browser, the type
+pages and the catalog read, lists the types of the version it runs as
+(`serving_label`: the version the UI binds to for the studio's views, the
+version serving it for the catalog) that the version serves, by its built
+API's types (`ninja.versions.built_versions`, never a slug only an
+unversioned registration gives a type), each under its slug there. Served by
+the version the UI binds to, the catalog also leaves out a type the UI
+refuses (`answers.serves`), as the type browser does. The same change gave
+the studio a type page, strip and browser entry for a type a version serves
+under a slug of its own (v2's `todo-items` over the row's `todo-lists`), which
+answered 404 and was not listed. Tests: `tests/test_versioned_ui.py`
+`::test_the_type_catalog_lists_the_serving_versions_types`,
+`::test_a_versions_type_catalog_leaves_out_an_unversioned_apis_type`,
+`::test_the_ui_versions_catalog_leaves_out_a_type_the_ui_refuses` and
 `::test_a_bound_studio_serves_and_lists_a_type_under_its_versions_slug`.

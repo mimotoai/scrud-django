@@ -37,6 +37,7 @@ from django.urls import NoReverseMatch, reverse
 
 from scrud_django import registration
 from scrud_django.core.authz import may_read_in_context, resource_contexts
+from scrud_django.core.versions import serving_label
 from scrud_django.exceptions import UIBranchInvalidError
 from scrud_django.models import Resource
 from scrud_django.rows import unsorted
@@ -72,8 +73,9 @@ from scrud_django.ui.branches.sync import (
     refuse_push_between,
 )
 from scrud_django.ui.cascade import request_memo
-from scrud_django.ui.conf import ui_reverse
+from scrud_django.ui.conf import ui_reverse, ui_version
 from scrud_django.ui.layers import LAYER_BRANCH, LAYER_BRANCH_NAME, layer_conflicts
+from scrud_django.ui.studio import answers
 from scrud_django.ui.studio.page import (
     branch_conflicts,
     browse_url,
@@ -521,11 +523,17 @@ def _endpoints() -> dict | None:
 
 def type_catalog(request, key):
     """``ui-type-catalog/all/``: every registered type, as the bootstrap
-    studio lists them (`registered_types`: unfiltered; served by an API
-    version, that version's types, under its slugs)."""
+    studio lists them (`registered_types`: unfiltered). Served by an API
+    version, that version's types, under its slugs; by the version the UI
+    binds to, only those the UI serves (`answers.serves`), as the studio's
+    type browser lists them: the types the studio has pages for."""
     if key != CATALOG_KEY:
         raise Http404("No such catalog.")
-    return {"types": registered_types()}
+    found = registered_types()
+    version = ui_version()
+    if version is not None and serving_label() == version.label:
+        found = [t for t in found if answers.serves(t["slug"])]
+    return {"types": found}
 
 
 def selectable_branches(request, key):
