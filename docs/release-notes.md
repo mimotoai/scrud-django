@@ -420,10 +420,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   names a version everywhere; `version=` is only django-ninja's. Each
   helper refuses a `label` no version could have (`"v1\n"`, say, which
   would register under a key no version serves) with a `ValueError`, as
-  `serving_as` does, before it registers anything. `govern` then refuses a
-  `model` that is not a Django model class with a `TypeError`, before it
-  records anything (before, a non-model raised `AttributeError` part-way,
-  or, a model instance, was recorded).
+  `serving_as` does, before it registers anything.
 * **`OutboxEvent.api_label`.** The outbox records the label too. The
   migration `scrud_django_outbox.0002_outboxevent_api_label` adds the
   column: run `migrate`.
@@ -465,6 +462,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Changed
 
+* **`govern` refuses a non-model.** `core.transitions.govern` refuses a
+  `model` that is not a Django model class with a `TypeError`, before it
+  records anything. In 0.18.0 a non-model raised `AttributeError`
+  part-way, and a saved model instance was recorded, governing nothing.
 * **`CheckedBodyMismatch` keeps its diagnosis apart.** Its `detail`, its
   `str()`, its `args` (so its `repr()`) and DRF's view of it (`as_drf`,
   DRF's own exception handler) are its generic `default_detail`, which
