@@ -1,5 +1,7 @@
 # API versioning: fourth whole-MR self-review fixes Implementation Plan
 
+> Historical: this file records the work as planned on 2026-12-02; the README, `CLAUDE.md` and `docs/follow-ups.md` describe current behaviour.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Fix what a fourth whole-MR self-review of `7c62faa` found: a computed type's documents swapped by a label declared again, a version label with a trailing newline, untested guards on hand-written writes, small behaviour gaps, and doc sentences untrue of the code.

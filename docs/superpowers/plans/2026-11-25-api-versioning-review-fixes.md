@@ -1,5 +1,7 @@
 # API Versioning: Review Fixes Implementation Plan
 
+> Historical: this file records the work as planned on 2026-11-25; the README, `CLAUDE.md` and `docs/follow-ups.md` describe current behaviour.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Address the maintainer review of the API versioning merge request (`eeeac5f`, "changes requested"): two authorization holes, the remaining cross-version fallbacks, robustness gaps, the full `label` rename, and the documentation corrections.

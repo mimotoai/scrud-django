@@ -1,5 +1,7 @@
 # API versioning: review round 3 fixes Implementation Plan
 
+> Historical: this file records the work as planned on 2026-11-30; the README, `CLAUDE.md` and `docs/follow-ups.md` describe current behaviour.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Close every finding of the maintainer's third review of `feature/api-versioning` (review of `f4de039`): four "should fix" items, three doc corrections and eight nits.

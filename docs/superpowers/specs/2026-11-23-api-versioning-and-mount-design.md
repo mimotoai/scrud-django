@@ -501,3 +501,23 @@ and fires the same actions.
   release-notes "Upgrading" entries.
 - Documentation: a README section "Versioned APIs" and `docs/ui.md` updates
   for `API_VERSION`.
+
+## Implemented differently
+
+The design above is kept as approved. Where the code came to do otherwise,
+the README ("Versioned APIs"), `docs/ui.md`, `CLAUDE.md` and
+`docs/follow-ups.md` describe what it does:
+
+- §2: the `ResourceType` row keeps the slug of the type's first
+  registration, unversioned or by a version, not of the first version
+  that registers it; under `DEBUG` an unversioned registration writes its
+  own slug, a version's never does. No version routes by that column (a
+  built-in type's slug aside), but an unversioned API still does
+  (follow-up `unversioned-slug-column-ambiguity`).
+- §5: with several scrud APIs and no `API_VERSION`, `scrud_django_ui.E003`
+  errors only when one of them is a version (the UI then binds to no API).
+  Several unversioned APIs and no version keep the lookup they had before
+  versions, a type's route being the first that reverses, with no error.
+- §7: operation ids repeat across versions, and within one version the GET
+  and HEAD of one route share one id, as django-ninja describes them
+  (follow-up `ninja-openapi-head-operation-id`).

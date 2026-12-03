@@ -1,5 +1,7 @@
 # API versioning: round-5 review fixes Implementation Plan
 
+> Historical: this file records the work as planned on 2026-12-02; the README, `CLAUDE.md` and `docs/follow-ups.md` describe current behaviour.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Address the round-5 review of `6e234ae`: the remaining swaps and escapes in `_same_value` and `_same_argument`, a failed build's pending registration reverting a corrected build's row, unpinned guards and doc corrections.

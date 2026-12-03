@@ -1,5 +1,7 @@
 # API Versioning and Mount Location Implementation Plan
 
+> Historical: this file records the work as planned on 2026-11-24; the README, `CLAUDE.md` and `docs/follow-ups.md` describe current behaviour.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Serve several versions of a scrud ninja API side by side, each at a location the app chooses, with links, documents, OpenAPI, deprecation headers and the UI each bound to one version, while authorization and workflow stay one per type. A hand-written ninja API writes governed models through the same checks.

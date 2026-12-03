@@ -1,5 +1,7 @@
 # API versioning: whole-MR review fixes Implementation Plan
 
+> Historical: this file records the work as planned on 2026-11-30; the README, `CLAUDE.md` and `docs/follow-ups.md` describe current behaviour.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Close the two holes and four test gaps a whole-MR review of `feature/api-versioning` (`19bcbe1..7760fa2`) found, before the maintainer's next look.
