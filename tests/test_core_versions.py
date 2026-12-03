@@ -221,12 +221,15 @@ def test_a_namespace_that_is_empty_or_qualified_is_refused(namespace):
         "https://example.org/d\rnext",
         "https://example.org/d>; rel=\"other\", <https://evil.example",
         "<https://example.org/d",
+        "https://example.org/d>x",
+        "",
     ],
 )
 def test_a_link_that_would_break_its_header_is_refused(name, link):
     # A Link target is written between "<" and ">" in a header: a CR or LF
     # would fail every response of the version (BadHeaderError), an angle
-    # bracket would end the target early.
+    # bracket would end the target early (a ">" alone too), and an empty
+    # one names nothing ("<>": the response's own URL).
     kwargs = {
         "deprecated": datetime(2027, 1, 1, tzinfo=UTC),
         "sunset": datetime(2027, 6, 30, tzinfo=UTC),

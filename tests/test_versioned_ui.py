@@ -17,9 +17,10 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core import checks
 from django.db import connection
+from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
-from django.urls import NoReverseMatch
+from django.urls import NoReverseMatch, resolve
 
 from scrud_django.core.urls import absolute_reverse
 from scrud_django.core.versions import serving_as
@@ -652,3 +653,101 @@ def test_unbound_is_one_object_under_copy_and_pickle():
     assert copy.deepcopy({"bound": [UNBOUND]})["bound"][0] is UNBOUND
     for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
         assert pickle.loads(pickle.dumps(UNBOUND, protocol)) is UNBOUND
+
+
+@pytest.mark.django_db
+@VERSIONED
+@ON_V2
+def test_every_studio_and_branch_file_view_runs_as_the_ui_version(
+    admin, served, monkeypatch
+):
+    """Each studio route (`scrud_django.ui.studio.urls`) and the CSS and JS
+    file routes run as the version the UI binds to (``serving_ui``), as its
+    pages do: the label each reads, recorded where each view starts (the
+    studio's authentication, the files' answer), is v2's."""
+    from scrud_django.core.versions import serving_label
+    from scrud_django.ui.branches import file_views
+    from scrud_django.ui.studio import urls as studio_urls
+    from scrud_django.ui.studio import views as studio_views
+    from scrud_django.ui.urls import ui_urlpatterns
+
+    read = []
+    check_authenticated = studio_views.check_authenticated
+
+    def recording(request):
+        read.append(serving_label())
+        return check_authenticated(request)
+
+    def served_file(request, files, name, etag, content_type):
+        read.append(serving_label())
+        return HttpResponse(status=404)
+
+    monkeypatch.setattr(studio_views, "check_authenticated", recording)
+    monkeypatch.setattr(file_views, "_served", served_file)
+    user = User.objects.get(username="admin")
+    files = [p for p in ui_urlpatterns if p.name in ("ui-css-file", "ui-js-file")]
+    patterns = [*studio_urls.urlpatterns, *files]
+    assert len(files) == 2 and len(patterns) == len(studio_urls.urlpatterns) + 2
+    for pattern in patterns:
+        read.clear()
+        request = RequestFactory().get("/studio/")
+        request.user = user
+        request.session = admin.session
+        pattern.callback(request, **dict.fromkeys(pattern.pattern.converters, "x"))
+        assert read == ["v2"], (str(pattern.pattern), read)
+    # A slug only v2 serves (v1's to-do lists are v2's ``todo-items``) has
+    # a studio sample; bound to v1, it has none.
+    assert admin.get("/studio/types/todo-items/sample").status_code == 200
+    assert admin.get("/studio/types/todo-lists/sample").status_code == 404
+    with override_settings(SCRUD_UI={"API_VERSION": "v1"}):
+        assert admin.get("/studio/types/todo-items/sample").status_code == 404
+        assert admin.get("/studio/types/todo-lists/sample").status_code == 200
+
+
+@pytest.mark.django_db
+@VERSIONED
+@override_settings(SCRUD_UI={"API_VERSION": ["v1"]})
+def test_an_api_version_that_is_no_str_binds_the_ui_to_no_api(served):
+    # A list (unhashable) is no label: no API, not a TypeError.
+    from scrud_django.ui.conf import UNBOUND, ui_api, ui_version
+
+    assert ui_api() is UNBOUND
+    assert ui_namespace() is None
+    assert ui_version() is None
+    assert [found.obj for found in _e003()], check_ui_api_version(None)
+
+
+@pytest.mark.django_db
+@VERSIONED
+@ON_V2
+def test_a_version_registered_after_the_urlconf_was_read_is_bound(served, monkeypatch):
+    # The routed APIs are cached per URLconf and per registered versions:
+    # one registered later (a URLconf importing another) is seen.
+    from scrud_django.core import versions as versions_module
+    from scrud_django.core.versions import register_version
+    from scrud_django.ui.conf import UNBOUND, routed_apis, ui_api
+
+    v2 = versions_module.versions()["v2"]
+    without = {k: v for k, v in versions_module.versions().items() if k != "v2"}
+    monkeypatch.setattr(versions_module, "_versions", without)
+    assert ("x:scrud-v2", "v2") not in routed_apis()
+    assert ui_api() is UNBOUND
+    register_version(v2)
+    assert ("x:scrud-v2", "v2") in routed_apis()
+    assert ui_api() == ("x:scrud-v2", v2)
+
+
+@pytest.mark.django_db
+@BESIDE_URLS
+@override_settings(SCRUD_UI={"API_VERSION": "bseide"})
+def test_an_unbound_ui_reads_through_the_api_serving_the_request(beside_served):
+    # Bound to no API, the UI finds no route of its own, but a request an
+    # API serves still names that API's.
+    from scrud_django.ui.conf import ui_route_name
+
+    assert ui_route_name("partner-profiles", "list") is None
+    request = RequestFactory().get("/plain/partner-profiles/")
+    request.resolver_match = resolve(request.path)
+    assert ui_route_name("partner-profiles", "list", request=request) == (
+        "plain-beside:partner-profiles-list"
+    )

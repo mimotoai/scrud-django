@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.core.exceptions import ImproperlyConfigured
 from django.test import RequestFactory, override_settings
 from django.urls import NoReverseMatch, resolve, set_urlconf
 from django.utils.timezone import now
@@ -23,6 +24,7 @@ from scoped_rbac.models import Role, RoleAssignment
 from scrud_django.checks import check_api_namespaces, check_api_versions
 from scrud_django.core import urls as core_urls
 from scrud_django.core.urls import absolute_reverse, first_absolute_reverse
+from scrud_django.core.versions import serving_as
 from scrud_django.exceptions import StoredPolicyReference
 from scrud_django.registration import (
     ResourceRegistration,
@@ -136,6 +138,30 @@ def test_full_namespace_walks_the_urlconf_in_use(served):
         set_urlconf(None)
     assert core_urls.full_namespace("inner") == "a:b:inner"
     assert core_urls.known_full_namespace("scrud-v2") == "scrud-v2"
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.nested_api_urls")
+def test_a_cached_full_namespace_is_never_answered_for_another_urlconf(served):
+    # Cached while another URLconf routed the request, the answer is that
+    # URLconf's: the one in use, which does not route the version, is
+    # answered the short name, before anything walks it.
+    set_urlconf("tests.versioned_urls")
+    try:
+        assert core_urls.full_namespace("scrud-v2") == "x:scrud-v2"
+    finally:
+        set_urlconf(None)
+    assert core_urls.known_full_namespace("scrud-v2") == "scrud-v2"
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.version_twice_urls")
+def test_a_namespace_routed_twice_has_no_full_namespace():
+    # ``a:scrud-twice`` and ``b:scrud-twice``: neither is chosen.
+    with pytest.raises(ImproperlyConfigured, match="2 namespaces"):
+        core_urls.full_namespace("scrud-twice")
+    assert core_urls.known_full_namespace("scrud-twice") == "scrud-twice"
+    assert core_urls.full_namespace("scrud-once") == "scrud-once"
 
 
 @pytest.mark.django_db
@@ -414,3 +440,37 @@ def test_an_unversioned_api_under_outer_namespaces_describes_its_links_there(adm
     item_targets = _walk_hsr(admin, base, item)
     assert any("/json-schema/" in url for url in item_targets), item_targets
     assert any("/json-ld/" in url for url in item_targets), item_targets
+
+
+#: An unversioned API (``plain-beside``, at ``/plain/``) beside the
+#: version ``beside`` (at ``/beside/``): both route the JSON Schema list.
+BESIDE_URLS = pytest.mark.urls("tests.version_beside_unversioned_urls")
+
+
+@pytest.mark.django_db
+@BESIDE_URLS
+def test_a_named_namespace_is_never_replaced_by_the_serving_label():
+    # Work in hand serving the version (a UI action run as it) that links
+    # into the unversioned API by naming its namespace: there it links.
+    with serving_as("beside"):
+        assert absolute_reverse("json-schema-list", namespace="scrud-beside") == (
+            "/beside/json-schema/"
+        )
+        assert absolute_reverse("json-schema-list", namespace="plain-beside") == (
+            "/plain/json-schema/"
+        )
+        assert absolute_reverse("json-schema-list") == "/beside/json-schema/"
+
+
+@pytest.mark.django_db
+@BESIDE_URLS
+def test_a_request_an_unversioned_api_serves_links_within_it_under_serving_as():
+    # A request the unversioned API resolved, under work in hand serving
+    # the version: its links stay in the API that serves it.
+    request = RequestFactory().get("/plain/partner-profiles/")
+    request.resolver_match = resolve(request.path)
+    assert request.resolver_match.namespace == "plain-beside"
+    with serving_as("beside"):
+        assert absolute_reverse("json-schema-list", request=request) == (
+            "http://testserver/plain/json-schema/"
+        )

@@ -350,6 +350,25 @@ def test_a_version_whose_type_routes_do_not_reverse_is_an_error():
     assert "scrud_django.E019" in {message.id for message in ran}, ran
 
 
+@pytest.mark.django_db
+@VERSIONED
+def test_a_slug_clash_in_a_version_the_urlconf_does_not_route_is_not_reported():
+    # Built (process-wide) by importing its URLconf, but not routed by the
+    # one in use: E015 asks only of the versions it routes.
+    clash = importlib.import_module("tests.version_slug_clash_urls").CLASH
+    assert slug_conflicts(clash.scrud_specs, clash.scrud_declaration.routers)
+    assert check_version_slugs(None) == []
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.version_twice_captured_urls")
+def test_a_version_routed_under_two_namespaces_is_not_asked_to_reverse():
+    # Neither location reverses its type routes; which one its links name
+    # is undecided, E014's to report, not E019's.
+    assert [e.id for e in check_api_versions(None)] == ["scrud_django.E014"]
+    assert check_version_routes(None) == []
+
+
 def test_an_iri_under_two_slugs_in_a_version_is_a_conflict():
     renamed = dataclasses.replace(folders_spec, slug="binders")
     declaration = VersionDeclaration(types=(folders_spec, renamed), routers={})

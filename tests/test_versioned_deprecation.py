@@ -6,11 +6,16 @@ version that is not deprecated does neither (`tests.deprecated_urls`:
 registered process-wide and importing the URLconf registers its types and
 documents under them)."""
 
+import re
 from urllib.parse import urlsplit
 
 import pytest
 from django.contrib.auth.models import User
+from django.http import Http404
+from django.test import RequestFactory
+from django.urls import resolve
 from django.utils.http import http_date
+from ninja.errors import ConfigError
 
 from scrud_django.core.versions import versions
 
@@ -244,3 +249,98 @@ def test_every_refusal_of_a_deprecated_version_carries_the_headers(
     for response, status in expected.items():
         assert response.status_code == status, (status, response.content)
         _assert_deprecated(response)
+
+
+@pytest.mark.django_db
+@DEPRECATED
+def test_a_head_of_a_deprecated_versions_routes_carries_the_headers(admin, served):
+    item_path = urlsplit(_created(admin, "/old/")["Location"]).path
+    for path in (item_path, "/old/todo-lists/", "/old/posts/"):
+        response = admin.head(path)
+        assert response.status_code == 200, (path, response.content)
+        _assert_deprecated(response)
+    assert "Deprecation" not in admin.head("/new/todo-lists/")
+
+
+@pytest.mark.django_db
+@DEPRECATED
+def test_a_deprecated_versions_docs_page_carries_the_headers(admin, served):
+    docs = admin.get("/old/docs")
+    assert docs.status_code == 200, docs.content
+    _assert_deprecated(docs)
+    plain = admin.get("/new/docs")
+    assert plain.status_code == 200, plain.content
+    assert "Deprecation" not in plain
+
+
+@pytest.mark.django_db
+@DEPRECATED
+def test_a_server_error_a_route_answers_itself_carries_the_headers(admin, served):
+    # A 5xx the view answers (not an exception escaping it) is the
+    # version's answer too.
+    response = admin.get("/old/unavailable/")
+    assert response.status_code == 503, response.content
+    _assert_deprecated(response)
+
+
+@pytest.mark.django_db
+@DEPRECATED
+def test_a_404_for_a_path_matching_no_route_carries_no_headers(admin, served):
+    # Documented as not covered (`serve_version`): Django's 404 for a path
+    # no route of the version matches never reaches one of its views.
+    for path in ("/old/nope/xyz/", "/old/unknown-slug/"):
+        response = admin.get(path)
+        assert response.status_code == 404, (path, response.content)
+        assert "Deprecation" not in response, path
+
+
+def _patterns(patterns):
+    """Every URL pattern of `patterns`, included ones too, with its route."""
+    for pattern in patterns:
+        if hasattr(pattern, "url_patterns"):
+            for route, inner in _patterns(pattern.url_patterns):
+                yield str(pattern.pattern) + route, inner
+        else:
+            yield str(pattern.pattern), pattern
+
+
+@pytest.mark.django_db
+@DEPRECATED
+def test_every_url_pattern_of_a_deprecated_version_carries_the_headers(admin, served):
+    """Each pattern's view, called as Django calls it (a GET, each path
+    parameter ``x``; whatever it answers, a 405 or a 404 included), even
+    one another pattern of the same route shadows (reached by no URL)."""
+    from tests.deprecated_urls import V1
+
+    user = User.objects.get(username="admin")
+    patterns = list(_patterns(V1.urls[0]))
+    assert len(patterns) > 100
+    routes, unbuilt = set(), set()
+    for route, pattern in patterns:
+        path = "/old/" + re.sub(r"<(?:\w+:)?\w+>", "x", route)
+        request = RequestFactory().get(path)
+        request.user = user
+        request.session = admin.session
+        request.resolver_match = resolve(path)
+        kwargs = dict.fromkeys(pattern.pattern.converters, "x")
+        try:
+            response = pattern.callback(request, **kwargs)
+        except ConfigError as error:
+            # Follow-up hsr-context-less-types: the JSON Schema type's
+            # HTTP Schema Resources are a 500 (an escaping exception).
+            assert "no RDF context link" in str(error), (route, error)
+            unbuilt.add(route)
+            continue
+        except Http404:
+            # ninja's home view at the version's root raises Django's 404
+            # (an escaping exception, as a path matching no route is).
+            assert route == "", route
+            unbuilt.add(route)
+            continue
+        _assert_deprecated(response)
+        routes.add(route)
+    assert unbuilt == {"json-schema/_hsr/_root", "json-schema/_hsr/slug", ""}
+    # The docs, the OpenAPI document, the types', the roles' and the
+    # own-model routers' routes.
+    for route in ("docs", "openapi.json", "todo-lists/<slug>/", "roles/", "posts/"):
+        assert route in routes, sorted(routes)

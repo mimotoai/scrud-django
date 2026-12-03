@@ -6,12 +6,15 @@ route that edits the instance first, or passes a stale one, acts on a row
 only where the user may write it, as scrud's own-model routes
 (``scoped_rbac.ninja.rbac_load``) decide it."""
 
+import base64
 import logging
 import uuid
 
 import pytest
+from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.test import override_settings
+from django.middleware.csrf import _get_new_csrf_string
+from django.test import Client, RequestFactory, override_settings
 from django.urls import get_resolver
 from ninja import Schema
 from scoped_rbac import access
@@ -3281,3 +3284,295 @@ def test_a_create_naming_a_link_to_a_free_parents_key_creates(served, volume_rec
         {"number": 7, "title": "mine"},
     ]
     assert [sent["action"] for sent in volume_received] == ["CREATE"]
+
+
+#: `tests.versioned_bare_urls`: routes calling ``write`` and ``delete``
+#: with nothing resolving the user first (no scrud `entry`).
+BARE = pytest.mark.urls("tests.versioned_bare_urls")
+#: May read, create, update and delete posts in "a".
+WRITES = {**READ, "http.POST": [POST], "http.PUT": [POST], "http.DELETE": [POST]}
+JSON = "application/json"
+
+
+def _writes(client, prefix, post, **headers):
+    """A create of a draft in "a", an update of `post`'s title and a
+    delete of `post`, through the routes at `prefix`: their responses."""
+    created = client.post(
+        prefix,
+        {"title": "new", "state": "draft", "rbac_context": "a"},
+        content_type=JSON,
+        headers=headers,
+    )
+    updated = client.post(
+        f"{prefix}{post.pk}/", {"title": "edited"}, content_type=JSON, headers=headers
+    )
+    deleted = client.delete(f"{prefix}{post.pk}/", headers=headers)
+    return created, updated, deleted
+
+
+def _spy(call):
+    """`call` and the list of its calls (each its result), as a route's
+    `save` or `delete`."""
+    calls = []
+
+    def spied():
+        calls.append(call())
+        return calls[-1]
+
+    return calls, spied
+
+
+def _session_request(user, method):
+    """A `method` request of the session's `user` with no CSRF token, as a
+    hand-written route gets it (`_request` without the test client's
+    exemption)."""
+    request = getattr(RequestFactory(), method)("/bare/posts/")
+    request.user = user
+    return request
+
+
+def _csrf_session(user, token=None):
+    """A client enforcing CSRF checks, signed in as `user` (with `token`, its
+    CSRF cookie: a request passes the check with the token also in its
+    ``X-CSRFToken`` header)."""
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    if token is not None:
+        client.cookies["csrftoken"] = token
+    return client
+
+
+@pytest.mark.django_db
+@BARE
+def test_a_session_users_write_and_delete_without_a_csrf_token_are_refused(
+    served, post_policy, received
+):
+    """A route with no ninja authentication and nothing before ``write``
+    and ``delete``: the session's cookie alone never writes (ninja's views
+    are CSRF-exempt, so the check is ``resolve_user``'s, theirs). It comes
+    first, as DRF's authentication comes before its permissions: a reader
+    without the grants is refused by it too."""
+    post = _stored("t", "a")
+    before = list(_row(post))
+    for user in (assign_role(WRITES, "a"), assign_role(READ, "a")):
+        for response in _writes(_csrf_session(user), "/bare/posts/", post):
+            assert response.status_code == 403, response.content
+            assert response.json()["error"] == "permission_denied"
+            message = response.json()["message"]
+            assert message.startswith("CSRF Failed"), message
+    # Called directly, as such a route calls them: refused before the
+    # route's save runs (not only by the post-save check, rolled back).
+    user = assign_role(WRITES, "a")
+    edited = {"title": "edited"}
+    for instance, values, save in (
+        (
+            None,
+            {"title": "new", "state": "draft", "rbac_context": "a"},
+            lambda: Post.objects.create(title="new", rbac_context="a"),
+        ),
+        (post, edited, _updater(post, edited)),
+    ):
+        saves, spied = _spy(save)
+        with pytest.raises(access.AccessDenied, match="CSRF Failed"):
+            _v0_workflow().write(
+                _session_request(user, "post"),
+                instance=instance,
+                values=values,
+                save=spied,
+            )
+        assert saves == []
+    deletes, delete = _spy(lambda: Post.objects.filter(pk=post.pk).delete())
+    with pytest.raises(access.AccessDenied, match="CSRF Failed"):
+        _v0_workflow().delete(
+            _session_request(user, "delete"), instance=post, delete=delete
+        )
+    assert deletes == []
+    assert Post.objects.count() == 1
+    assert list(_row(post)) == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@BARE
+def test_a_session_users_write_and_delete_with_a_csrf_token_are_made(
+    served, post_policy, received
+):
+    post = _stored("t", "a")
+    token = _get_new_csrf_string()
+    created, updated, deleted = _writes(
+        _csrf_session(assign_role(WRITES, "a"), token),
+        "/bare/posts/",
+        post,
+        X_CSRFToken=token,
+    )
+    assert created.status_code == 201, created.content
+    assert updated.status_code == 200, updated.content
+    assert updated.json()["title"] == "edited"
+    assert deleted.status_code == 204, deleted.content
+    assert list(Post.objects.values_list("title", flat=True)) == ["new"]
+    assert [sent["action"] for sent in received] == ["CREATE", "UPDATE", "DELETE"]
+
+
+@pytest.mark.django_db
+@BARE
+def test_write_and_delete_act_as_the_user_the_route_authenticated(
+    served, post_policy, received
+):
+    """``request.auth`` (a route's ninja authentication), not the
+    session's user: a bearer token naming a writer writes, with no CSRF
+    token (a header credential), over a session of a reader; one naming
+    a reader is refused over a session of a writer."""
+    writer = assign_role(WRITES, "a")
+    reader = assign_role(READ, "a")
+    post = _stored("t", "a")
+    before = list(_row(post))
+    refused = _writes(
+        _csrf_session(writer),
+        "/token/posts/",
+        post,
+        Authorization=f"Bearer {reader.username}",
+    )
+    for response in refused:
+        assert response.status_code == 403, response.content
+        assert response.json()["error"] == "permission_denied"
+        assert "CSRF" not in response.json()["message"]
+    assert Post.objects.count() == 1
+    assert list(_row(post)) == before
+    assert received == []
+    created, updated, deleted = _writes(
+        _csrf_session(reader),
+        "/token/posts/",
+        post,
+        Authorization=f"Bearer {writer.username}",
+    )
+    assert created.status_code == 201, created.content
+    assert updated.status_code == 200, updated.content
+    assert deleted.status_code == 204, deleted.content
+    assert [sent["action"] for sent in received] == ["CREATE", "UPDATE", "DELETE"]
+    assert {sent["user"] for sent in received} == {writer}
+
+
+@pytest.mark.django_db
+@BARE
+def test_write_and_delete_act_as_the_ninja_user_hooks_user(
+    served, post_policy, received
+):
+    """With ``SCOPED_RBAC["NINJA_USER"]`` set, its user
+    (`tests.basic_auth_hook.basic_user`: a Basic credential's), on a route
+    with no ninja authentication."""
+    writer = assign_role(WRITES, "a")
+    post = _stored("t", "a")
+    basic = base64.b64encode(f"{writer.username}:test_password".encode()).decode()
+    hooked = {**settings.SCOPED_RBAC, "NINJA_USER": "tests.basic_auth_hook.basic_user"}
+    with override_settings(SCOPED_RBAC=hooked):
+        created, updated, deleted = _writes(
+            Client(enforce_csrf_checks=True),
+            "/bare/posts/",
+            post,
+            Authorization=f"Basic {basic}",
+        )
+    assert created.status_code == 201, created.content
+    assert updated.status_code == 200, updated.content
+    assert deleted.status_code == 204, deleted.content
+    assert {sent["user"] for sent in received} == {writer}
+
+
+@pytest.mark.django_db
+@BARE
+def test_an_inactive_user_writes_and_deletes_as_the_anonymous_user(
+    served, post_policy, received
+):
+    """An inactive user (``is_active`` false) holds no grants, however the
+    route gives it: authenticated by the route (``request.auth``), or set
+    as ``request.user`` (a session's check passed)."""
+    inactive = assign_role(WRITES, "a")
+    inactive.is_active = False
+    inactive.save()
+    post = _stored("t", "a")
+    before = list(_row(post))
+    for response in _writes(
+        Client(enforce_csrf_checks=True),
+        "/token/posts/",
+        post,
+        Authorization=f"Bearer {inactive.username}",
+    ):
+        assert response.status_code == 403, response.content
+        assert response.json()["error"] == "permission_denied"
+    # Set as request.user, called directly: refused before the route's
+    # save or delete runs (not only by the post-save check, rolled back).
+    workflow = _v0_workflow()
+    values = {"title": "edited"}
+    for instance, written, save in (
+        (
+            None,
+            {"title": "new", "state": "draft", "rbac_context": "a"},
+            lambda: Post.objects.create(title="new", rbac_context="a"),
+        ),
+        (post, values, _updater(post, values)),
+    ):
+        saves, spied = _spy(save)
+        with pytest.raises(access.AccessDenied):
+            workflow.write(
+                _request(inactive, "post"),
+                instance=instance,
+                values=written,
+                save=spied,
+            )
+        assert saves == []
+    deletes, delete = _spy(lambda: Post.objects.filter(pk=post.pk).delete())
+    with pytest.raises(access.AccessDenied):
+        workflow.delete(_request(inactive, "delete"), instance=post, delete=delete)
+    assert deletes == []
+    assert Post.objects.count() == 1
+    assert list(_row(post)) == before
+    assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_delete_reads_a_copy_of_the_request(served, post_policy, received):
+    """``delete`` checks a copy of `request` whose method is ``DELETE``:
+    the request the route got keeps its method and carries no user
+    ``delete`` resolved."""
+    deleter = assign_role(WRITES, "a")
+    post = _stored("t", "a")
+    request = _request(deleter, "patch")
+    _v0_workflow().delete(request, instance=post)
+    assert not Post.objects.filter(pk=post.pk).exists()
+    assert request.method == "PATCH"
+    assert request.user is deleter
+    assert not hasattr(request, "_scoped_rbac_ninja_user")
+    assert not hasattr(request, "_scoped_rbac_csrf_checked")
+    assert [sent["action"] for sent in received] == ["DELETE"]
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_body_conditioned_create_is_refused_before_the_save(
+    served, post_policy, received
+):
+    """A create's request-level check (``authorize_write``) reads `values`
+    as the body: a POST grant conditioned on the body refuses there, before
+    the route's save runs (not only in the post-save check, rolled back),
+    and allows another body."""
+    creator = assign_role(
+        {**READ, "http.POST": {POST: {"condition": 'title != "secret"'}}}, "a"
+    )
+    workflow = _v0_workflow()
+    secret = {"title": "secret", "state": "draft", "rbac_context": "a"}
+    saves, save = _spy(lambda: Post.objects.create(**secret))
+    with pytest.raises(access.AccessDenied):
+        workflow.write(
+            _request(creator, "post"), instance=None, values=secret, save=save
+        )
+    assert saves == []
+    assert not Post.objects.exists()
+    # The condition is the body's: another title is created.
+    allowed = {**secret, "title": "allowed"}
+    saves, save = _spy(lambda: Post.objects.create(**allowed))
+    created = workflow.write(
+        _request(creator, "post"), instance=None, values=allowed, save=save
+    )
+    assert saves == [created]
+    assert list(Post.objects.values_list("title", flat=True)) == ["allowed"]
+    assert [sent["action"] for sent in received] == ["CREATE"]
