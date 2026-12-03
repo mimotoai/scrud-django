@@ -10,9 +10,6 @@ import enum
 
 import pytest
 from django.core import checks
-from django.db.migrations.exceptions import NodeNotFoundError
-from django.db.migrations.loader import MigrationLoader
-from django.db.migrations.recorder import MigrationRecorder
 from django.db.utils import InterfaceError, OperationalError, ProgrammingError
 from pydantic import BaseModel, TypeAdapter
 
@@ -219,27 +216,9 @@ def _raises():
     raise OperationalError("no such table: posts_schema")
 
 
-@pytest.fixture
-def unmigrated(monkeypatch):
-    """The default database as ``migrate`` finds it before its first run:
-    reachable, no migration applied (its migration table read as empty)."""
-    monkeypatch.setattr(MigrationRecorder, "applied_migrations", lambda self: {})
-
-
-@pytest.fixture
-def unreachable(monkeypatch):
-    """The default database unreachable when the checks read its migration
-    table."""
-
-    def refused(self):
-        raise OperationalError("could not connect to server: Connection refused")
-
-    monkeypatch.setattr(MigrationRecorder, "applied_migrations", refused)
-
-
 @pytest.mark.django_db
 @VERSIONED
-def test_a_raising_document_callable_is_a_warning_not_an_error(served, unmigrated):  # noqa: F811
+def test_a_raising_document_callable_is_a_warning_not_an_error(served):  # noqa: F811
     with _v2_registers(input_schema=_raises):
         messages = check_rbac_context_versions(None)
         ran = checks.run_checks(tags=[checks.Tags.urls])
@@ -251,104 +230,36 @@ def test_a_raising_document_callable_is_a_warning_not_an_error(served, unmigrate
     assert "no such table: posts_schema" in warning.msg, warning.msg
     assert "E018" in warning.hint, warning.hint
     assert warning.obj == POST, warning
-    assert "'default'" in warning.msg and "migrations not applied" in warning.msg, (
-        warning.msg
-    )
     ids = {m.id for m in ran}
     assert "scrud_django.W011" in ids and "scrud_django.E018" not in ids, ran
 
 
 @pytest.mark.django_db
 @VERSIONED
-@pytest.mark.parametrize("database", ["unmigrated", "unreachable"])
-@pytest.mark.parametrize(
-    "error",
-    [
-        ProgrammingError('relation "posts_schema" does not exist'),
-        # Beside DatabaseError under django.db.Error, not beneath it: a
-        # closed or unusable connection.
-        InterfaceError("connection already closed"),
-    ],
-    ids=["ProgrammingError", "InterfaceError"],
-)
-def test_any_database_error_from_a_document_callable_is_w011(  # noqa: F811
-    served, request, database, error
-):
-    request.getfixturevalue(database)
+def test_any_database_error_from_a_document_callable_is_w011(served):  # noqa: F811
+    def missing_relation():
+        raise ProgrammingError('relation "posts_schema" does not exist')
 
-    def failing():
-        raise error
-
-    with _v2_registers(input_schema=failing):
+    with _v2_registers(input_schema=missing_relation):
         messages = check_rbac_context_versions(None)
     assert [m.id for m in messages] == ["scrud_django.W011"], messages
-    assert f"{type(error).__name__}: {error}" in messages[0].msg, messages[0].msg
-    reason = "cannot be reached" if database == "unreachable" else "not applied"
-    assert reason in messages[0].msg, messages[0].msg
+    assert "ProgrammingError" in messages[0].msg, messages[0].msg
 
 
 @pytest.mark.django_db
 @VERSIONED
-@pytest.mark.parametrize(
-    "failing",
-    [
-        # A lasting SQL bug: the table is there, the column never will be.
-        lambda: _query("SELECT nosuchcolumn FROM scrud_django_resourcetype"),
-        lambda: _raise(InterfaceError("connection already closed")),
-    ],
-    ids=["missing-column", "InterfaceError"],
-)
-def test_a_database_error_on_a_reachable_migrated_database_is_e018(  # noqa: F811
-    served, failing
-):
-    """On a database that is reachable and has every migration applied, a
-    document callable's database error is no table ``migrate`` has yet to
-    create: an Error, so the version is not left out of E018's comparison
-    unnoticed."""
-    with _v2_registers(input_schema=failing):
+def test_an_interface_error_from_a_document_callable_is_w011(served):  # noqa: F811
+    # InterfaceError sits beside DatabaseError under django.db.Error, not
+    # beneath it: a closed or unusable connection is a database error too,
+    # never an unreadable schema (E018, which would block migrate).
+    def closed_connection():
+        raise InterfaceError("connection already closed")
+
+    with _v2_registers(input_schema=closed_connection):
         messages = check_rbac_context_versions(None)
-        ran = checks.run_checks(tags=[checks.Tags.urls])
-    assert [m.id for m in messages] == ["scrud_django.E018"], messages
-    (error,) = messages
-    assert error.is_serious(), error
-    assert POST in error.msg and "'v2'" in error.msg, error.msg
-    assert "database error" in error.msg, error.msg
-    assert "reachable and has every migration applied" in error.msg, error.msg
-    assert "Fix the callable's query" in error.hint, error.hint
-    ids = {m.id for m in ran}
-    assert "scrud_django.E018" in ids and "scrud_django.W011" not in ids, ran
-
-
-@pytest.mark.django_db
-@VERSIONED
-def test_a_database_error_whose_database_state_cannot_be_told_is_e018(  # noqa: F811
-    served, monkeypatch
-):
-    """Whether the database is migrated cannot be told (a broken migration
-    graph, which ``migrate`` cannot run with either): fail closed, an E018
-    naming why."""
-
-    def broken(self, *args, **kwargs):
-        raise NodeNotFoundError("Migration x dependencies reference y", ("x", "y"))
-
-    monkeypatch.setattr(MigrationLoader, "build_graph", broken)
-    with _v2_registers(input_schema=_raises):
-        messages = check_rbac_context_versions(None)
-    assert [m.id for m in messages] == ["scrud_django.E018"], messages
-    assert "could not be told" in messages[0].msg, messages[0].msg
-    assert "NodeNotFoundError" in messages[0].msg, messages[0].msg
-
-
-def _query(sql):
-    from django.db import connection
-
-    with connection.cursor() as cursor:
-        cursor.execute(sql)
-    return {}
-
-
-def _raise(error):
-    raise error
+    assert [m.id for m in messages] == ["scrud_django.W011"], messages
+    (warning,) = messages
+    assert "InterfaceError: connection already closed" in warning.msg, warning.msg
 
 
 @pytest.mark.django_db
@@ -884,7 +795,7 @@ def test_a_ref_to_a_zero_padded_index_is_unreadable(served):  # noqa: F811
 @pytest.mark.django_db
 @VERSIONED
 def test_a_database_error_in_a_document_callable_leaves_the_connection_usable(  # noqa: F811
-    served, unmigrated
+    served,
 ):
     # On PostgreSQL a failed statement aborts the surrounding transaction
     # (this test's) unless the call is under a savepoint.

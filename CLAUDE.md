@@ -150,8 +150,7 @@ stored type's specs differing across versions, or its IRI served as a
 computed type by another), `E017` (a governed model's state
 differing across versions), `E018` (`rbac_context` placed differently in
 the schemas versions generate for a type; a document callable raising a
-database error when it calls it is the Warning `W011` while the default
-database is unreachable or not fully migrated, else an E018) and `E019` (a version's type
+database error when it calls it is the Warning `W011`) and `E019` (a version's type
 routes that do not reverse in its namespace) cover versions, all with
 `Tags.urls`; a stored type has one representation (spec) in the process,
 unversioned or by any version: one differing from the first registered

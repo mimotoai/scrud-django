@@ -423,12 +423,12 @@ def stored_check(request):
     permission = Permission(access.action_iri_for(request.method), ARTICLE)
 
     def check(stored):
-        contexts = contexts_of(ARTICLE_WORKFLOW.contexts_for, stored)
         # A row in a reserved context is missing, even to a superuser: its
         # column, or any of its contexts (the object check drops those).
-        if access.stored_in_reserved_context(stored) or any(
-            access.is_reserved_context(context) for context in contexts
-        ):
+        if access.stored_in_reserved_context(stored):
+            raise access.ObjectNotFound()
+        contexts = contexts_of(ARTICLE_WORKFLOW.contexts_for, stored)
+        if any(access.is_reserved_context(context) for context in contexts):
             raise access.ObjectNotFound()
         with ARTICLE_WORKFLOW.covering(request, item=True):
             access.check_object_access(request, permission, stored, contexts)
@@ -912,10 +912,8 @@ A router factory receives a `scrud_django.ninja.versions.ApiContext`: its
   input_schema=None)`: the type's JSON Schema and JSON-LD context as this
   version generates them (each a mapping, or a callable of no arguments
   returning one, called when served, and the schemas also when the system
-  checks run: a callable that raises a database error there, for want
-  of a table `migrate` has not created yet, is `scrud_django.W011` while
-  the default database is unreachable or not fully migrated, else an
-  E018), and
+  checks run: a callable that raises a database error there, say for want
+  of a table `migrate` has not created yet, is `scrud_django.W011`), and
   the JSON Schema of the body it accepts (`input_schema`, never served:
   what `scrud_django.E018` compares, falling back to `schema`). Call it
   from the factory: a version serves them under the slug of the prefix the
@@ -1009,16 +1007,10 @@ serve wrongly (each an Error, except the Warning `W011`; all with Django's
   `additionalProperties` is not seen. The schema `false` admits nothing,
   as `enum: []` does, and differs from `true` (anything);
 * `scrud_django.W011` (a Warning): a document callable that raised a
-  database error (`django.db.DatabaseError` or `InterfaceError`) when the
-  checks called it, while the default database cannot be reached (or its
-  migration table read) or has a migration of any app not applied (as
-  `migrate` finds a new database, so
-  it still runs), naming the type, the version, the exception and which
-  of the two; E018 leaves that version out of its comparison. On a default
-  database that is reachable and has every migration applied the error
-  is a lasting fault of the callable (a missing column, a missing grant)
-  and an E018, as it is when whether the database is migrated cannot be
-  told (a broken migration graph). When the default database's connection is
+  database error (`django.db.DatabaseError`, or `InterfaceError`: a
+  closed or unusable connection) when the checks called it,
+  naming the type, the version and the exception; E018 leaves that version
+  out of its comparison. When the default database's connection is
   inside an atomic block (a test's transaction, an `ATOMIC_REQUESTS`
   request) the call runs under a savepoint there, so a failed query does
   not abort the enclosing PostgreSQL transaction; otherwise it is called

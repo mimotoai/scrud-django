@@ -1047,9 +1047,10 @@ def _listed(value):
 
 
 class _UncalledDocument(Exception):
-    """A document callable that raised a database error (a ``DatabaseError``
-    or an ``InterfaceError``: a table ``migrate`` has not created yet, an
-    unreachable database) when called; its message names the exception."""
+    """A document callable that raised a database error (a ``DatabaseError``,
+    a table ``migrate`` has not created yet, or an ``InterfaceError``, a
+    closed or unusable connection) when called; its message names the
+    exception."""
 
 
 class _UnreadableSchema(Exception):
@@ -1122,47 +1123,17 @@ def _describe_placement(found):
     )
 
 
-def _savepoint(alias=DEFAULT_DB_ALIAS):
+def _savepoint():
     """A savepoint for a document callable's database error, taken only when
-    the connection of database `alias` (the default one) is already in an
-    atomic block (a failed statement on PostgreSQL leaves that block
-    aborted for the next query, and a savepoint rolls back to before it);
-    else no wrapper, so a callable that touches no database opens no
-    connection. A callable that queries another database alias is not
-    wrapped."""
-    connection = connections[alias]
+    the default database's connection is already in an atomic block (a
+    failed statement on PostgreSQL leaves that block aborted for the next
+    query, and a savepoint rolls back to before it); else no wrapper, so a
+    callable that touches no database opens no connection. A callable that
+    queries another database alias is not wrapped."""
+    connection = connections[DEFAULT_DB_ALIAS]
     if connection.in_atomic_block:
         return transaction.atomic(using=connection.alias)
     return contextlib.nullcontext()
-
-
-def _unsettled_database(alias=DEFAULT_DB_ALIAS):
-    """Why database `alias` may not hold what a document callable reads:
-    ``"cannot be reached, or its migration table read (<error>)"`` on a
-    database error reading that table (``DatabaseError`` or
-    ``InterfaceError``, as
-    ``scrud_django.registration.migrated_and_reachable`` reads one), or
-    ``"has migrations not applied"`` when a migration of any app (not only
-    scrud_django's: a callable may query the app's own tables) is not
-    applied there, as ``runserver`` tells it (``MigrationExecutor``'s plan
-    to the graph's leaves); ``None`` when it is reachable and migrated. Any
-    other error (a broken migration graph) is raised: it says nothing about
-    the database. Read under a savepoint inside an atomic block, as
-    `_savepoint` calls a callable."""
-    from django.db.migrations.executor import MigrationExecutor
-
-    connection = connections[alias]
-    try:
-        with _savepoint(alias):
-            executor = MigrationExecutor(connection)
-    except (DatabaseError, InterfaceError) as error:
-        return (
-            "cannot be reached, or its migration table read "
-            f"({type(error).__name__}: {error})"
-        )
-    if executor.migration_plan(executor.loader.graph.leaf_nodes()):
-        return "has migrations not applied"
-    return None
 
 
 def _placement(document):
@@ -1253,18 +1224,13 @@ def check_rbac_context_versions(app_configs, **kwargs):
     The check calls document callables, each under a savepoint when the
     default connection is in an atomic block (`_savepoint`); a callable
     querying another database alias is not wrapped. One that raises a
-    database error (``django.db.DatabaseError`` or ``InterfaceError``) is a
-    Warning (``scrud_django.W011``), not an Error, naming the type, the
-    version, the exception and why, while the default database cannot be
-    reached or has a migration of any app not applied (`_unsettled_database`:
-    a callable querying a table ``migrate`` has not created yet, as when
-    ``migrate`` runs the checks on a new database): that version is left
-    out of the comparison. On a default database that is reachable and has
-    every migration applied, the error is a lasting fault of the callable
-    (a missing column, a missing grant), an E018, as it is when whether the
-    database is migrated cannot be told (a broken migration graph). One
-    that raises anything else, and a document that is (or a callable
-    returns) something other than a readable JSON Schema, is an E018."""
+    database error (``django.db.DatabaseError``: a callable querying a
+    database ``migrate`` has not created yet; or ``InterfaceError``, which
+    sits beside it under ``django.db.Error``) is a Warning
+    (``scrud_django.W011``), not an Error, naming the type, the version and
+    the exception: that version is left out of the comparison. One that
+    raises anything else, and a document that is (or a callable returns)
+    something other than a readable JSON Schema, is an E018."""
     from django.urls import get_resolver
 
     from scrud_django.ninja.versions import built_versions
@@ -1279,15 +1245,25 @@ def check_rbac_context_versions(app_configs, **kwargs):
     errors = []
     problems = []
     placements = rbac_context_placements(routed, problems)
-    unsettled = untold = None
-    if any(isinstance(error, _UncalledDocument) for _, _, error in problems):
-        try:
-            unsettled = _unsettled_database()
-        except Exception as error:  # a check never crashes: fail closed
-            untold = f"{type(error).__name__}: {error}"
     for iri, label, error in problems:
         if isinstance(error, _UncalledDocument):
-            errors.append(_uncalled_document(iri, label, error, unsettled, untold))
+            errors.append(
+                checks.Warning(
+                    f"Calling the input schema (or schema) callable of the "
+                    f"type {iri} in the API version {label!r} raised the "
+                    f"database error {error}, "
+                    "so its rbac_context placement was not compared with "
+                    "the other versions'.",
+                    hint=(
+                        "scrud_django.E018 could not compare this version. "
+                        "Make the callable answer without the database (or "
+                        "register the schema itself), or run the checks "
+                        "again once what it reads exists."
+                    ),
+                    obj=iri,
+                    id="scrud_django.W011",
+                )
+            )
             continue
         errors.append(
             checks.Error(
@@ -1325,51 +1301,6 @@ def check_rbac_context_versions(app_configs, **kwargs):
             )
         )
     return errors
-
-
-def _uncalled_document(iri, label, error, unsettled, untold):
-    """The check message of a document callable of the type `iri` in the
-    version `label` that raised the database `error`: a ``W011`` while the
-    default database is `unsettled` (why), else an ``E018``, naming
-    `untold` (why its state could not be read) when given."""
-    called = (
-        f"Calling the input schema (or schema) callable of the type {iri} in "
-        f"the API version {label!r} raised the database error {error}"
-    )
-    if unsettled is not None:
-        return checks.Warning(
-            f"{called}, while the database {DEFAULT_DB_ALIAS!r} {unsettled}, "
-            "so its rbac_context placement was not compared with the other "
-            "versions'.",
-            hint=(
-                "scrud_django.E018 could not compare this version. "
-                "Make the callable answer without the database (or "
-                "register the schema itself), or run the checks "
-                "again once what it reads exists."
-            ),
-            obj=iri,
-            id="scrud_django.W011",
-        )
-    if untold is not None:
-        state = (
-            f"and whether the database {DEFAULT_DB_ALIAS!r} is reachable and "
-            f"migrated could not be told ({untold})"
-        )
-    else:
-        state = (
-            f"on the database {DEFAULT_DB_ALIAS!r}, which is reachable and has "
-            "every migration applied, so it is no table migrate has yet to "
-            "create"
-        )
-    return checks.Error(
-        f"{called}, {state}: its rbac_context placement cannot be checked.",
-        hint=(
-            "Fix the callable's query (a missing table or column, a missing "
-            "grant), or register the schema itself."
-        ),
-        obj=iri,
-        id="scrud_django.E018",
-    )
 
 
 def check_stored_type_versions(app_configs, **kwargs):
