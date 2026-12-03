@@ -14,7 +14,6 @@ from urllib.parse import urlencode
 from django.urls import NoReverseMatch
 
 from scrud_django.core.authz import may_read_in_context
-from scrud_django.core.urls import api_reverse
 from scrud_django.ui.branches import ITEM_KINDS, MAIN
 from scrud_django.ui.branches.effective import Selection, effective_rows
 from scrud_django.ui.branches.model import Branch, branch_of, item_key
@@ -28,6 +27,7 @@ from scrud_django.ui.branches.selection import (
 )
 from scrud_django.ui.branches.store import BranchChainError, branches, published_root
 from scrud_django.ui.cascade import item_rows
+from scrud_django.ui.conf import ui_reverse
 from scrud_django.ui.types import UI_STYLESHEET_TYPE_URI
 
 MODES = ("view", "edit")
@@ -241,11 +241,11 @@ def browse_url(
     slug: str, root: Branch | None, selection: Selection, *, request=None
 ) -> str | None:
     """The type's list in the app on `selection`'s branch: the API's URL
-    (that of the API serving `request`, when one does: `api_reverse`)
+    (that of the API serving `request`, when one does: `ui_reverse`)
     under the prefix of the branch's published `root`, with
     ``?ui-branch=<selection>``, so that the switch is confirmed."""
     try:
-        canonical = api_reverse(slug, "list", request=request)
+        canonical = ui_reverse(slug, "list", request=request)
     except NoReverseMatch:
         return None
     mount = mount_at(root) if root is not None and root.name != MAIN else None

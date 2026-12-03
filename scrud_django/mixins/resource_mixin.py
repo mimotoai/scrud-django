@@ -23,6 +23,7 @@ from ..core.transitions import (  # noqa: F401  (re-exported)
     transition_in,
     transitions_between,
 )
+from ..core.versions import audit_label
 
 workflow_policy_type_uri = WORKFLOW_POLICY_TYPE_URI
 
@@ -162,6 +163,7 @@ class ResourceMixin(ScrudfulMixin):
             decision=decision,
             user=decision.actor,
             prior_content=decision.prior,
+            api_label=decision.api_label,
         )
 
     def log_workflow_errors(self, errors):
@@ -194,6 +196,7 @@ class ResourceMixin(ScrudfulMixin):
             resource_type_uri=self.resource_type.type_uri,
             action='DELETE',
             user=acting_user(),
+            api_label=audit_label(),
         )
         return res
 

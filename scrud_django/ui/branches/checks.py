@@ -5,7 +5,7 @@ of overrides of packaged UI layer items (`check_layer_conflicts`)."""
 from django.core import checks
 from django.urls import NoReverseMatch, Resolver404, resolve
 
-from scrud_django.ui.branches.selection import api_base_info, ui_base_info
+from scrud_django.ui.branches.selection import api_bases_info, ui_base_info
 
 CHECK_ID = "scrud_django_ui.W001"
 LAYER_CONFLICTS_ID = "scrud_django_ui.W002"
@@ -16,7 +16,8 @@ def check_prefixes(app_configs, databases=None, **kwargs):
     ``migrate``): a Warning (``scrud_django_ui.W001``) for each published
     branch's prefix, on each migrated database of `databases`, that
 
-    - lies under the API's URLs (`selection.api_base`), where no prefix
+    - lies under a scrud API's URLs (`selection.api_bases_info`: the
+      UI's API's, and every other routed scrud API's), where no prefix
       applies;
     - is the UI app's own base (`selection.ui_base`), whose pages are
       ``main``'s: the middleware does not serve the branch there;
@@ -45,7 +46,7 @@ def check_prefixes(app_configs, databases=None, **kwargs):
         base = ui_base_info()
     except NoReverseMatch:  # the project does not include the UI app
         return []
-    api = api_base_info()
+    apis = api_bases_info()
     found = []
     for alias in databases or ():
         if not_checked(alias):
@@ -62,7 +63,8 @@ def check_prefixes(app_configs, databases=None, **kwargs):
         segments = {*slugs, *FILE_ROUTES}
         published = [b for b in published if PREFIX.fullmatch(b.prefix)]
         for branch in published:
-            if under_api(branch.prefix, api):
+            api = api_containing(branch.prefix, apis)
+            if api is not None:
                 found.append(_under_api(branch, api))
                 continue
             if branch.prefix == base:
@@ -102,6 +104,12 @@ def under_api(prefix: str, base: str | None) -> bool:
     return base is not None and prefix.startswith(base)
 
 
+def api_containing(prefix: str, bases) -> str | None:
+    """The first of the API bases `bases` (``path_info``s) that `prefix` lies
+    under (`under_api`), else ``None``."""
+    return next((base for base in bases if under_api(prefix, base)), None)
+
+
 def overlap(one: str, other: str, segments) -> bool:
     """Whether the prefixes `one` and `other` claim a common URL (ruling
     R25): the longer is the shorter, or the shorter followed by a claimed
@@ -133,7 +141,7 @@ def shadowed_urls(prefix, slugs) -> list[str]:
 
 def prefix_problems(prefix: str, others, using) -> list[str]:
     """Why `prefix` (not ``""``), to be set on a branch, is refused (ruling
-    R37): it lies under the API's URLs, is the UI app's own base (``main``'s
+    R37): it lies under a scrud API's URLs, is the UI app's own base (``main``'s
     pages), claims URLs that the project's URLconf serves, or overlaps the
     prefix of one of `others` (the other stored branches), as the system
     check would warn. The types are read on `using`. Empty when there is
@@ -145,8 +153,8 @@ def prefix_problems(prefix: str, others, using) -> list[str]:
         base = ui_base_info()
     except NoReverseMatch:
         return []
-    api = api_base_info()
-    if under_api(prefix, api):
+    api = api_containing(prefix, api_bases_info())
+    if api is not None:
         return [
             f"The prefix {prefix!r} is under the API's URLs ({api!r}), where "
             "no prefix applies."

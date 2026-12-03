@@ -1188,6 +1188,30 @@ published by "publish" and a user holding `may_stay_json_ld()` in "a",
 `update_locked` save of a body publishing it; assert it is refused and
 the row unchanged (today it saves).
 
+**Closed for own models; open for Resource types.** An app's own model's
+checked save, `ModelWorkflow.save_checked` (and `ModelWorkflow.write`,
+the entry point of a hand-written route, which calls it), refuses a save
+that wrote other than what it checked since "feat(workflow):
+ModelWorkflow.write/delete for hand-written routes; a mismatched checked
+body is refused": `CheckedBodyMismatch` (500, rolled back, nothing sent)
+when a field `values` names holds another value in the saved row (compared
+as the field stores both, in Python: an aware datetime at another offset or
+a decimal at another scale is the same value, and so are a JSON field's `1`,
+`1.0` and `true`, `checked-write-json-equality`), or when its transitions from
+the stored state are not the ones the check authorized (a field outside
+`values` that the policies read). A value the database assigns (a create's
+primary key) is not compared. So what is guaranteed is that the checked
+values are saved, field by field as the field stores them, and that the
+transitions are the authorized ones; not that the saved row is the checked
+body (a field outside `values` that no policy reads is not compared).
+Before, it sent the recomputed decision and logged a WARNING.
+Tested in `tests/test_ninja_own_models.py`
+(`test_a_save_writing_other_than_the_checked_values_is_refused`,
+`test_a_save_writing_another_checked_value_in_the_same_state_is_refused`,
+`test_checked_values_compare_as_the_fields_store_them`) and
+`tests/test_versioned_v0.py`. The Resource path, `core.writes`'
+`save_checked`, still trusts the mark: its test above still stands.
+
 <a id="core-write-no-recheck"></a>
 ## core-write-no-recheck: the facade's `create` and `update` take no `recheck`
 
@@ -1223,25 +1247,6 @@ requirement: ask a `ViewLeaf` whose permission's class overrides
 requirement of a `ViewLeaf` wrapping an `IsAuthorized` subclass whose
 `has_permission` refuses, as a user holding the list grant; assert
 `AccessDenied` (today it allows).
-
-<a id="ninja-hsr-link-targets"></a>
-## ninja-hsr-link-targets: an API included under an outer namespace cannot describe its links
-
-scrudful builds a route's HTTP Schema Resource without a request (its link
-functions are called with `(None, None)`), and the ninja routers reverse
-those links within the API's own `urls_namespace` first
-(`namespace=urls_namespace`, `core.urls.absolute_reverse`), so a ninja HSR
-names the ninja routes when both front ends are mounted (pinned by
-`tests/test_front_end_parity.py::test_each_front_ends_hsr_links_to_its_own_routes`).
-An API included under an outer namespace
-(`path("v1/", include(([path("api/", api.urls)], "v1")))`) is reversed as
-`v1:<urls_namespace>:<name>`, which the describing code does not know: the
-plain name is tried next, so the HSR names the DRF routes when they are
-mounted, and fails without them (ninja's `ConfigError` from
-`NoReverseMatch: 'json-schema-detail'`, a 500), though the item's own
-`Link`s (reversed with the request) resolve. Test: that URLconf with a
-ninja-only API; GET an item (200), then its HSR link; assert a 200 whose
-links start with `/v1/api/`; it raises today.
 
 <a id="ninja-collection-options-drf-defaults"></a>
 ## ninja-collection-options-drf-defaults: the collection documents' OPTIONS body copies DRF's defaults
@@ -1414,9 +1419,14 @@ duplicate warning. But ninja describes one operation serving GET and HEAD
 routes) under both methods of its path with that one id, which OpenAPI asks
 to be unique per method. Splitting GET and HEAD into two operations would
 change how scrudful serves them, and scoped-rbac's routes are upstream.
+Each API version's OpenAPI document (`api(label=..., docs_url=...,
+openapi_url=...)`) has the same repeat, within the version (the README's
+"OpenAPI per version" says so); ids repeating across versions are
+expected, each document being its own.
 Test: build `api(docs_url="/docs", openapi_url="/openapi.json")`, collect
 every `operationId` of `get_openapi_schema()["paths"]` per path and method,
-and assert none repeats (`partner-profiles_list` repeats today).
+and assert none repeats (`partner-profiles_list` repeats today); the same
+for `tests.versioned_urls`' `V1` and `V2`.
 
 <a id="scoped-rbac-list-iri"></a>
 ## scoped-rbac-list-iri: proposal, a `list_iri=` parameter
@@ -1544,20 +1554,6 @@ conditional POST itself), but an app's own route can. Fix: call
 route behind `entry` that writes a row and raises a handled error under
 `ATOMIC_REQUESTS=True`; the row should not exist.
 
-<a id="ninja-namespace-fallback-logging"></a>
-## ninja-namespace-fallback-logging: a link that falls back across namespaces is silent
-
-`core.urls.absolute_reverse` reverses `<request namespace>:<name>` first and,
-failing that, the bare name; the docstrings document it. When both front
-ends are mounted, a ninja answer (a `Link`, `Location`, a service catalog
-entry, a workflow error's `policy`) can then point at the DRF mount, with
-nothing logged, and the parity harness would not catch it because both
-mounts route everything. `StoredPolicyReference.url` also returns `None`
-when neither reverses (pre-existing). Fix: log at debug (or warn) on the
-fallback when a namespace was present, or make the fallback opt-in for the
-ninja adapter. Test: reverse a name the namespace lacks and assert the log
-record.
-
 <a id="ninja-entry-write-db"></a>
 ## ninja-entry-write-db: `entry` always writes on scrud's write database
 
@@ -1669,6 +1665,20 @@ when given.
 - Two `api()` calls in one process may register one IRI under two slugs
   (rows keep the first, routes use the second). Part C's process-wide
   registry (R7) is already planned; noted only.
+- Confirmed for API versions (`api(label=...)`, which register a type's
+  hooks, slug and catalog entry per version: `core.types.type_options`,
+  `slug_for`, `route_name`): versioned routing no longer reads the
+  `ResourceType.slug` column. A version's routes read their type by IRI
+  (`registration.get_resource_type_for_iri`), and its links name the
+  version's own routes (`route_name`), so one IRI is served as `todo-lists`
+  in v1 and `todo-items` in v2 while its row keeps the first registration's
+  slug (a versioned registration never rewrites it, under `DEBUG` too;
+  `tests/test_versioned_registries.py`); a computed type's `compute` is
+  found by the slug the serving version serves it under
+  (`core.types.served_slug`). Unversioned routing still reads a type by
+  its slug (`get_resource_type_for`), as before versions, and the UI's
+  pages still start from the slug in their URL (Part B binds the UI to a
+  version).
 
 <a id="scoped-rbac-checks-before-405"></a>
 ## scoped-rbac-checks-before-405: proposal, catch `AuthenticationError` from `resolve_user` before a 405
@@ -1736,6 +1746,1236 @@ its namespace in those URLconfs and move the UI tests' `reverse` of API routes
 to `api_reverse`. The test that would expose it: the UI suites run on a
 URLconf with the ninja API namespaced (`tests.ninja_ui_urls`) failing on a
 bare `reverse` in UI code.
+
+<a id="versioned-computed-row-churn"></a>
+## versioned-computed-row-churn: registrations of one computed type with different documents rewrite its stored schema and context
+
+A computed type registered several times with different schema or
+context functions under one IRI (by several API versions, as
+`tests.versioned`'s `word_count_v1` and `word_count_v2` are, or by two
+unversioned registrations, which both build: computed registrations of
+one IRI by different labels, or unversioned, are not compared; one
+label's are, `versioned-redeclared-documents`) has one `ResourceType`
+row, whose schema and JSON-LD context are one `Resource` each. Each
+registration (`TypeSpec.register(label=...)`, `ResourceTypeRegistration`
+with the spec's `schema_func` and `context_func`) writes its own
+documents into those Resources (`register_json_file`, which updates
+them through `ResourceRegistration.update_locked`): each worker start
+rewrites them twice, the first registration's documents and then the
+second's (the second one's schema and context win), a new ETag each
+time, as does every re-registration. The `ResourceType` row itself is not
+rewritten: its foreign keys to those Resources do not change. The JSON
+Schema and JSON-LD document types keep reversion history
+(`uses_reversion`; the computed type itself is always stored with
+`uses_reversion=False`), so each rewrite also adds a revision to the
+document Resources, on every deploy, as each worker restarts.
+Since versions serve their computed types' documents from their own code
+(`scrud_django.core.documents`, `type-documents/<slug>/`), a versioned API
+links to none of those Resources. Fix: a versioned registration of a
+computed type stores no documents (or only the first version's), or the
+Resources keep the unversioned registration's; and two unversioned
+computed registrations of one IRI with different documents could be
+refused, as two stored ones with different representations are. Test:
+register `word_count_v1` for `v1` and `word_count_v2` for `v2` twice;
+the type's schema Resource keeps its ETag across the second round (it
+changes today).
+
+<a id="versioned-rbac-canonical-body"></a>
+## versioned-rbac-canonical-body: grant conditions read each version's raw body
+
+scoped-rbac evaluates a write's grant conditions and reads its target
+contexts from the **raw request body** (`access.body_mapping(content)`,
+`contexts_from(content)`), so they see the version's own shape. Today the
+rule is that `rbac_context` and every body field a type's grants read keep
+the same name, position and meaning in every version that serves the type
+(spec section 3a, option b); `scrud_django.E018` checks only what it can,
+that each version's input schema has `rbac_context` at one path with one
+type. Fields read inside CEL conditions are grants' data and are not
+checked.
+
+Deferred (option a): a per-version mapping from the version's body to one
+canonical form, against which conditions and contexts are evaluated. It
+removes the rule but needs a scoped-rbac API change (a hook between the
+body and its evaluation). Test that would expose the gap: serve one
+own-model type in v1 and v2, v2 renaming a field a condition reads
+(`title` to `headline`), with one grant conditioned on `title != ""`. The
+same write through both versions would answer differently (v2's body has
+no `title` for the condition to read); the test fails until a canonical
+body is evaluated. `tests/test_versioned_rbac.py` shows the
+passing case, a condition on `rbac_context`.
+
+<a id="versioned-e014-blind-spots"></a>
+## versioned-e014-blind-spots: E014 misses a version built outside the URLconf's import
+
+`scrud_django.E014` reports a version "declared and not routed" only when
+`scrud_django.ninja.versions.declared_in(label)` is the URLconf's module
+name, which `note_built` records when the API is built while that URLconf
+is still importing (`core.urls._urlconf_importing`). Two cases slip
+through:
+
+- A version first built elsewhere, say in an `AppConfig.ready()` or a
+  module the URLconf imports after it was already imported by something
+  else, has `declared_in` `None`: it is never reported as unrouted, though
+  none of its routes is served and no link into it reverses.
+- After `importlib.reload` of the URLconf (or any rebuild outside its
+  first import), the URLconf module already has its `urlpatterns`, so
+  `declared_in` becomes `None` and a version that the reloaded URLconf no
+  longer routes is not reported either.
+
+Fix: record what a URLconf declares from the URLconf itself (a module
+attribute the check reads, or the versions reachable from its
+`urlpatterns`' `ScrudNinjaAPI`s and their `based_on` chain) instead of
+inferring it from import timing, or report every registered version not
+routed as a Warning. Test: a URLconf module that imports a helper module
+which builds `api(label="ready-built")` at its own import, the helper
+imported first by an `AppConfig.ready()` stand-in (import it in the test
+before the URLconf), the URLconf routing none of it: `check_api_versions`
+reports nothing today, and should report `E014`; and the same with
+`tests.version_unrouted_urls` reloaded (`importlib.reload`) before the
+check: `unrouted` is reported before the reload and not after.
+
+<a id="versioned-redeclared-documents"></a>
+## versioned-redeclared-documents: a version declared again alike replaces its documents in place
+
+A label's declaration is fixed for the process (its served set, its
+`ApiVersion`, its governance, its types' hooks and its computed types'
+specs are compared, and a different one is `ImproperlyConfigured`).
+The documents of a type the version serves through a type spec are
+covered. A later registration of a computed type's IRI under the same
+label whose `schema_func`, `context_func` (by
+`registration._same_argument`) or slug differs from the label's earlier
+spec is refused before anything is registered
+(`registration._refuse_other_computed`; when `api()` built the label
+before, another slug is also another served set, which `check_served`
+refuses first). A router factory registering documents
+(`ApiContext.register_documents`) for a type the version serves through
+a type spec (stored, computed or built-in) is refused, and so is a type
+spec of a type whose documents a factory of the version registered,
+whichever comes first (`registration.claim_router_documents`). A
+factory registering documents through a context of another label than
+the API `api()` is building (`ninja.versions.building_router`) is
+refused. A build refused any of these ways leaves that type's documents
+in place (`tests/test_versioned_registries.py`,
+`::test_a_label_declared_again_with_a_computed_types_other_documents_is_refused`,
+`::test_a_router_factory_cannot_register_a_type_specs_documents`,
+`::test_a_type_spec_cannot_take_a_router_factorys_documents`,
+`::test_a_router_factory_registers_documents_only_for_its_own_version`).
+Still open: the documents an own-model router factory registers for its
+own model's type (`ApiContext.register_documents`,
+`core.documents.register_documents`) are not compared: a second URLconf
+declaring the same label alike, whose factory under the same prefix
+registers another schema or context callable for the same IRI, replaces
+the first build's in place, and the first URLconf's `type-documents/`
+routes and `Link`s then serve the second's documents. Fix: refuse, in
+`register_documents`, a version registering a type's documents again with
+other ones (compared as the hooks are, by value), or compare them in the
+served set. Test: build `api(label="docs-twice", routers={"posts/": f})`
+twice, the second factory registering another `schema` mapping for the
+same IRI; today `documents_for("docs-twice", iri).schema` is the second's,
+and the second build should be `ImproperlyConfigured`, the first's kept.
+
+<a id="versioned-e015-own-model-iris"></a>
+## versioned-e015-own-model-iris: E015 cannot see the IRIs own-model routers serve
+
+`scrud_django.E015`'s IRI branch (`ninja.versions.slug_conflicts`: a type
+IRI served under two slugs within one version) reads the version's type
+specs only, and `api()` already refuses two of its own specs sharing an
+IRI (`_check_specs`), so in practice E015 only ever reports a slug
+collision involving a router's prefix. An own-model router factory
+declares no IRI (it is `callable(ctx) -> Router`). What is caught
+elsewhere: two factories that register documents for one IRI at two
+prefixes, or a factory registering documents for a computed type's IRI
+under another slug, raise `ImproperlyConfigured` while the version is
+built (`core.documents.register_documents` keeps one slug per IRI per
+version). What is not caught:
+
+- a **stored** type (`json_resource_type_spec`, which registers no
+  version documents) served at one slug and an own-model router serving
+  the same IRI at another prefix, whether or not its factory calls
+  `ctx.register_documents`;
+- factories that **register no documents** (`ctx.register_documents` is
+  optional) serving one IRI at two prefixes, or one IRI a type spec also
+  serves.
+
+Either way two slugs answer the one IRI in one version. Fix: have
+`slug_conflicts` also read the documents the version registered
+(`core.documents`, which knows the slug of each IRI a factory registered,
+covering the first case when the factory registers them), and let
+`ApiContext` record the IRI a factory serves even when it registers no
+documents (a `ctx.serves(iri)`, or the governed models' IRIs from
+`core.transitions._SERVED_BY` with the prefix `api()` was building,
+`ninja.versions._building`). Test: a URLconf with one version serving
+`tests.versioned.folders_spec` (`tests://Folder` at `folders`) and, at
+`binders/`, a factory calling `tests.versioned._read_router(ctx,
+model=Note, iri=FOLDER, schema=NoteOut, name="binder")`: it builds
+without error, and `check_version_slugs` reports nothing today; it
+should report `E015` naming `tests://Folder` and both slugs. The same
+with a factory that returns a plain `ScrudfulRouter` for `FOLDER` without
+calling `ctx.register_documents`.
+
+<a id="model-workflow-write-if-match"></a>
+## model-workflow-write-if-match: `ModelWorkflow.write` and `.delete` take no expected ETag
+
+A hand-written route writing through `ModelWorkflow.write` or `.delete`
+gets every RBAC and workflow check a scrud own-model route applies, but
+no conditional request: `write` and `delete` evaluate no `If-Match` (412)
+and require none (428), as scrudful's routes do before calling
+`save_checked`. Two clients that read one row and then write it through
+such a route both succeed, the second silently overwriting the first,
+unless the route compares an ETag itself; and a route that compares it
+before the call does so outside the lock, so a write can land between
+its comparison and `write`'s lock. Fix: an optional keyword
+(`expected_etag=`, with the route's `etag_func`, or a callable deciding
+from the stored row) checked in `_save_checked` and `_delete_checked` on
+the row `_lock_current` read under `select_for_update`, before the
+object check, raising a precondition failure the route answers as 412
+(`scrud_django.core.errors.precondition_answer`'s shape), with nothing
+saved or sent. Test (in `tests/test_model_workflow_write.py`): read a
+`Post`, take its ETag (`tests.versioned._etag_of(PostOutV1)`), update it
+through `POST_WORKFLOW().write(...)` once, then call `write` (and, on a
+second row, `delete`) again with the first ETag as the expected one: it
+should be refused as a failed precondition, the row as the first write
+left it and no `scrud_post_save` sent; today there is no keyword, and
+the second write overwrites the first.
+
+<a id="scoped-rbac-create-recheck-skips-contexts-for"></a>
+## scoped-rbac-create-recheck-skips-contexts-for: a create's post-save check skips a model whose contexts come from a relation
+
+Upstream (scoped-rbac, not edited here). `access.SaveCheck.create`, which
+`scoped_rbac.ninja.save_checked` runs, rechecks a created object only when
+it has an `rbac_context` or `rbac_contexts` of its own
+(`access.has_contexts`), even when `contexts_for` is passed. So for a model
+whose contexts come from a relation (`tests.checklists.ITEM_WORKFLOW`: a
+`ChecklistItem` is in its checklist's context), a create is authorized only
+in the contexts the request names (the body's `rbac_context`, default
+`""`), never in `contexts_for(obj)`, where the row lands: a user who may
+create items in `""` creates one under a checklist in "b", where they may
+not even read it. An update is rechecked in `contexts_for(obj)` whether or
+not the object has contexts, so only creates are affected. scrud works
+around it in `ModelWorkflow._save_checked` (`_recheck_created`): for a
+created object without contexts of its own it runs
+`access.recheck_saved` in `contexts_for(obj)`, in the write's transaction,
+so `ModelWorkflow.write` and `save_checked` both refuse it
+(`AccessDenied`, rolled back). The upstream fix to propose: when
+`contexts_for` is given, `SaveCheck.create` rechecks every created object
+in it, skipping only an object without contexts and without a
+`contexts_for` (the `User` case, #15). Test (upstream): `save_checked(...,
+instance=None, contexts_for=lambda o: [o.parent.rbac_context])` by a user
+who may POST in `""` only, creating a child of a parent in "b": it should
+raise `AccessDenied` and leave no row; it returns the child today. Then
+drop `_recheck_created`
+(`tests/test_model_workflow_write.py::test_a_create_is_authorized_in_the_contexts_the_row_lands_in`
+keeps the behaviour pinned).
+
+<a id="scrud-500-detail-message"></a>
+## scrud-500-detail-message: a 500 `ScrudException` answers its internal message as `detail`
+
+A `ScrudException`'s `detail` is the message it was raised with
+(`ScrudException.__init__`), and `response_data` answers it as the problem's
+`detail` (`scrud_django/exceptions.py`), whatever the status. For a client's
+error (a 400 `WorkflowTransitionError`) that message is meant for the
+client. For a server error it is not. `CheckedBodyMismatch` (500), whose
+message names the model's app label, the primary key, the type IRI and the
+fields that differ, is done: it is built with its generic `default_detail`
+as its `detail` (so `str()`, `as_drf` and DRF's own handler answer no
+internals), keeps the message on `diagnosis`, which is logged once at
+ERROR on `scrud_django.errors` where it is raised, and its `response_data`
+answers the generic detail on both front ends and in the UI's notices
+(`tests/test_ninja_own_models.py::test_an_own_model_route_answers_a_mismatched_save_without_its_internals`,
+`tests/test_core_errors.py::test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message`,
+`tests/test_core_errors.py::test_a_checked_body_mismatch_carries_its_diagnosis_apart`).
+What remains is the general case: any other `ScrudException` raised with a
+status of 500 or more (a subclass of an adopter's, or a plain
+`ScrudException(message)`, whose class default is 500) still answers its
+message as `detail` through scrud's error handlers (ninja's
+`errors.install`, DRF's `scrud_exception_handler`, the UI's
+`error_answer`). Fix: in `ScrudException.response_data`, for a status of
+500 or more, answer `default_detail` as `detail` and log the message at
+ERROR (as `CheckedBodyMismatch`'s raise site logs its `diagnosis`). Test: a route
+raising `ScrudException("internal tests.Article")` answers 500 whose body's
+`detail` is `ScrudException.default_detail` and does not contain
+`tests.Article`, on ninja and DRF alike; it contains it today.
+
+<a id="unversioned-slug-column-ambiguity"></a>
+## unversioned-slug-column-ambiguity: outside any API version, a slug is read by the slug column, which can name another type's row
+
+`registration.get_resource_type_for(slug)` outside any API version (an
+unversioned ninja API, the DRF routes) reads
+`ResourceType.objects.filter(slug=slug)`, the latest revision, oldest row
+first. The slug column is not unique: a row keeps the slug of its type's
+first registration, and an API version may serve its type under a slug
+an unversioned API later uses for another type. The unversioned type's
+routes then read the version's type's row (the older row of the slug),
+validating and storing their writes against the other type's schema.
+This predates API versions (two types stored with one slug), but versions
+make it reachable by configuration alone. Inside a version, such a slug
+is read by its type's IRI (`scrud_django.core.types.unversioned_type_iri`,
+`tests/test_versioned_registries.py::test_inside_a_version_an_unversioned_slug_resolves_by_iri`);
+outside any version it is not. Fix: outside a version, read a slug an
+unversioned registration names (`core.types._SLUG_IRIS`) by its IRI,
+keeping the slug column for a slug no registration in this process names
+(rows registered by another process, built-in types), and consider an
+`E0xx` check for two registered types whose rows share a slug. Test:
+register `json_resource_type_spec("tests://A", "things")` for a version
+(its row first), then `json_resource_type_spec("tests://B", "things")`
+unversioned; outside any version, `get_resource_type_for("things")` should
+answer B's row (it answers A's).
+
+One type registered under two slugs reaches it without a database error.
+Outside `DEBUG` a stored row keeps its slug (`ResourceTypeRegistration`;
+under `DEBUG` an unversioned registration writes its own, a version's
+never does), so once a version has stored the type's row first under its
+slug (`spec.with_slug("b").register(label="pvx")`), an unversioned
+registration of the same spec under `"a"` (`spec.register()`) leaves the
+row at `b`: outside any version `get_resource_type_for("a")` is `Http404`,
+so every request to the unversioned API's routes for the type answers
+404, and its unversioned catalog entry is added under the row's slug
+(`services.add_service(type_uri, self.resource_type.slug)`): `b`, not
+`a`, so the unversioned API's catalog lists the type under a slug it does
+not route, or, should it serve another type as `b`, links there. Which
+registration runs first decides it: URL pattern order, or a row an
+earlier deploy stored. Fix (beside the one above): add the unversioned
+catalog entry under the registering slug, not the row's, and read an
+unversioned slug `_SLUG_IRIS` names by its IRI. Test (in
+`tests/test_versioned_registries.py`, `DEBUG` off): register a stored spec
+with `with_slug("b").register(label=...)`, then the spec under `"a"`
+unversioned; outside any version `get_resource_type_for("a")` should
+answer the type's row (it raises `Http404` today), and the unversioned
+catalog should hold the type under `a` (it holds `b`).
+
+A deferred registration reaches the same ambiguity. An unversioned
+registration of a type under slug `a` whose row write fails on a database
+error is left pending by `a` (`register_or_defer`); a version then
+registering the same type under another slug
+(`spec.with_slug("b").register(label=...)`) writes the row as `b`. Its
+commit forgets what is pending by `b` or by the IRI (`_written`), not
+the entry pending by `a`, so it stays: every read of `a`
+(`retry_registration`) registers the type again, which keeps the stored
+slug `b` (outside `DEBUG`), and raises `ImproperlyConfigured` ("... is
+stored with the slug 'b', but its routes were built for 'a' ..."),
+rolled back, pending again.
+With the database down at startup, both registrations are left pending,
+and which slug the row takes depends on which route is hit first: a read
+of `a` first writes `a` and forgets the version's entry (a version reads
+its type by IRI, whatever the slug); a read of the version's route first
+writes `b`, and `a` then raises on every read. The pending-by-slug retry
+and its slug check predate the versioning work. Test (in
+`tests/test_versioned_registries.py`): register a type unversioned under
+`"a"` with the type database failing (as `tests/test_type_registration.py`'s
+`deferred_routes` does), then `spec.with_slug("b").register(label=...)`
+with it back; `retry_registration("a")` raises `ImproperlyConfigured`
+today, and should serve the type (or the version's registration should be
+refused, or forget the entry pending by `a`).
+
+<a id="e018-allof-union"></a>
+## e018-allof-union: E018 unions the types of a path reached through allOf
+
+E018's path merge (`scrud_django/checks.py`) unions the types of a path
+reached more than once, including through `allOf`, where the real constraint
+is the intersection: `allOf` parts giving `rbac_context` string and integer
+read as `['integer', 'string']` although nothing satisfies both, a false
+negative (an over-approximation). Test: in `tests/test_versioned_rbac.py`, a schema
+whose `allOf` parts give `rbac_context` `string` and `integer`; the check
+should treat the path as unsatisfiable, and reads it as either type today.
+
+<a id="versioned-failed-build-reset"></a>
+## versioned-failed-build-reset: a failed first build forgets registrations made outside the factory
+
+When a label's first build fails, `api()` (`scrud_django/ninja/api.py`) calls
+`_forget_version(label)`, holding `building_version(label)`, which also
+forgets registrations made under that label outside the factory before
+`api()` (`govern(label=...)`, `register_type_options(label=...)` from another
+module). Django retries a failed URLconf import on the next request, so after
+a transient failure those registrations are silently gone. (The branch
+restoring a directly registered `ApiVersion` is tested:
+`tests/test_versioned_registries.py::test_a_failed_first_build_registers_the_earlier_version_again`.)
+Test: in `tests/test_versioned_registries.py`, `govern(..., label="v1")` at
+import, then an `api(label="v1", ...)` whose factory raises once, then a
+successful retry; the governance should still be registered, and is not
+today.
+
+<a id="e017-by-value"></a>
+## e017-by-value: E017 compares governance by identity, a rebuild by value
+
+E017 (cross-version governance) compares `Governed.same_state` with `==`
+(identity for functions), while a same-label rebuild compares by value
+(`_same_registration`, `core.types._same_hook_code`): two versions whose
+factories each build an inline `contexts_for` lambda get E017. It fails
+closed, and the README asks for callables defined once. Test: in
+`tests/test_versioned_workflow.py`, two versions whose factories build the same inline
+lambda for one model; E017 should not be raised, and is today.
+
+<a id="version-namespace-held-by-unversioned"></a>
+## version-namespace-held-by-unversioned: an unversioned API can take a version's namespace
+
+`register_version` refuses only the exact default namespace `scrud`; an
+unversioned `api(urls_namespace="scrud-v1")` (any namespace a version holds)
+is still taken for that version by `version_for_namespace`
+(`scrud_django/ui/conf.py`, `core/urls.py`, `ui/embed.py`). E010 catches it
+only when both are routed in one URLconf. Test: register version `v1`, then
+build an unversioned `api(urls_namespace="scrud-v1")`; it should be
+`ImproperlyConfigured`, and builds today.
+
+<a id="public-stored-check-helper"></a>
+## public-stored-check-helper: the own-model router's stored_check is copied three times
+
+The own-model router's `stored_check` is copied in the README,
+`tests/own_models.py` and `demo/articles/api.py`, and mirrors the private
+`ModelWorkflow._stored_check`; a public `ModelWorkflow.stored_check(request)`
+would cut the drift. A router that omits `check_stored=` is the remaining
+load-to-lock race (see `own-model-load-to-lock-race`). Test: a router built
+with `ModelWorkflow.stored_check(request)` passed as `check_stored=` should
+refuse a row moved between load and lock, in `tests/test_ninja_own_models.py`.
+
+<a id="e018-cross-reference-walk"></a>
+## e018-cross-reference-walk: E018's schema walk grows factorially with cross-referencing models
+
+`scrud_django.E018` reads each version's input schema with
+`checks._rbac_contexts`, which follows each local `$ref` (through
+`_subschemas`) once per property path, not once per schema: a `$ref`
+already followed on the current path is skipped, but the same `$defs`
+entry is walked again under every other path that reaches it. For models
+that each reference all the others (`M0.to1 -> M1`, `M1.to0 -> M0`,
+`M1.to2 -> M2`, ...) the number of paths is roughly factorial in the
+number of models. Measured on a root `$ref` to `M0` with `n` models,
+each with an `rbac_context` and a `$ref` property to every other: n=5 65
+paths, n=6 326, n=7 1,957, n=8 13,700 (about 96,000 walk calls,
+0.06-0.12 s), about seven times more per added model, so a dozen such
+models would make `manage.py check` (and so `runserver` and `migrate`)
+take minutes. A plain DAG does the same, with no cycle: one submodel
+used through two fields per level doubles the paths per level (width 2,
+depth 18: 1.2 s), so models that merely share a submodel are not
+unaffected; trees and one self-reference are. Not fixed: the result is
+correct, only slow.
+
+Fix: memoise the `rbac_context` placements found under a `$defs` entry,
+keyed by the ref (and the refs that make it a cycle on the current path),
+and prefix them with the path that reaches it; or report a path that
+passes through a `$defs` entry already walked once, under its first
+path, so that each definition is read once. Either must keep reporting an
+`rbac_context` reached only through a cross-reference (E018 compares the
+paths). Test: build `n` fully cross-referencing models (as above, n=10),
+assert `check_rbac_context_versions` answers within a bound (say 1 s),
+and that a version moving one model's `rbac_context` is still an E018.
+
+<a id="checked-create-mti-parent-race"></a>
+## checked-create-mti-parent-race: a multi-table create whose save writes onto a stored ancestor row is not refused
+
+A checked create (`ModelWorkflow.write` or `.save_checked`, `instance`
+`None`) refuses `values` naming any key the database assigns (an
+`AutoField`-family primary key, or a multi-table root ancestor's) before
+any lookup, and `values` naming the natural key of a stored row of the
+child or of any ancestor (`_refuse_stored_key`, a lookup that takes no
+lock). After the save it requires the returned object to
+be a row the save inserted (a `post_save` of the workflow's concrete
+model with `created`). That check sees the workflow model's own row
+only. Django sends `post_save` for the child's class only, never for its
+parents: when a child is saved onto a stored ancestor row, Django updates
+that row (no signal) and inserts the child, with `created` true, so the
+after-save check does not see the parent's update. This holds for any
+multi-table chain, whoever chooses its keys, in two ways:
+
+* a racing natural key: a concurrent write stores an ancestor row with
+  the natural key `values` names after the lookup; saving the child
+  copies the key onto the parent link and updates that row. Narrow: a
+  concurrent creator must pick the same natural key in that window;
+* a route's `save` that sets the parent link itself (`values` naming no
+  key, and a `save` that builds `obj = Story(entry_ptr_id=victim.pk,
+  **values)`, calls `obj.save()` and returns `obj`, as the pinned test
+  does; a `save` returning `None` is refused first, by scoped-rbac's
+  `TypeError`, and rolled back):
+  the stored `Entry` row is overwritten with `values` and moved into
+  their context, whatever its key's kind (an `AutoField` included, as
+  the refusal reads `values`, not what `save` builds). The README tells
+  a route never to do this; nothing enforces it;
+* the same on an update (`instance` given): a route's `save` that sets a
+  parent's key or a parent link itself (`values={"title": ...}`, then
+  `obj.id = victim.pk; obj.save()` on a `Clip`, whose primary key is its
+  own `code`) saves the parent's row at that key, overwriting another
+  `Entry` and moving it into the clip's context. The update's key check
+  (`_refuse_changed_keys`) reads `values` only, and scoped-rbac's
+  `PrimaryKeyChanged` compares the model's own primary key only, which
+  did not change. On a model with no parents, a `save` changing `pk` is
+  refused by `PrimaryKeyChanged` unless the save restores it: a `save`
+  that sets the model's own primary key to another stored row's, saves
+  (overwriting that row), then sets it back before returning is
+  accepted. The README tells a route's `save`, a create's or an
+  update's, never to set a key itself (its own primary key, a parent's
+  key or a parent link); nothing enforces it. A cheap partial fix for
+  the own-model case: `_recording_saves` is open during an update too,
+  so a recorded `post_save` of the workflow's concrete model at any
+  other primary key than the stored row's could be refused as the
+  logged `CheckedBodyMismatch` (test: a `Post` update whose `save` sets
+  `pk` to a victim's, saves, restores it and saves again: refused, the
+  victim unchanged). An ancestor row sends no `post_save`, so the parent
+  case stays open.
+
+Not closed. Reading the ancestor row back after the save cannot detect
+it (the UPDATE writes every column, so the row holds what the save wrote
+either way), nor can a `pre_save` snapshot (the parent is saved without
+a signal); no portable detection exists. Fix: tell the parent's insert
+from an update, as a database-specific check does (on PostgreSQL, the
+ancestor row's `xmin` against the transaction's id), or record the
+ancestors' saves through `Model._save_parents` / `_save_table` (Django
+internals), or serialize checked creates of one natural key (an advisory
+lock on the model and key, which covers checked writers only, not a
+route's own parent link), or refuse a multi-table child create naming a
+natural key whose ancestor row is not stored at all. The stored-key
+lookup (`_refuse_stored_key`) no longer locks; under MySQL or MariaDB at
+REPEATABLE READ (Django's MySQL backend defaults to READ COMMITTED; an
+app opts in through `OPTIONS["isolation_level"]`), a locking read
+(`select_for_update()`) of a missing unique key takes a gap lock, which
+blocks another transaction's insert of that key until the checked
+create commits, on the ancestor tables it looks up too: a possible
+partial fix on that configuration only (two such checked creates of one
+key would deadlock, and one be rolled back). A reviewer's
+suggestion for creates: on Django 5.0 or later, `save(force_insert=(Model,
+*parents))` forces an INSERT on every table of the chain, so an
+existing ancestor row fails the insert (its unique key) instead of being
+updated. A create save the library owns (`save=None` meaning
+`model(**values).save(force_insert=...)`, or an exposed helper building
+it) would close the race for the routes that use it, and the checks
+before the save would then only give the friendlier 400s; a route's own
+`save` stays as open as today. Tests (in
+`tests/test_model_workflow_write.py`, `pytest.mark.xfail(strict=True)`
+pinning today's acceptance; make them plain tests with the fix):
+`test_a_parent_row_stored_between_the_lookup_and_the_save_is_refused`
+(a `save` that inserts the catalog row with the named key without a
+signal, `Catalog.objects.bulk_create`, standing for the concurrent write,
+then saves the volume with that key) and
+`test_a_child_create_whose_save_sets_the_parent_link_is_refused` (the
+`Story` save above, onto an `Entry` in another context): each must be
+refused, rolled back, the ancestor row unchanged, and send no
+`scrud_post_save`. For the update, a test of a `Clip` in "a" whose
+route `save` sets `id` to an `Entry` in "b" (`values` naming only the
+title): refused, rolled back, the entry unchanged.
+
+<a id="checked-create-db-filled-keys"></a>
+## checked-create-db-filled-keys: keys the checked create's refusal does not cover
+
+The checked create refuses a named key the database assigns only when
+the primary key (or the multi-table root's) is an `AutoField`,
+`BigAutoField` or `SmallAutoField` (`ModelWorkflow._named_keys`). A
+primary key the database fills by other means (a `db_default`, a
+`GeneratedField`, an identity- or sequence-backed `IntegerField`, a
+custom field with `db_returning`) is treated as a natural key: a stored
+value is looked up and refused, but a free one is inserted as given, and
+on PostgreSQL an explicit value does not advance the sequence, so a later
+create is given that id and fails (a poisoned sequence). Fix: treat a
+primary key as database-assigned when it has a `db_default`, is
+generated, or has `db_returning` (and offer a hook for a field the model
+knows is sequence-backed). Test: a model whose primary key is an
+`IntegerField(primary_key=True, db_default=...)` (or a `GeneratedField`
+where the backend allows it): a create naming a free key is refused with
+`_ASSIGNED_KEY_MESSAGE`, nothing inserted. Such a key given `None` is
+also refused today (`_INVALID_KEY_MESSAGE`, as a natural key's `None`
+is), where the database would fill it; with the fix it names no key, as
+an `AutoField`'s `None` does.
+
+A composite primary key (Django 5.2's `CompositePrimaryKey`) named as
+`pk` (a tuple) is among `_key_names` and is looked up, but its member
+fields are not: a create whose `values` name a stored composite key by
+its fields (`a` and `b` of `CompositePrimaryKey("a", "b")`) passes the
+pre-save check, and the save's update is caught only after it
+(`CheckedBodyMismatch`, a 500, rolled back), not refused as the client's
+400. Neither form is tested. Fix: when every member field is named, look
+their tuple up as the key (refused under the names given). Test: a model
+with a `CompositePrimaryKey` and a create naming a stored row's key as
+`pk` and by its fields: the 400 under each, nothing written (Django 5.2
+or later only).
+
+On update, a composite `pk` echoed back as a JSON list (JSON has no
+tuple) compares unequal to the stored tuple, so an update echoing the
+row's own key likely gets a false 400 ("A key cannot be changed."); and
+a member field changed on update is caught only after the save, by
+scoped-rbac's `PrimaryKeyChanged`, not before it. Test: an update of a
+composite-key row echoing its `pk` as a list (expected: accepted), and
+one changing a member field (expected: the 400 before the save).
+
+<a id="checked-write-key-validators"></a>
+## checked-write-key-validators: a key value beyond its field's length or precision is a 500 at the INSERT
+
+A checked write (`ModelWorkflow.write` or `.save_checked`) refuses a key
+value its field cannot take with the client's 400 ("Not a valid primary
+key."): one `to_python` refuses or overflows on and an integer outside
+the write database's column range (`_key_value`, `_in_column_range`),
+and, on a create, `None` for a key the save does not fill
+(`_named_keys`; a key with a `default`, a `uuid4` say, is filled, so its
+`None` is accepted as naming no key). Nothing else of the field's
+validation is run on the key. A natural key longer than its `CharField`'s
+`max_length`, or a `DecimalField` key beyond its `max_digits` or
+`decimal_places`, is looked up (no row has it), passes every check and
+fails at the INSERT on PostgreSQL and on MySQL or MariaDB in strict mode
+(`DataError`, a 500), while SQLite stores it as given. Any non-key field
+of a checked write has the same gap; a route's input schema usually
+bounds it, and a key is the one the checks claim to cover. Fix: in
+`_key_value`, run the target field's validators on the prepared key
+(`target.run_validators(key)`: `MaxLengthValidator`, the decimal
+validator, Django's connection-based integer range validators) and answer
+a `ValidationError` with the same 400. Test: a model with a
+`CharField(max_length=N, primary_key=True)`, and a checked create naming
+a key of N+1 characters: the 400 keyed by the name used, nothing
+written, on every backend (SQLite included, where it is stored today).
+
+Two more key values the checks are expected not to answer as the
+database does (neither reproduced: the PostgreSQL and MySQL suites were
+not run for them). A natural string key holding a NUL character
+(`"a\x00b"`) passes `_key_value` (a `CharField` takes it), and on
+PostgreSQL a create's lookup of it (`_refuse_stored_key`) is expected to
+fail in the driver, which refuses NUL in a string literal (a 500 at the
+lookup, before the save); refuse such a key with the 400 (on every
+backend, or where the backend cannot store it). And the update's key
+comparison (`_refuse_changed_keys`) is Python's, so on MySQL or MariaDB,
+whose default collations ignore case, an update echoing a natural key in
+another case (`"ABC"` for a stored `"abc"`) is expected to get the 400
+("A key cannot be changed.") although the database counts the two equal
+(a save of it would update that same row). Tests: a
+`Tag` create naming `"a\x00b"` on PostgreSQL (the 400, nothing
+written), and a `Tag` update echoing its slug upper-cased on MySQL
+(decide whether that is accepted or kept as the 400, and pin it).
+
+<a id="versioned-options-direct-register"></a>
+## versioned-options-direct-register: a version's hooks registered directly are not compared with another version's
+
+`core.types.register_type_options(iri, opts, slug=..., label="b")`,
+called directly (not through a `TypeSpec`, which claims the type's
+representation first: `registration.TypeSpec.register`), compares the
+hooks of a stored type with its unversioned registration and with the
+label's own earlier one (`_register_versioned`), but not with another
+label's: after label `"a"` registered other hooks for the same stored IRI,
+label `"b"`'s are recorded without complaint, and a write through `"b"`
+skips `"a"`'s checks. `scrud_django.E016` reports it once both versions
+are routed. Fix: in `_register_versioned`, compare a stored type's hooks
+against the other labels' `_VERSIONED_OPTIONS` for the same IRI (as
+against the unversioned registration), refusing any that differ. Test (in
+`tests/test_versioned_registries.py`, with `_empty_registries`):
+`register_type_options("tests://Direct", TypeOptions(checks=(_deny,)),
+slug="direct", label="a")`, then `register_type_options("tests://Direct",
+TypeOptions(), slug="direct", label="b")`: no error today; it should raise
+`ImproperlyConfigured` naming the IRI and both labels, and leave `("b",
+"tests://Direct")` out of `_VERSIONED_OPTIONS`.
+
+Nor does a direct call compare kinds: `register_type_options` refuses a
+computed registration of a stored type's IRI (or the reverse) through a
+type spec only (`registration.TypeSpec.register` claims the IRI with its
+kind; `versioned-kind-mismatch-with-unversioned`, done), while
+`_register_versioned` compares an unversioned registration with a
+version's only when both are stored. Test (same module and fixture):
+`register_type_options("tests://Mixed", TypeOptions(compute=fn),
+slug="mixed")` unversioned, then `register_type_options("tests://Mixed",
+TypeOptions(), slug="mixed", label="k1")`: no error today; it should raise
+`ImproperlyConfigured` naming the IRI, `'k1'` and both kinds, and leave
+the versioned registries empty; the same in the reverse order (the
+version's stored registration first, then the unversioned computed
+one). Fix: compare kinds in `register_type_options` too, in both
+branches, or make the direct call private to the claims.
+
+<a id="checked-create-contradicting-key-names"></a>
+## checked-create-contradicting-key-names: a create naming one key under two names with different values is a 500
+
+A checked create (`ModelWorkflow.write` or `.save_checked`) whose
+`values` name one key under two names with different values, `{"pk":
+None, "id": <uuid>}` on a model whose UUID primary key has a `default`
+(`tests.models.Ticket`), passes every check before the save:
+`_named_keys` puts `pk` in `assigned` (a `None` key the save fills names
+no key) and names `id`, which no row has. Django applies `pk=None` after
+the fields, so the save fills a new uuid, and `_check_saved_body`
+compares `id` with the saved row's: `CheckedBodyMismatch` (a logged 500,
+rolled back, nothing written), the route's error for what is the
+client's. Fix: refuse a body naming one key under two names with
+different values (`RequestFieldsInvalidError`, 400, keyed by the names
+used) before any lookup. Test (in `tests/test_model_workflow_write.py`):
+a `Ticket` create with `{"pk": None, "id": str(uuid4())}`: the 400,
+nothing written, nothing sent.
+
+<a id="checked-write-keys-in-core"></a>
+## checked-write-keys-in-core: the checked write's key checks live in the ninja adapter
+
+The key checks of `ModelWorkflow.write` and `.save_checked`
+(`scrud_django/ninja/workflow.py`: `_key_chain`, `_key_names`,
+`_named_keys`, `_pk_parent_keys`, `_refuse_changed_keys`,
+`_refuse_stored_key`, `_check_inserted`, `_record_save`, `_prepared`,
+`_key_value`, `_in_column_range`; module functions and `ModelWorkflow`
+methods) use only Django and `scrud_django.exceptions`, yet live in the
+ninja adapter, where `CLAUDE.md` puts no domain logic (domain logic is
+`core`'s). Fix: move them to a `core` module, tested on their own (not
+only through `ModelWorkflow.write`), as a core function `ModelWorkflow`
+calls (`core.transitions.checked_save`, which only marks a save as
+checked, could call it too should it ever check keys). Deferred to keep
+the API-versioning merge request's diff reviewable. Test: the moved
+functions' own tests in `tests/test_core_*`, and
+`tests/test_model_workflow_write.py` passing unchanged.
+
+<a id="failed-build-leftovers"></a>
+## failed-build-leftovers: a failed registration withdraws its claim but leaves its hooks and catalog entry
+
+A registration that fails (`TypeSpec.register` raising) withdraws its
+claim on its type IRI (`registration._claiming`), and so does an
+unversioned `api()` build that fails after registering its types (a
+router factory raising; `registration._withdraw_claims`), so that a
+corrected one may register another schema or context. A row write it
+left pending on a database error (`registration.register_or_defer`) is
+dropped with its claim (`registration._forget_pending`), or with its
+label when a version's failed first build is forgotten
+(`registration._forget_representations`): run on the type's next read,
+it would write the failed schema over a corrected registration's row. A
+standing registration of the type pending under the same slug or IRI
+stays pending (`registration._DEFERRALS`). The rest of what it recorded
+stays: its hooks (`core.types._OPTIONS`, or
+`_VERSIONED_OPTIONS` for a `TypeSpec.register(label=...)`, recorded by
+`registration._register_type` before the row), its service-catalog
+entry (`services.services`, or the version's), and, for a failed
+`api()` build, the `ResourceType` row it wrote (a failed
+`TypeSpec.register` rolls a written row back with its transaction; a
+version's failed first `api()` build forgets the label's hooks, catalog
+entries, documents, claims and pending row writes, through
+`scrud_django.ninja.api._forget_version`, but not the row it wrote). So:
+
+* a corrected `api(label=...)`, or an unversioned registration under
+  another slug, with other hooks is refused, as "other hooks than its
+  unversioned registration" (or "the slugs ... both register"), though
+  no API serves the failed build's types;
+* a corrected `TypeSpec.register(label=...)` with other hooks is refused
+  as "again with other hooks than it registered before";
+* the catalog lists a type no route serves until a registration
+  replaces the entry;
+* when an earlier unversioned build's claim stands, the failed build
+  (same documents, other hooks, same slug) has replaced that build's
+  hooks in `_OPTIONS`, with the replacement WARNING, as 0.18.0 did, and
+  `_REPRESENTATIONS[iri].spec` keeps the failed build's spec: the
+  standing build's routes run the failed build's hooks, and a version
+  must bring those;
+* a read of the type in another thread that starts the failed
+  registration's pending row write before its claim is withdrawn (a
+  request served while a URLconf's build is failing) still writes that
+  row (`registration._retry_pending` runs it outside the process lock).
+
+Test (a sketch, in `tests/test_versioned_registries.py`, with the
+`isolated_registries` fixture): build `api(types=[_named_spec(iri,
+"leftovers", "name", checks=(deny,))], routers={"boom/":
+_failing_factory}, ...)`, expecting the `RuntimeError`; the claim is
+gone (`iri not in registration._REPRESENTATIONS`), but `iri in
+types._OPTIONS` and `iri in services.services`; then
+`api(label=..., types=[_named_spec(iri, "leftovers", "title")])` (no
+hooks) should build, and is refused today. The same with a failing
+`TypeSpec.register(urls_func=_failing_urls, label=...)` then a corrected
+one with other hooks. Fix: when the failed build (or registration) was
+the type's first registrant, roll back its options (`_OPTIONS` and its
+slug maps, or the version's) and its catalog entry with its claim; when
+an earlier registration stands, restore that registration's options and
+`entry.spec` (keep what each claim replaced, and put it back on
+withdrawal).
+
+<a id="same-value-equality-fallback"></a>
+## same-value-equality-fallback: a value `_same_value` does not look inside is compared by its own `==`
+
+`core.types._same_value` compares the values a hook closes over
+type-strictly by looking inside the types it knows (tuples, lists,
+`deque`s, sets, dicts and their subclasses, `defaultdict`, `ChainMap`,
+`range`, `slice`, mapping proxies over a `dict`, `OrderedDict`,
+`defaultdict` or `ChainMap`, `SimpleNamespace`, dataclasses (over a
+`functools.partial`, `bytearray`, `array.array`, `datetime.date` or
+`timedelta` too), Django's `LazyObject`s (by the value they wrap, their
+instance state and a subclass's own `==`), `int`, `float`,
+`complex`, `Decimal`, `str` and `bytes`). Anything else falls back to its
+own `==`: a `collections.UserDict` (directly, or as one of a `ChainMap`'s
+maps), a `bytearray` subclass that is no dataclass, or any other class.
+There a loose `==` is accepted: `UserDict(a=1)` against
+`UserDict(a=True)` is the same, and so is a `ChainMap` over each, while a
+mapping proxy over a `UserDict` is refused (fail closed). So two hooks
+closing over such values that differ only where that `==` does not look
+are the same, and a version built again with the other one keeps the
+first one's hooks without an error.
+
+Proxies and wrappers are the way past the instance-state comparison: a
+class that is no dataclass, with an `==` of its own that forwards to a
+value it wraps, is compared by that `==` alone, so the wrapped value is
+compared loosely and the wrapper's own state not at all. Django's
+`LazyObject`s are no longer such a wrapper (`_same_lazy` compares the
+wrapped value type-strictly, the instance state but the setup function,
+and a subclass's own `==`, and finds no other the same when its class
+redefines `_wrapped`, `_setupfunc`, `__getattribute__` or
+`__getattr__`), but the proxies Django's `lazy()` builds
+(`gettext_lazy`, `reverse_lazy`) are no `LazyObject` and still are: two
+results of `f = lazy(g, int)` for a function `g` returning its argument,
+`f(1)` against `f(True)`, are the same (their results are compared by
+`==`). A `LazyObject`'s setup function is not compared (both are set up,
+and the wrapped values decide), so a subclass with a method of its own
+(other than those four) that calls its setup function again later, to
+wrap a fresh value, may diverge from one found the same.
+Cases proved the same today, though they differ:
+
+- a pydantic `BaseModel` with an `Any` field, `M(x=1)` against
+  `M(x=True)`, or with a private attribute set to `1` against `True`;
+- a Django model instance against one of the same pk with another field
+  (`User(pk=1, username="a")` against `User(pk=1, username="b")`);
+- datetimes at the same instant in another timezone, or of another
+  `fold` (a dataclass over `datetime` compares both), and datetimes whose
+  `datetime.timezone`s have the same offset and other names, directly or
+  in a dataclass over `datetime` (a `timezone`'s `==` compares offsets);
+- a dataclass over `array.array("d")`, compared by `array`'s `==`: `0.0`
+  against `-0.0` is the same (while one holding a NaN built again is not
+  the same, which refuses a version built again with it);
+- `memoryview(b"x")` against `memoryview(bytearray(b"x"))`;
+- a callable object compared by its own `==` as an argument
+  (`registration._same_argument`): a dataclass factory with `flag=1`
+  against one with `flag=True`.
+
+State hidden from the instance-state comparison is not compared either
+(`_same_value`'s docstring), in these cases:
+
+- state held outside the object: a guard whose `check` reads a dict keyed
+  by `id(self)`, a frozen dataclass of no fields, is the same as another
+  reading another value there;
+- a function's `__globals__`: a hook reading a module global is the same
+  as the hook a module executed again with another value of that global
+  builds (name, closure, defaults and code are compared, not globals);
+- a classmethod bound to a class whose metaclass `__eq__` calls two
+  classes equal: the classmethod of a class defined again, reading another
+  class attribute, is the same hook;
+- a metaclass `__getattribute__` hiding `__dataclass_fields__`: the
+  dataclass is then compared by its `==` alone, so one whose state is
+  derived from an `InitVar` (`==` being `() == ()`) is the same as another
+  built from another value.
+
+Test (in `tests/test_versioned_registries.py`):
+`_same_value(collections.UserDict(a=1), collections.UserDict(a=True))`
+and `_same_value(collections.ChainMap(collections.UserDict(a=1)),
+collections.ChainMap(collections.UserDict(a=True)))` are `True` today, as
+is `_same_value` (or `_same_hook_code`, `registration._same_argument`) of
+each pair above; under the fix below they are `False`, but for state held
+outside the object or in a function's `__globals__`, which no comparison
+of the values reads (those stay known limits), and for a dataclass over
+an `array`, whose base's `==` the fix keeps (its items would need a
+type-strict reading of their own). Fix: compare an allowlist
+of types structurally (the ones above) and anything else only by
+identity (`is`), as functions are. This refuses more URLconfs imported
+again: any hook closing over a value of another class built afresh (a
+`UserDict`, a `pathlib.Path`, a `datetime`, an app's own value object)
+would be another hook, so the allowlist would need to grow (immutable
+standard types compared by value) before it is safe to adopt.
+
+<a id="same-slug-warning-lambdas"></a>
+## same-slug-warning-lambdas: the same-slug replacement WARNING misses a swap between two lambdas of one scope
+
+An unversioned registration replacing a type's hooks under the same slug
+logs a WARNING unless every hook is the same
+(`core.types.register_type_options`: `_same_hooks` with
+`same=_same_hook_values`).
+`_same_hook_values` compares a hook by its name (`__module__`,
+`__qualname__`), the values it closes over and its defaults, not by its
+code, so two different lambdas written in one scope with no cells (both
+`build.<locals>.<lambda>`) are the same: replacing `lambda r, t, b, c:
+True` with `lambda r, t, b, c: False` under one slug logs no WARNING.
+What is registered is right (the replacement); only the WARNING is
+missing. This predates the versioning work, which compares with
+`_same_hook_code` (code included) on every path that refuses.
+
+Test (in `tests/test_type_registration.py`, with `caplog`): register
+`TypeOptions(checks=(allow,))` for `"tests://Lambdas"` under slug
+`"lambdas"`, then `TypeOptions(checks=(deny,))` under the same slug,
+where `allow` and `deny` are `lambda r, t, b, c: True` and `lambda r, t,
+b, c: False` built by one function (`(lambda ...: True) if flag else
+(lambda ...: False)`); no WARNING is logged today, one should be. Fix:
+use `_same_hook_code` for the WARNING too.
+
+<a id="deferred-routes-urlconf-module"></a>
+## deferred-routes-urlconf-module: `ensure_hooks_loaded` imports a `ROOT_URLCONF` that is a module object
+
+`tests/test_type_registration.py` run alone fails
+`test_a_type_not_registered_at_import_is_served_once_the_database_is_back`,
+on `develop` too: its `deferred_routes` fixture sets `ROOT_URLCONF` to a
+module object (Django's resolver accepts one), and the test's POST is the
+process's first call of `core.types.ensure_hooks_loaded` (through
+`core.writes.write_hooks`), which passes it to `importlib.import_module`:
+`AttributeError: module 'deferred_urls' has no attribute 'startswith'`.
+In the full suite an earlier test has loaded the hooks, so the import is
+skipped and the test passes. It predates the versioning work. Fix: in
+`ensure_hooks_loaded`, import `ROOT_URLCONF` only when it is a `str` (a
+module is imported already). Test: `uv run pytest
+tests/test_type_registration.py` fails today and should pass; or, in a
+test of `ensure_hooks_loaded` with its `_loaded` flag reset, a
+`ROOT_URLCONF` that is a `ModuleType` should load without raising.
+
+<a id="same-value-own-eq-cost"></a>
+## same-value-own-eq-cost: a value's own `==` can cost exponential time on shared values
+
+`core.types._same_value` compares each pair of values once within a
+call (a pair found the same is remembered), so nested and shared values
+cost it one comparison per distinct pair, and it does not call a
+structural subclass's `__eq__` that is its base type's (a
+`namedtuple`'s): it compares what it holds type-strictly instead. It
+still calls a value's own `==` where that is part of the comparison,
+and that `==` remembers nothing: on a value holding one child twice at
+every level (`v = X(v, v)`, depth `n`, built twice) it costs `2 ** n`
+comparisons, while registration compares hooks under `_OPTIONS_LOCK`.
+That remains for:
+
+- a dataclass, always compared by its own `==` too: the `__eq__`
+  `dataclasses` generates compares its fields with their own `==`, so a
+  dataclass holding one value twice at every level (`v = D(v, v)`)
+  costs `2 ** n` (a chain of dataclasses costs its `==` quadratic time,
+  a tree of distinct nodes `n log n`). Skipping the generated `__eq__`
+  was tried and withdrawn: each guard it needed (a field unset, attribute
+  hooks, a shadowing `__dataclass_fields__`, a field deleted from
+  `__dataclass_fields__` after decoration) left another way to swap a
+  value past it;
+- a subclass of a type `_same_value` looks inside that defines its own
+  `__eq__` (a `Counter`, an `OrderedDict`, a dataclass subclassing
+  `dict`), compared by it too;
+- a `deque` or `ChainMap` subclass, always compared by its `==` too
+  (theirs reads it through methods a subclass may override);
+- any other class with an `__eq__` that compares its children (an
+  `attrs` class, a hand-written `__eq__`);
+- a structural subclass whose MRO defines its own `__getattribute__`,
+  `__getattr__` or `__class__`, whose `__eq__` is still called.
+
+Test (in `tests/test_versioned_registries.py`): a dataclass `D(a, b)`
+holding one value twice at every level, depth 30, built twice around a
+leaf whose `__eq__` counts its calls (as `_Probe` does): `_same_value`
+should stay within a linear bound of leaf comparisons; it exceeds it
+today. The same with a `list` subclass whose own `__eq__` delegates to
+`list.__eq__` (`v = L([v, v])`). Fix: remember the pairs a value's own
+`==` found equal, which Python's `==` gives no hook for; or compare such
+classes by their state alone where their `==` is known to read only
+that state, which for a dataclass needs a field list no class or
+instance can tamper with.
+
+The comparison it does itself is linear in the distinct pairs but costly
+per pair, about 10 µs a dataclass pair measured on one machine: each pair
+walks its class's MRO again (`_slot_values` reading every class's own
+attributes for its member descriptors, `_same_layout` asking
+`_hides_state` of each class) besides its own `==`, its fields and its
+`vars()`. A binary tree of 262,143 frozen dataclass nodes (depth 18)
+built twice takes about 2.7 s, holding `_OPTIONS_LOCK` when it is a
+hook's value. Fix: cache per class what those walks find, walked again
+once the class changes (a reassigned `__slots__`, a descriptor deleted).
+
+<a id="checked-write-json-equality"></a>
+## checked-write-json-equality: a checked save compares a JSON field's values by `==`, so `1`, `1.0` and `true` are one value
+
+A checked save (`ModelWorkflow.save_checked`, `.write`) refuses a save
+that wrote other values than it checked (`CheckedBodyMismatch`),
+comparing each field of `values` with the saved row's "as the field
+stores both" (`ninja.workflow._same_field_value`): `==` of the values the
+field prepares (`_prepared`: `to_python`, then `get_prep_value`). A
+`JSONField` prepares a value unchanged, so the comparison is Python's
+`==`, for which `{"flag": 1}`, `{"flag": 1.0}` and `{"flag": True}` are
+equal, though JSON stores `1` and `true` differently and a CEL condition
+types them apart. A route's `save` (or a `Model.save` override) that
+writes `true` where `values` held `1` passes the field check; it is caught
+only when `state_of` reads that member and the change alters a state (the
+recomputed transitions then differ). The route's own save has to rewrite
+the value, so no client can reach this alone; the docs now say how values
+are compared (README "Your own models with workflow (ninja)",
+`save_checked`'s step 4, `CheckedBodyMismatch`). Fix: for a `JSONField`,
+compare type-strictly, recursing through lists and mappings so that
+`bool`, `int` and `float` are told apart (as `core.types._same_value`
+compares hooks' values), or compare `json.dumps(..., sort_keys=True)` of
+both. Test: `_same_field_value(Resource, Resource(content={"flag": True,
+"n": 1.0}), "content", {"flag": 1, "n": 1})` should be `False` (it is
+`True` today); and, through `ModelWorkflow.write`, a test model with a
+`JSONField` whose route `save` writes `True` where `values` held `1`
+should raise `CheckedBodyMismatch`, nothing written or sent.
+
+<a id="w011-lasting-database-error"></a>
+## w011-lasting-database-error: W011 cannot tell a database not migrated yet from a lasting error on a migrated one
+
+`scrud_django.E018` calls each version's document callables, and any
+database error one raises (`DatabaseError`, or `InterfaceError`) is the
+Warning `scrud_django.W011`, that version left out of the comparison
+(`checks._placement`, `check_rbac_context_versions`). That is meant for a
+callable querying a table `migrate` has not created yet, so that `migrate`
+still runs; but a lasting SQL error on a migrated, reachable database (a
+callable running `SELECT nosuchcolumn FROM scrud_django_resourcetype`) is
+the same Warning: nothing of that version is compared, and `check`,
+`runserver` and a deploy at the default `--fail-level` pass. The runtime
+does not show it either when the callable is an `input_schema`, which is
+not served (a `schema` callable's error surfaces at `type-json-schema`). A
+fix that reports an Error once the database is settled (as `register_or_defer`
+asks `registration.migrated_and_reachable` before choosing its log level)
+must not block what W011 exists for:
+
+* `migrate` on a fresh database (no table yet: W011);
+* `makemigrations` for a model change whose migration is not written yet:
+  a callable reading a column that migration adds fails on a database
+  whose scrud migrations are all applied (a fix tried in this merge
+  request was backed out for blocking it; a model change is visible to
+  `MigrationAutodetector`'s changes, not to `scrud_migrations_pending`);
+* `migrate --database <alias>` or `check --database <alias>`: judge the
+  `databases` the check is run for (its `databases` keyword), not the
+  default alias alone.
+
+Tests (in `tests/test_versioned_rbac.py`): on the migrated test database,
+a callable selecting a column that does not exist should be an Error (or
+a W011 whose message says the database is migrated), and is a W011 today;
+with the type database unreachable or unmigrated it stays W011; with a
+model change whose migration is unwritten (an unapplied
+`MigrationAutodetector` change) it stays W011; and run for another alias
+only (`databases=["other"]`), a migrated default does not turn it into
+an Error.
+
+<a id="versioned-logs-name-no-version"></a>
+## versioned-logs-name-no-version: deferred-registration and workflow-action logs do not name the API version
+
+Two logs predate versions and name no version, though what they report
+now depends on it:
+
+* `registration.register_or_defer`'s three failure messages ("Could not
+  register resource type %r ...") name the slug only, and its retry's
+  success (`_retry_pending`'s "Registered resource type %r, which was
+  pending.") names its key, the slug of an unversioned registration but
+  the IRI of a version's. A version's registration is pending by IRI
+  (`_PENDING_IRIS`) under the version's own slug, which may be another
+  version's for another type: with the database down at startup,
+  `api(label="v1")` and `api(label="v2")` both serving `tests://Post` as
+  `posts` log two identical "Could not register resource type 'posts'"
+  lines, and the later success line says neither which version's
+  registration ran (the first's, `setdefault`) nor that the other was
+  dropped (`_written`).
+* `core.signals.WorkflowActionCall`'s failure log names the action, its
+  kind, the type, the pk and the action kind, not `self.serving` or
+  `self.audit`, though the action now runs under `serving_as` and
+  `audit_as`: a `LookupError` from `served_slug` for a type the version
+  does not serve, a version link's `NoReverseMatch`, or the `ValueError`
+  of `serving_as`/`audit_as` (inside the same `try`) cannot be traced to
+  a version.
+
+Fix: add the IRI and the label (or "unversioned") to the three deferral
+messages, and the slug, IRI and label to the success line; add the
+serving and audit labels to the action's failure message. Tests (with
+`caplog`): in `tests/test_type_registration.py`, two versions' deferred
+registrations of one IRI under one slug log lines naming each label and
+the IRI (identical today); in `tests/test_versioned_workflow.py`, an
+action failing under `serving_as("v1")` logs `v1`.
+
+<a id="withdraw-claims-stops-partway"></a>
+## withdraw-claims-stops-partway: a claim that does not stand stops a failed build's rollback and hides its error
+
+`api()` withdraws a failed unversioned build's claims
+(`except BaseException: registration._withdraw_claims(claimed); raise`).
+`_withdraw_claims` raises `AssertionError` at the first claim that does
+not stand, so the claims after it are not withdrawn, and neither are the
+row writes their registrations left pending on a database error
+(`_DEFERRALS`), which exist to be dropped (run later, they would write
+the failed schema over a corrected registration's row); and the
+`AssertionError` becomes what `api()` raises, the error that failed the
+build surviving only as its `__context__`. It needs a bug in the claims'
+bookkeeping, or a test reset of `_REPRESENTATIONS` racing a build. Fix:
+withdraw every claim that stands, collect those that do not, then raise
+one `AssertionError` naming all of them chained from the build's error
+(or log them at ERROR and raise the build's error). Test (in
+`tests/test_versioned_registries.py`, with `isolated_registries`): a
+build whose first claim is removed from `_REPRESENTATIONS` before its
+router factory raises; the second claim should be withdrawn and its
+pending row write dropped, and the factory's error should be what is
+raised (or chained); today the second claim stands and an
+`AssertionError` is raised.
+
+<a id="api-bases-unreversed-root"></a>
+## api-bases-unreversed-root: a routed API whose root does not reverse is left out of the API bases unlogged
+
+`ui.branches.selection.api_bases_info` skips an API whose
+`<namespace>:api-root` raises `NoReverseMatch` (`continue`), with no log
+and nothing in its docstring. `find_mount` (the branch middleware: an
+API's URLs are never mounted) and `prefix_problems`/`check_prefixes`
+(`scrud_django_ui.W001`) rely on that tuple, so a published branch prefix
+under that API's path is neither refused nor warned about, and requests
+under it read the branch table. A version mounted at
+`path("<str:tenant>/v2/", v2.urls)` is such an API: `reverse("scrud-v2:api-root")`
+needs `tenant`. `scrud_django.E019` reports that URLconf as an Error, so
+the case is caught at check time. Fix: log the skipped namespace (DEBUG or
+WARNING) and say in the docstring that E019 covers it. Test (in
+`tests/test_versioned_ui.py`, with `caplog`): a URLconf mounting a
+version under a captured path parameter; `api_bases_info()` leaves its
+base out and should log the namespace (it logs nothing today).
+
+<a id="checked-create-stored-meanwhile-unlogged"></a>
+## checked-create-stored-meanwhile-unlogged: a create's "stored meanwhile" 400 leaves no log, though it may be a route's bug
+
+When a checked create's save updated the row its `values` name rather
+than inserting it, `ModelWorkflow._check_inserted` answers the client's
+`RequestFieldsInvalidError` (400, "A create cannot name the primary key
+of a stored row") and logs nothing. Its docstring says the case cannot be
+told from a route whose `save` inserts the key by `bulk_create` or raw SQL
+and then saves that row again: a server bug answered as a client error
+with no trace. A route whose `save` is `Model.objects.bulk_create([obj]);
+obj.save()` answers every create naming a client-chosen key with that
+400, rolled back, the logs empty. Fix: log at INFO or WARNING on
+`scrud_django.errors` that a checked create of the model found the key
+stored by the time its save ran (a concurrent create, or a save writing
+it without `post_save`), naming the key's name, never its value. Test (in
+`tests/test_model_workflow_write.py`, with `caplog`): a `Tag` create
+whose `save` inserts with `bulk_create` and then saves; the 400, nothing
+written, and a record on `scrud_django.errors` naming `Tag` and the key's
+name (none today).
+
+<a id="version-link-namespace-unlogged"></a>
+## version-link-namespace-unlogged: a version's HTTP Schema Resource raises `ImproperlyConfigured` where its links log a `NoReverseMatch`
+
+For a version, `ninja.routers._link_namespace` (the namespace a
+describe-mode HTTP Schema Resource reverses its links in) calls
+`ApiContext.full_namespace()` unguarded, so a version routed in no
+namespace or in several (`scrud_django.E014`) makes it raise a bare
+`ImproperlyConfigured`; `core.urls.versioned_namespace` logs the same
+condition at ERROR on `scrud_django.urls` and raises `NoReverseMatch`,
+and an unversioned API's `_link_namespace` falls back to its short name.
+`ApiContext.reverse` raises the `ImproperlyConfigured` too (its docstring
+now says so). E014 reports the misconfiguration, so this is consistency
+and logging only. Fix: route `_link_namespace`'s version branch through
+`versioned_namespace`, or catch, log and raise `NoReverseMatch` there,
+and in `ApiContext.reverse`. Test (in `tests/test_versioned_links.py`,
+with `caplog`): a version routed under two namespaces (as
+`tests.version_twice_captured_urls` routes `twice-captured`): a
+describe-mode HSR link of it
+should raise `NoReverseMatch` with an ERROR record on `scrud_django.urls`;
+it raises `ImproperlyConfigured`, unlogged, today.
+
+<a id="unversioned-router-semantic-documents"></a>
+## unversioned-router-semantic-documents: an unversioned router factory's documents overwrite scoped-rbac's by IRI, unchecked
+
+An unversioned `ApiContext.register_documents(iri, schema=..., context=...)`
+writes scoped-rbac's global `semantic` registries by IRI
+(`semantic.register_schema(iri, schema, front_end="ninja")`,
+`register_context`), with no check: not against a stored or computed type
+served unversioned under that IRI (whose routes link its stored row's
+documents, while `semantic/` then serves the factory's), and not against
+another unversioned factory registering other documents for the same IRI
+(the last one wins). A version refuses both
+(`registration.claim_router_documents`: a factory registering documents
+for a type the version serves through a type spec; and a version's
+documents keep one slug per IRI). This predates versions. Fix: claim an
+unversioned factory's documents as a version's are claimed (refuse a type
+an unversioned spec registers, and another factory's other documents for
+the IRI, by the by-value rule hooks use). Test (in
+`tests/test_versioned_documents.py`, with its `semantic_registry`
+fixture): register a stored spec of `"tests.Stored"` unversioned, then
+`ApiContext(None, "scrud").register_documents("tests.Stored",
+schema=lambda: {"title": "other"})`: it should be `ImproperlyConfigured`
+and leave scoped-rbac's registries as they were; it registers the schema
+today. The same with two calls for one IRI with different schemas.
+
+<a id="outbox-signal-api-label"></a>
+## outbox-signal-api-label: the outbox stores a signal's `api_label` as sent, unchecked
+
+`scrud_django.outbox.receivers.store_event` writes the signal's
+`api_label` keyword to `OutboxEvent.api_label` as it is. Every scrud
+sender passes a checked label (`ModelWorkflow` and `Resource` saves send
+`decision.api_label`, which `core.decisions.WorkflowDecision` checks with
+`core.versions.check_api_label`; deletes send `audit_label()`, the
+label `audit_as` or `serving_as` checked when it was set), but a signal sent by
+other code is not: `scrud_post_delete.send(sender=..., instance=...,
+pk=..., resource_type_uri=..., action="DELETE", api_label="x" * 70)`
+reaches the column (stored on SQLite, which does not enforce the length;
+a `DataError` on PostgreSQL), as does a label with a control character.
+And a save's event reads the keyword, not the decision's `api_label`, so a
+save sent with a decision for `"v1"` and `api_label="v2"` records `"v2"`.
+Fix: in `store_event`, take a save's label from its decision when it has
+one, and check the keyword (`check_api_label`; `None` allowed) before the
+insert, logging and storing no event, or raising, for one it refuses.
+Test (in the outbox tests, with the type recorded): the 70-character
+`scrud_post_delete.send` above inside `transaction.atomic()` should
+store no event with that label (it stores one on SQLite today), and a
+save sent with a decision whose `api_label` is `"v1"` and the keyword
+`"v2"` should record `"v1"`.
+
+<a id="label-format-characters"></a>
+## label-format-characters: audit labels and version namespaces take Unicode format characters, bidi overrides included
+
+A version label matches `LABEL_PATTERN` (ASCII only). A write's audit
+label (`core.versions.check_api_label`: `audit_as`, `ModelWorkflow.write`
+and `.delete`, a `WorkflowDecision`'s) and a version's `urls_namespace`
+(`is_short_namespace`) refuse control characters (`Cc`), lone surrogates
+(`Cs`) and line and paragraph separators (`Zl`, `Zp`), but not format
+characters (`Cf`): the bidi embeddings and overrides U+202A-U+202E and
+isolates U+2066-U+2069, the zero-width space U+200B, the byte order mark
+U+FEFF. No doc claims they are refused. A bidi override in an audit label
+can make the label display as another (`"legacy\u202e0V"`) wherever the
+outbox's `api_label` or a log is read. Fix: refuse the bidi controls
+(and perhaps every `Cf`) in both checks, keeping labels like
+`"legacy V0"`. Test (in `tests/test_core_versions.py`):
+`check_api_label("legacy\u202e0V")` and
+`ApiVersion("v1", urls_namespace="scrud-\u2066v1")` should raise
+(`ValueError`, `ImproperlyConfigured`); both are accepted today, while
+`check_api_label("legacy V0")` stays accepted.
+
+<a id="reserved-context-reads-column-only"></a>
+## reserved-context-reads-column-only: reads decide a reserved context by the `rbac_context` column, writes by every context
+
+`ModelWorkflow.write` and `.delete` refuse a row whose `rbac_context`
+column, or any context its governing `contexts_for` gives, is reserved
+(`ObjectNotFound`, even to a superuser: `_stored_check`), and so do the
+copies of `stored_check` in the README, `tests/own_models.py` and the
+demo. Reads still decide by the column alone: scoped-rbac's `rbac_load`
+(an own-model router's item GET; `access.stored_in_reserved_context`),
+the core's object checks and lists (`core.requirements`, `core.lists`'
+`_not_stored_in_reserved_context`, `core.resources`). For a model whose
+contexts come from a relation, a superuser can then GET a row a write
+calls missing: a `ChecklistItem` whose `Checklist` is stored in
+`"__reserved"` (which only a write bypassing the front ends can store)
+is read (scoped-rbac's object check drops the reserved context,
+`usable_contexts`, and a superuser is allowed with none left), while
+`tests.checklists.ITEM_WORKFLOW.write` and `.delete` raise
+`ObjectNotFound`
+(`tests/test_model_workflow_write.py::test_a_superuser_cannot_write_or_delete_a_row_whose_relation_is_reserved`).
+A resource whose contexts are its column alone is unaffected. Fix: in the
+core's object checks, refuse an object any of whose `contexts_for`
+contexts is reserved, as the writes do, and propose the same to
+scoped-rbac's `rbac_load` and `list_check` (upstream). Test (in
+`tests/test_model_workflow_write.py`, or beside an own-model router of
+`ChecklistItem`): an item GET built with
+`rbac_load(ChecklistItem, CHECKLIST_ITEM, contexts_for=item_contexts)`,
+by a superuser, of an item under a checklist in `"__reserved"`: it should
+answer 404, as the write does, and answers 200 today.
+
+<a id="studio-two-served-sources"></a>
+## studio-two-served-sources: the studio decides "the version serves this type" in two ways
+
+Bound to a version, the studio lists a type (its type browser, its
+catalog, `registered_types`) when the version's built API declares it
+(`ui.studio.views._version_slugs`: `built_versions()[label].scrud_specs`),
+while its sample, preview and explain answers serve a type when the
+version routes it (`answers.serves`, through `views._served_type`); the
+type page and strip (`_registered_type`) need both. The two agree for
+every type `api(label=..., types=[...])` serves. A type registered with
+`TypeSpec.register(label=...)` and routed by hand inside a version's own
+router (not through `types=`) is routed but not declared: the studio's
+sample, preview and explain answer for it, while it has no listing entry,
+type page or strip. It fails closed (the studio shows less, never another
+version's type). Record only while hand-routed versioned scrud types are
+not meant to be supported; if they are, decide on one source. Test (in
+`tests/test_versioned_ui.py`): a URLconf whose version's router factory
+mounts the routes of a spec it registered with `spec.register(label=...)`,
+the UI bound to the version: the type browser should list the type and
+its type page answer 200, as its sample answers (they 404 today), or all
+of them should 404.
+
+<a id="parallel-runs-share-whoosh-index"></a>
+## parallel-runs-share-whoosh-index: two test runs in one checkout contend for the Whoosh index
+
+`tests/settings.py` puts the search index at `tests/whoosh_index`, one
+directory per checkout, which every pytest process run from that checkout
+writes (`scrud_django.search.OnCommitSignalProcessor` updates or removes a
+resource's document when its write commits). Two runs at once (a forward
+and a `--reverse` run, or two sessions) contend for Whoosh's write lock,
+and the one that loses logs an ERROR on the `haystack` logger (for a
+removal, `Failed to remove document 'scrud_django.resource.<pk>' from
+Whoosh`, `whoosh.index.LockError`). A test that asserts no ERROR was logged
+then fails: `tests/test_post_commit.py`
+`::test_a_queryset_delete_logs_no_error_when_it_signals_every_deletion`.
+Runs one at a time are not affected. This predates versions.
+Reproduction: three loops in one checkout, at once, each running
+`tests/test_conditional_create.py tests/test_delete_locking.py
+tests/test_ninja_uniform_off.py tests/test_policy_cache.py
+tests/test_policy_duplicates.py tests/test_post_commit.py` eight times:
+that test failed in 4 of the 24 runs, its captured log holding only the
+`haystack` LockError records, while eight such runs one after another all
+passed; the same at the develop base, before versions, failed it in 1 of
+24, with the same records. Fix: give each test process an index of its
+own (`PATH` under a `tempfile.mkdtemp()` removed at exit, or one named for
+the process), so that concurrent runs share nothing on disk; or have that
+test ignore the `haystack` logger's records, which say nothing of the
+delete it checks.
 
 # Decided
 
@@ -2309,21 +3549,51 @@ model class itself, which leaves three edges:
   them. Test: inside `checked_save(Model)`, start a `threading.Thread` that
   saves an instance; its save logs a WARNING.
 
+<a id="own-model-load-to-lock-race"></a>
 <a id="own-model-router-checks-before-transaction"></a>
-## own-model-router-checks-before-transaction: the router's checks run before the write transaction
+## own-model-load-to-lock-race: an own-model route checks the row as loaded, not as locked
 
-An own-model router built from scoped-rbac's blocks runs its request and
-object checks (`rbac_load`, `item_check`, as `crud_router` does) before
-`save_checked` opens its transaction, on the row as loaded. A concurrent
-write that moves the row's `rbac_context` between the load and the lock lets
-a stale PUT that sends the old context pass the object check on the old
-context. `save_checked` locks the row and runs the workflow check on the
-stored state, but the object check is not repeated on it. The routes have no
-`entry` decorator either (see `ninja-entry-write-db`). Test: two clients;
-the first moves an article to another `rbac_context` after the second's
-load but before its PUT is saved (a `before` hook that pauses); the second,
-who may write only the old context, sends the old context: it should get
-403 and gets 200.
+(Merged with `own-model-router-checks-before-transaction`, which described
+the same race.) An own-model router built from scoped-rbac's blocks
+(`tests/own_models.py`, scoped-rbac's `crud_router` shape) authorizes the
+row with `rbac_load` (and `item_check`) before `ModelWorkflow.save_checked`
+or `delete_checked` opens its transaction, on the row as it loaded it. Those
+two made no object check of their own: `save_checked` locks the row
+(`select_for_update`) and runs the workflow check on it as stored, and
+scoped-rbac's post-save check covers the contexts after the save only. A
+concurrent write that moves the row (its `rbac_context`, or the parent a
+custom `contexts_for` reads) to a context the user may not write, between
+the route's load and the lock, was not seen by the object check: a DELETE
+deleted the row there (204), and a PUT that writes the old context back
+reached the workflow check, which answered a workflow error (400) where
+the route answers 403 (404 for a row the user may not read).
+`ModelWorkflow.write` and `.delete` already closed it for hand-written
+routes, by making the object check on the row read again under the lock.
+
+Fixed in the commit "feat(workflow): save_checked/delete_checked take
+check_stored=; own-model routes check the locked row": `save_checked` and
+`delete_checked` take a keyword-only `check_stored` (a callable taking the
+stored row, raising to refuse), run on the row as read again and locked
+(a fresh instance, not the route's), in the write's transaction, before the
+workflow check (for an update; a create has no stored row) or the delete,
+as `write` and `delete` run their own. `tests/own_models.py`, the README's
+router and the demo's (`demo/articles/api.py`) pass their update's and
+delete's `rbac_load` object check as `check_stored=` (`stored_check`: a row
+in a reserved context is missing, else `access.check_object_access` in its
+contexts, inside `covering`). Tests in `tests/test_ninja_own_models.py`:
+`test_a_put_to_a_row_moved_after_its_load_is_refused` and
+`test_a_delete_of_a_row_moved_after_its_load_is_refused` (the row moved
+to "b" after the route's load and before the transaction; refused 403, or
+404 for a user who may not read in "b", the row left in "b", nothing sent),
+and `test_check_stored_runs_on_the_locked_row_before_the_write`.
+
+What remains: `check_stored` is opt-in, so a router that calls
+`save_checked` or `delete_checked` without it still acts on a row moved
+after its load. Making the check the default (repeating the request
+method's object check on the locked row inside `save_checked` and
+`delete_checked`) would change behaviour for a route whose own `before`
+check differs, and is not done. The routes still have no `entry`
+decorator (see `ninja-entry-write-db`).
 
 <a id="context-limits-test-alone"></a>
 ## context-limits-test-alone: a test that fails when run by itself
@@ -2477,3 +3747,172 @@ expose the gap: a `TransactionTestCase` (so that autocommit is real) with
 changed ToDo outside any atomic block, and asserts that the exception
 propagates, that the row's new content persists, and that no `OutboxEvent`
 exists; with the fix, the content would be the old one.
+
+<a id="ninja-hsr-link-targets"></a>
+## ninja-hsr-link-targets: an API included under an outer namespace cannot describe its links
+
+scrudful builds a route's HTTP Schema Resource without a request (its link
+functions are called with `(None, None)`), and the ninja routers reverse
+those links within the API's own `urls_namespace` first
+(`namespace=urls_namespace`, `core.urls.absolute_reverse`), so a ninja HSR
+names the ninja routes when both front ends are mounted (pinned by
+`tests/test_front_end_parity.py::test_each_front_ends_hsr_links_to_its_own_routes`).
+An API included under an outer namespace
+(`path("v1/", include(([path("api/", api.urls)], "v1")))`) is reversed as
+`v1:<urls_namespace>:<name>`, which the describing code does not know: the
+plain name is tried next, so the HSR names the DRF routes when they are
+mounted, and fails without them (ninja's `ConfigError` from
+`NoReverseMatch: 'json-schema-detail'`, a 500), though the item's own
+`Link`s (reversed with the request) resolve. Test: that URLconf with a
+ninja-only API; GET an item (200), then its HSR link; assert a 200 whose
+links start with `/v1/api/`; it raises today.
+
+Fixed in the commit "feat: links and HSR documents stay in the serving
+version under any mount", for API versions (`api(label=...)`):
+a version's describe-mode link closures (`ninja.routers._link_namespace`)
+reverse within the version's full namespace (`ApiContext.full_namespace`,
+found from the URLconf when a link is built, outer namespaces included),
+and `core.urls.absolute_reverse` maps a version's short namespace to its
+full one (`core.urls.versioned_namespace`), so a version's HTTP Schema
+Resources name its own routes under any mount and never another version's
+or a global route. An unversioned `api()` nested under outer namespaces
+is described there too, by the commit "fix(ninja): an unversioned API
+under an outer namespace describes its HSR links there": its closures
+reverse within `core.urls.full_namespace` of its `urls_namespace` (the
+short name, as before, for an API routed at the top level, not yet
+routed, or routed in several namespaces), and `absolute_reverse` treats a
+qualified `namespace=` whose last segment is a noted API's as that API's,
+so a name it lacks raises rather than falling back into another API. A
+flat unversioned API is described exactly as before. A version included
+twice in one namespace is `scrud_django.E010` (naming the version); under
+two namespaces, `scrud_django.E014`. Pinned by
+`tests/test_versioned_links.py::test_hsr_documents_stay_in_the_version`
+(v1 at `/v1/`, v2 at `/x/v2/` under the outer namespace `x`: every link
+target of each list's and item's HTTP Schema Resource is the version's and
+answers 200, the stored type under v2's slug `todo-items` included),
+`::test_an_unversioned_api_under_outer_namespaces_describes_its_links_there`
+(`tests.nested_api_urls`: an unversioned API at `a:b:inner`, `/a/b/api/`)
+and `::test_a_versioned_namespace_included_twice_is_e010_not_e014`.
+
+<a id="ninja-namespace-fallback-logging"></a>
+## ninja-namespace-fallback-logging: a link that falls back across namespaces is silent
+
+`core.urls.absolute_reverse` reverses `<request namespace>:<name>` first and,
+failing that, the bare name; the docstrings document it. When both front
+ends are mounted, a ninja answer (a `Link`, `Location`, a service catalog
+entry, a workflow error's `policy`) can then point at the DRF mount, with
+nothing logged, and the parity harness would not catch it because both
+mounts route everything. `StoredPolicyReference.url` also returns `None`
+when neither reverses (pre-existing). Fix: log at debug (or warn) on the
+fallback when a namespace was present, or make the fallback opt-in for the
+ninja adapter. Test: reverse a name the namespace lacks and assert the log
+record.
+
+Fixed in the commit "feat: links and HSR documents stay in the serving
+version under any mount": within an API version, `core.urls.absolute_reverse`
+and `first_absolute_reverse` reverse within the version's full namespace
+only, with no fallback to the bare name or another API's namespace; a
+failure is logged at ERROR on `scrud_django.urls` (naming the version and
+the route) and raises `NoReverseMatch`. Outside versions the order is
+unchanged, and falling back from the namespace to the bare name is logged
+at DEBUG on `scrud_django.urls` (the fallback to the noted namespaces,
+taken only for a request no API serves, such as a UI page's, is not).
+`StoredPolicyReference.url` goes through `absolute_reverse`, so a workflow
+error's `policy` stays in the version (it still answers `None` when nothing
+reverses). Pinned by `tests/test_versioned_links.py`:
+`::test_a_route_missing_from_a_version_is_an_error_not_a_neighbour`,
+`::test_a_version_never_falls_back_to_a_bare_name` (a global route of the
+same name beside the versions), `::test_an_unversioned_bare_name_fallback_is_logged_at_debug`
+and `::test_a_refused_transitions_policy_url_stays_in_the_version`.
+The statically reversible case is a system check: `scrud_django.E019`
+reports a routed version whose types' routes (`<slug>-list`,
+`<slug>-detail`) do not reverse within its full namespace as scrud
+reverses its links (a list with no arguments, an item with its key alone),
+as under a prefix that captures a path parameter
+(`tests/test_versioned_api.py::test_a_version_whose_type_routes_do_not_reverse_is_an_error`).
+An own-model router's route names are the app's and are not reversed.
+
+<a id="versioned-kind-mismatch-with-unversioned"></a>
+## versioned-kind-mismatch-with-unversioned: one IRI registered unversioned as computed and by a version as stored is not checked
+
+`core.types.register_type_options` refuses a version whose hooks for a
+stored type differ from an unversioned registration of the same IRI, in
+either order (`ImproperlyConfigured`), and `scrud_django.E016` refuses a
+stored type served as a computed type by another version. Neither looks
+at an IRI registered **unversioned as a computed type** (`TypeOptions`
+with a `compute`) and **by a version as a stored type**, or the reverse:
+the cross rule is skipped whenever either registration is computed, and
+E016 compares versions only. The two then share one `ResourceType` row
+(stored documents and slug), and outside a version `type_options` answers
+the computed registration while the version serves stored rows of that
+type. Fix: in `register_type_options`, refuse an IRI whose unversioned
+and versioned registrations differ in kind (computed against stored),
+in either order, as E016 does between versions. The test first written
+here called `register_type_options` directly (`TypeOptions(compute=fn)`
+unversioned, then `TypeOptions()` for `label="k1"`, and the reverse); that
+direct call still raises nothing (`core.types._register_versioned`
+compares two stored registrations only), since the fix below landed in
+the claims a type spec makes, not in `register_type_options`: its tests
+are the spec-path ones listed below, and the direct call is recorded in
+`versioned-options-direct-register`, which is open.
+
+The consequence was understated: the case was not checked whichever the
+registrants, not only an unversioned and a versioned one. A computed
+spec under a stored type's IRI recorded no claim and was compared with
+nothing, yet wrote the one row (its schema and context, and
+`uses_reversion=False`): the stored type's valid bodies got 400, bodies of
+the computed schema were accepted, and its revision history stopped; two
+unversioned `api()`s under one slug also replaced the stored type's hooks
+with the computed type's `compute`; DRF's `computed_resource_type(...,
+viewset_class=...)` did the same; and E016 compares versions only.
+
+Fixed in the commit "fix: one type IRI is stored or computed, not both":
+every json or computed spec that is not a built-in type's, and DRF's
+`computed_resource_type` with `viewset_class` (which has no spec), claims
+its IRI with its kind (`registration._claiming`), and a registration of
+the other kind is `ImproperlyConfigured` naming the IRI, both
+registrations and both kinds, whoever registers them (two unversioned
+APIs, an unversioned API and a version, two versions), in either order,
+before `api()` registers anything (`check_representations`). Two computed
+registrations of one IRI by different labels, or unversioned, are not
+compared (`versioned-computed-row-churn`); one label's are since the
+commit "fix: a label declared again with a computed type's other
+documents is refused" (`versioned-redeclared-documents`).
+`register_type_options` keeps its own rules. A failed unversioned claim
+now withdraws only itself (claims are counted per registrant). Tests in
+`tests/test_versioned_registries.py`:
+`::test_a_version_cannot_compute_an_unversioned_stored_type`,
+`::test_an_unversioned_api_cannot_store_a_versions_computed_type`,
+`::test_two_unversioned_apis_cannot_store_and_compute_one_type`,
+`::test_two_versions_cannot_store_and_compute_one_type`,
+`::test_a_drf_computed_viewset_cannot_compute_a_stored_type`,
+`::test_computed_registrations_of_one_type_with_other_documents_still_build`
+and `::test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing`.
+
+<a id="studio-catalog-under-version"></a>
+## studio-catalog-under-version: the studio's type catalog ignores the version
+
+Under a version binding the studio's type-catalog computed type
+(`ui-type-catalog/all/`) still lists every registered type, while the type
+browser and the pages show only the version's (`docs/ui.md` mentions it).
+Test: in `tests/test_versioned_ui.py`, serve a version holding one of two
+registered types and GET its `ui-type-catalog/all/`; it should list that type
+only, and lists both today.
+
+Fixed in the commits "fix(ui): the studio names a version's types by the
+version's slugs" and "fix(ui): a version's studio lists only the types it
+serves": `ui.studio.views.registered_types`, which the type browser, the type
+pages and the catalog read, lists the types of the version it runs as
+(`serving_label`: the version the UI binds to for the studio's views, the
+version serving it for the catalog) that the version serves, by its built
+API's types (`ninja.versions.built_versions`, never a slug only an
+unversioned registration gives a type), each under its slug there. Served by
+the version the UI binds to, the catalog also leaves out a type the UI
+refuses (`answers.serves`), as the type browser does. The same change gave
+the studio a type page, strip and browser entry for a type a version serves
+under a slug of its own (v2's `todo-items` over the row's `todo-lists`), which
+answered 404 and was not listed. Tests: `tests/test_versioned_ui.py`
+`::test_the_type_catalog_lists_the_serving_versions_types`,
+`::test_a_versions_type_catalog_leaves_out_an_unversioned_apis_type`,
+`::test_the_ui_versions_catalog_leaves_out_a_type_the_ui_refuses` and
+`::test_a_bound_studio_serves_and_lists_a_type_under_its_versions_slug`.

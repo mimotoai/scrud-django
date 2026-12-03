@@ -25,10 +25,11 @@ it reads as data is the stored state, and renders outside that block.
 `path` is split once (`urllib.parse.urlsplit`; its fragment is dropped),
 and its path and query are what is checked and rendered. An ``http`` or
 ``https`` URL of the request's own host (``request.get_host()``) is taken
-as its path, so that a list item's absolute ``href`` embeds. The path is an
-API path (``/api/<slug>/...``), a UI path (``/<slug>/...``) or a path under
-a published branch's prefix; the embed inherits the embedding request's
-mode, as links do (`selection.in_mount`): inside a UI page its fragments
+as its path, so that a list item's absolute ``href`` embeds. The path is a
+path of the API the UI binds to (`scrud_django.ui.conf.ui_namespace`, where
+the project includes it: ``/api/<slug>/...``, ``/v2/<slug>/...``), a UI
+path (``/<slug>/...``) or a path under a published branch's prefix; the
+embed inherits the embedding request's mode, as links do (`selection.in_mount`): inside a UI page its fragments
 carry the UI's hrefs, and under a prefix the prefix's (the prefix path's
 own, when it is one).
 
@@ -68,7 +69,8 @@ from django.urls import (
 )
 from markupsafe import Markup
 
-from scrud_django.core.urls import api_namespaces, api_reverse
+from scrud_django.core.urls import api_namespaces
+from scrud_django.core.versions import version_for_namespace
 from scrud_django.ui import UI_NAMESPACE
 from scrud_django.ui.branches.effective import BRANCH_HEADER, active_selection
 from scrud_django.ui.branches.selection import (
@@ -79,6 +81,7 @@ from scrud_django.ui.branches.selection import (
     selection_value,
 )
 from scrud_django.ui.cascade import builtin_component, rules_memo
+from scrud_django.ui.conf import UNBOUND, ui_api, ui_reverse, ui_serving
 
 logger = logging.getLogger(__name__)
 
@@ -149,10 +152,12 @@ def component_globals(request) -> dict:
 def api_url(slug, key=None) -> str:
     """The API path of the list of the registered resource type `slug` (its
     route ``<slug>-list``), or of its detail for `key` (``<slug>-detail``;
-    a computed type has only that one), outside any URL namespace or in a
-    ninja ``api()``'s (`scrud_django.core.urls.api_reverse`), as `reverse`
-    gives it: under the API's base, never a published branch's prefix
-    (`embed` maps an API path into the page's prefix). `ValueError` (or
+    a computed type has only that one), in the API the UI binds to
+    (`scrud_django.ui.conf.ui_reverse`: within a version alone; none when
+    the UI binds to no API), else
+    outside any URL namespace or in a ninja ``api()``'s
+    (`scrud_django.core.urls.api_reverse`), as `reverse` gives it: under
+    the API's base, never a published branch's prefix (`embed` maps an API path into the page's prefix). `ValueError` (or
     `NoReverseMatch`) for a `slug` that is not a string, that has no such
     route, or whose route is not a resource view of the type `slug`, so
     that a component calling it fails and falls back."""
@@ -161,9 +166,9 @@ def api_url(slug, key=None) -> str:
     if not isinstance(slug, str) or not slug:
         raise ValueError(f"api_url: {slug!r} is not a type's slug")
     if key is None:
-        path = api_reverse(slug, "list")
+        path = ui_reverse(slug, "list")
     else:
-        path = api_reverse(slug, "detail", args=[key])
+        path = ui_reverse(slug, "detail", args=[key])
     script = get_script_prefix()
     if not path.startswith(script):
         raise ValueError(f"api_url: {path!r} is not under {script!r}")
@@ -279,10 +284,19 @@ def _resolve(path) -> _Target | None:
     be routed: a path under a published branch's prefix to the UI's page
     the prefix serves it with (`find_mount`), the UI's list and detail
     pages (`UI_NAMESPACE`) and the API's of a registered type
-    (``<slug>-list``, ``<slug>-detail``, outside any URL namespace or in a
-    ninja ``api()``'s: `scrud_django.core.urls.api_namespaces`) as they
-    are. ``None`` for any other path, a type the UI does not serve, and a
-    computed type's list path (it has none)."""
+    (``<slug>-list``, ``<slug>-detail``) as they are: in the API version
+    the UI binds to alone (`scrud_django.ui.conf.ui_api`, at its full
+    namespace; none when the UI binds to no API), else outside any URL
+    namespace or in a ninja ``api()``'s
+    (`scrud_django.core.urls.api_namespaces`). ``None`` for any other path
+    (another version's among them), a type the UI does not serve, and a
+    computed type's list path (it has none). It resolves as the API version
+    the UI binds to (`scrud_django.ui.conf.ui_serving`)."""
+    with ui_serving():
+        return _resolved(path)
+
+
+def _resolved(path) -> _Target | None:
     from scrud_django import ui
     from scrud_django.ui import pages
     from scrud_django.ui.branches.middleware import find_mount
@@ -305,7 +319,7 @@ def _resolve(path) -> _Target | None:
         slug, pk = match.kwargs["slug"], match.kwargs.get("pk")
     elif mount is not None:
         return None  # a prefix serves the UI's pages only
-    elif not match.namespaces or match.namespace in api_namespaces():
+    elif _in_ui_api(match):
         name = match.url_name or ""
         for suffix in ("-list", "-detail"):
             if name.endswith(suffix):
@@ -327,10 +341,31 @@ def _resolve(path) -> _Target | None:
     return _Target(served, pk, mount, _api_path(served, pk))
 
 
+def _in_ui_api(match) -> bool:
+    """Whether the resolved `match` is in the API the UI binds to: within
+    its version's full namespace when it binds to one, else, as
+    `scrud_django.core.urls.api_route_name` looks for its routes, outside
+    any URL namespace, in the full namespace of the unversioned API it
+    binds to (``outer:scrud-ninja`` under an outer ``include``, which
+    `ui_reverse` reverses in) or in a noted unversioned API's (never a
+    version's, which only binding names)."""
+    bound = ui_api()
+    if bound is UNBOUND:
+        return False
+    if isinstance(bound, tuple) and bound[1] is not None:
+        return match.namespace == bound[0]
+    if not match.namespaces:
+        return True
+    if isinstance(bound, tuple) and match.namespace == bound[0]:
+        return True
+    short = match.namespace.rpartition(":")[2]
+    return match.namespace in api_namespaces() and version_for_namespace(short) is None
+
+
 def _api_path(slug, pk) -> str:
     if pk is None:
-        return api_reverse(slug, "list")
-    return api_reverse(slug, "detail", args=[pk])
+        return ui_reverse(slug, "list")
+    return ui_reverse(slug, "detail", args=[pk])
 
 
 def _url_of(request, target, mount) -> str:

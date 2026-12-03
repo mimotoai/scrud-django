@@ -4,15 +4,12 @@ Django request, a type IRI and plain JSON mappings (no ``ResourceType`` row,
 no stored ``Resource``), as an app's own models will ask it."""
 
 import json
-from uuid import uuid4
 
 import pytest
 from django.test import RequestFactory
 from django.urls import reverse
-from django.utils.timezone import now
 from safetydance_django.test import *  # noqa: F403, F401
 from scoped_rbac import access
-from scoped_rbac.models import Role, RoleAssignment
 
 from scrud_django.core.workflow import (
     NULL_CONTENT,
@@ -40,6 +37,7 @@ from scrud_django.registration import (
 )
 
 from .factories import UserFactory
+from .fixtures import user_with
 from .steps import *  # noqa: F403, F401
 
 NOTE = "tests://Note"
@@ -72,22 +70,6 @@ def may_transition(*transitions):
             }
         },
     }
-
-
-def user_with(*grants):
-    """A user holding each ``(role definition, context)`` of `grants`."""
-    user = UserFactory()
-    for definition, context in grants:
-        role = Role(definition=definition, etag=uuid4().hex, modified_at=now())
-        role.save()
-        RoleAssignment(
-            user=user,
-            role=role,
-            rbac_context=context,
-            etag=uuid4().hex,
-            modified_at=now(),
-        ).save()
-    return user
 
 
 def put_request(user):

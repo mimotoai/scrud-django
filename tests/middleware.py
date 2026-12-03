@@ -14,3 +14,16 @@ class MethodOverrideMiddleware:
         if override:
             request.method = override.upper()
         return self.get_response(request)
+
+
+class VersionedUrlconfMiddleware:
+    """Routes each request by ``tests.versioned_urls`` (``request.urlconf``,
+    a per-request URLconf, as host-based routing sets it), whatever
+    ``ROOT_URLCONF`` is."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        request.urlconf = "tests.versioned_urls"
+        return self.get_response(request)

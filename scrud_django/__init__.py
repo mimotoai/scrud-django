@@ -80,31 +80,59 @@ class ScrudServices:
     startup, which records none that every process shares)."""
 
     services: dict
+    # Each API version's own catalog (`add_service` with a `label`), by
+    # label: type URI -> list URL function, as `services`.
+    versioned: dict
 
     def __init__(self):
         self.services = {}
+        self.versioned = {}
 
-    def add_service(self, type_uri, value):
+    def add_service(self, type_uri, value, *, label=None):
         """Register `type_uri`'s list: `value` is a route name prefix (its
         ``-list`` route), a sequence of them (the first the serving API
         names, `core.urls.first_absolute_reverse`: one per front end
         naming the route differently), or a function ``f(request=None)``
-        returning a URL."""
+        returning a URL. With a `label` (an API version's), it is
+        that version's entry (its slug for the type), apart from the
+        unversioned ones; a `label` no version could have is a
+        ``ValueError`` (``core.versions.check_version_label``), nothing
+        added."""
+        from scrud_django.core.versions import check_version_label
+
+        check_version_label(label, what=f"add_service({type_uri!r})")
         if callable(value):
-            self.services[type_uri] = value
+            url_func = value
         elif isinstance(value, str):
-            self.services[type_uri] = functools.partial(_list_url, (value,))
+            url_func = functools.partial(_list_url, (value,))
         else:
-            self.services[type_uri] = functools.partial(_list_url, tuple(value))
+            url_func = functools.partial(_list_url, tuple(value))
+        if label is None:
+            self.services[type_uri] = url_func
+        else:
+            self.versioned.setdefault(label, {})[type_uri] = url_func
+
+    def forget_version(self, label):
+        """Forget the API version `label`'s entries, the unversioned ones
+        kept (``scrud_django.ninja.api._forget_version``: a test's reset, or
+        the label's first build failing). A version built again keeps them,
+        adding again in place those it adds."""
+        self.versioned.pop(label, None)
 
     def catalog(self, request=None):
         """The catalog as served to `request`: type URI -> list URL, for each
         service whose list a route names. The catalog holds every type the
         process registered, whichever API serves it: one no route names
         (``NoReverseMatch``: another API's type, a UI type on a ninja API)
-        is not a service of this API, and is left out."""
+        is not a service of this API, and is left out. Serving an API
+        version (`scrud_django.core.versions.serving_label`), that version's
+        entries are read; outside any, the unversioned ones."""
+        from scrud_django.core.versions import serving_label
+
+        label = serving_label()
+        entries = self.services if label is None else self.versioned.get(label, {})
         catalog = {}
-        for type_uri, url_func in self.services.items():
+        for type_uri, url_func in list(entries.items()):
             try:
                 catalog[type_uri] = url_func(request=request)
             except NoReverseMatch:

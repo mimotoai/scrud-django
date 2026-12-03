@@ -77,6 +77,51 @@ all slugs, so a type registered after the URLconf loads is served too. Its
 URLconf also includes the [studio](#studio) at `studio/` (namespace
 `scrud-studio`) when `scrud_django.ui.studio` is installed.
 
+The UI binds to one scrud API. With API versions (`api(label=...)`, see
+the README's "Versioned APIs"), name the version it reads through:
+
+```python
+SCRUD_UI = {"API_VERSION": "v2"}
+```
+
+Its pages, embeds, branch prefixes and the studio then read through that
+version and link into it alone, at its full namespace (outer includes
+included), so the version must serve the UI's own types (`ui_types=True`, the
+default). Bound to a version, the studio's type pages and its type browser
+serve and list only that version's types, each under the slug the version
+serves it under (a type it serves under a slug of its own, not the stored
+row's, has its pages at that slug and none at the row's): a type only another
+API serves, or one the UI refuses (a custom `viewset_class`, below), answers
+404 and is not listed; outside a version binding the studio serves every
+registered type. Unset, the UI binds to the one scrud API the URLconf routes,
+versioned or not, at its full namespace (`outer:scrud-ninja` for an
+unversioned API under an outer `include`): a project with a single API needs
+no setting. The system check `scrud_django_ui.E003` is an error when the UI
+cannot bind:
+
+- several scrud APIs, one of them a version, and no `API_VERSION`: the UI
+  binds to **no API** (its pages and the studio answer 404 and its embeds
+  refuse), rather than guess among them, an unversioned one beside the
+  version included;
+- an `API_VERSION` that names no version the URLconf routes exactly once
+  (a typo, or a version routed under several namespaces, which
+  `scrud_django.E014` reports): the UI binds to **no API**. Its pages and
+  the studio answer 404 and its embeds refuse; it never reads through
+  another API, such as an unversioned one beside the version;
+- a `SCRUD_UI` that is not a mapping (a falsy one, `[]` or `""`, included:
+  only an unset or `None` `SCRUD_UI` counts as `{}`): the UI binds to no API
+  either;
+- a bound version that does not serve the UI's types under their slugs.
+
+A version routed under several namespaces cannot be bound until it is routed
+once: E003 then points at E014 rather than at `API_VERSION`.
+
+An app with several unversioned APIs (and no version) keeps the lookup it
+had before versions, a type's route being the first that reverses: there is
+no version to name, so E003 does not apply. Changing `API_VERSION` is a
+deploy-time decision; stored UI items whose `href`s point into the old
+version are yours to migrate.
+
 `/api/` is JSON only: it never answers the UI's HTML, whatever `Accept` says
 (DRF's browsable API still answers a browser's `Accept: text/html` or
 `?format=api` on a DRF route, as DRF does; ninja answers JSON). The UI does not
@@ -105,8 +150,9 @@ refused too, since nothing tells what authorizes it. It finds those routes by
 their names (`<slug>-list`, `<slug>-detail`) outside any URL namespace, as
 registration names them, or in the `urls_namespace` of a scrud ninja `api()`,
 which notes it (`scrud_django.core.urls.api_route_name`): the UI serves
-ninja-routed types as it serves DRF's (not under a namespace an outer
-`include` adds). The system check `scrud_django_ui.W004` names
+ninja-routed types as it serves DRF's (under a namespace an outer
+`include` adds only for the API it binds to, which it reads at its full
+namespace, above). The system check `scrud_django_ui.W004` names
 each registered type with no route the UI reads, and `scrud_django_ui.W005`
 each type whose slug is a segment of the UI app's own routes (`ui-css-files`,
 `ui-js-files`, and `studio` with the studio installed), which answer before
@@ -1297,7 +1343,10 @@ without `CsrfViewMiddleware` (an anonymous tokenless POST gets Django's CSRF
 What a user can see or do comes from their grants, whatever the studio shows:
 
 - The **type browser** (`/studio/`) lists every registered type with a slug.
-  Reading a type's items is checked where they are read.
+  Reading a type's items is checked where they are read. Bound to an API
+  version (`SCRUD_UI["API_VERSION"]`), the browser lists, and the studio
+  has pages for, the version's types only, as the UI's pages are: a type
+  only another API serves is not listed, and its pages answer 404.
 - The **branch picker** lists the branches the user may select: `GET` on the
   branch and on its working ancestors, an intact chain and its pinned
   snapshots. `main` and published branches are listed too, read-only: the
@@ -1768,27 +1817,30 @@ The problem `type` is `https://api.openteams.com/http-problem/<name>`.
 
 ### Studio data as computed resources
 
-The studio's data that is not a stored resource is also served as
-[computed resource types](#computed-resource-types), so a studio built as a UI
-layer renders it through the cascade, and a branch can restyle it, like any
+The studio's data that is not a stored resource is also served as [computed
+resource types](#computed-resource-types), so a studio built as a UI layer
+renders it through the cascade, and a branch can restyle it, like any
 resource. They are part of the API (under `scrud_django.urls`, or
-`scrud_django.drf.urls` on DRF, not the
-studio's include), registered when `scrud_django.ui.studio` is installed, and
-left out of the service catalog as every computed type is. Each is read-only
-(`GET`, `HEAD` and `OPTIONS`; any other method is a 405), needs an
-authenticated user, has an ETag for `If-None-Match`, links its JSON Schema and
-JSON-LD context, and answers only what its user may `GET` as JSON: a branch the
-user may select (else 404, the same for every cause; the push preview instead
-needs `GET` on each of its two branches, [below](#what-a-push-will-change)),
-and an item or conflict on a row the item's own read check allows. The type
-catalog checks nothing: it lists every registered type, as the type browser
-does, and reading a type's items is checked where they are read. Packaged
-[layer](#packaged-ui-layers) items are public. The bootstrap studio's strip and picker read the same functions
-(`scrud_django.ui.studio.page`), so they agree on the items, changes and
-branches, but not on conflicts: the strip lists every conflict a pull recorded
-on the branch (its `conflicts` field, which a user who may GET the branch reads
-anyway), while the computed types list only conflicts on the branch's own
-rows the user may read (and add its layer conflicts).
+`scrud_django.drf.urls` on DRF, not the studio's include), registered when
+`scrud_django.ui.studio` is installed, and left out of the service catalog as
+every computed type is. Each is read-only (`GET`, `HEAD` and `OPTIONS`; any
+other method is a 405), needs an authenticated user, has an ETag for
+`If-None-Match`, links its JSON Schema and JSON-LD context, and answers only
+what its user may `GET` as JSON: a branch the user may select (else 404, the
+same for every cause; the push preview instead needs `GET` on each of its two
+branches, [below](#what-a-push-will-change)), and an item or conflict on a row
+the item's own read check allows. The type catalog checks nothing: it lists
+every registered type, as the type browser does outside a version binding
+(served by an API version, that version's types only, each under the slug it
+serves it under; served by the version the UI binds to, only those the UI
+serves, as the type browser bound to it lists them), and reading a type's
+items is checked where they are read. Packaged [layer](#packaged-ui-layers)
+items are public. The bootstrap studio's strip and picker read the same
+functions (`scrud_django.ui.studio.page`), so they agree on the items, changes
+and branches, but not on conflicts: the strip lists every conflict a pull
+recorded on the branch (its `conflicts` field, which a user who may GET the
+branch reads anyway), while the computed types list only conflicts on the
+branch's own rows the user may read (and add its layer conflicts).
 
 | Path | Type IRI | Content |
 |---|---|---|
@@ -1973,9 +2025,17 @@ branch shows (live, or pinned), by kind, each kind in the cascade's order:
   but not all): never a partial map (follow-up
   [studio-endpoints-all-or-none](follow-ups.md#studio-endpoints-all-or-none)).
 
-**Type catalog**: `{"types": [{"slug", "title", "type_uri"}]}`, every
-registered type with a slug, by slug, as the type browser lists them
-(unfiltered: reading a type's items is checked where they are read).
+**Type catalog**: `{"types": [{"slug", "title", "type_uri"}]}`: outside a
+version, every registered type with a slug, by slug, as the type browser
+lists them (no permission filter: reading a type's items is checked where
+they are read). Served by
+an API version, it lists the types that version serves only (a type only an
+unversioned API beside it serves is not listed), each under the slug the
+version serves it under (v2's `todo-items` for a type whose row keeps v1's
+`todo-lists`). Served by the version the UI binds to, it also leaves out a
+type the UI refuses, as the type browser does: the workbench's type picker
+offers the types the studio has pages for. Another version's catalog keeps
+such a type.
 
 **Selectable branches**: `{"branches": [{"name", "published", "href"}]}`, the
 branches the branch picker lists (`main` first, then by name). `href` is the

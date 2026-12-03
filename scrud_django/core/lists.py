@@ -70,7 +70,7 @@ from scrud_django.core.requirements import (
     readable_removal,
     require_stored_contexts,
 )
-from scrud_django.core.types import type_options
+from scrud_django.core.types import route_name, type_options
 from scrud_django.core.urls import absolute_reverse
 from scrud_django.exceptions import ContentFilterError
 from scrud_django.headers import get_link_header_for
@@ -561,11 +561,12 @@ def resource_envelope(request, resource_type, obj: Resource) -> dict:
     within the URL namespace `request` was resolved under), ``last_modified``
     (an HTTP date), its quoted ``etag``, its ``link`` (the Link field value
     of its schema and JSON-LD context) and its ``content``, the last two as
-    its reader gets them (`read_view`)."""
+    its reader gets them (`read_view`). The detail route is the serving
+    version's (`route_name`: the slug it serves the type under)."""
     content, etag = read_view(request, resource_type, obj)
     return {
         "href": absolute_reverse(
-            resource_type.route_name_detail(), args=[obj.pk], request=request
+            route_name(resource_type, "detail"), args=[obj.pk], request=request
         ),
         "last_modified": http_date_for(obj.modified_at),
         "etag": quote_django_etag(etag),
