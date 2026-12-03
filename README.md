@@ -848,7 +848,8 @@ urlpatterns = [
   character (Unicode Cc), a line or paragraph separator, or a lone
   surrogate), never `scrud`, the unversioned API's (`ImproperlyConfigured`).
   The registration helpers' `label=` (`TypeSpec.register`, `add_service`,
-  `register_role_services`, `workflow_check`, `govern`) take only a
+  `register_role_services`, `workflow_check`, `govern`,
+  `core.types.register_type_options`) take only a
   version label (as above; `ValueError` otherwise, as `serving_as` raises
   it). A
   label's declaration is fixed for the process: declaring it again alike

@@ -6691,10 +6691,19 @@ def test_a_registration_helper_refuses_a_label_no_version_could_have(
         lambda: workflow_check(
             "tests://Post", model=Post, state_of=lambda post: {}, label=label
         ),
+        lambda: register_type_options(
+            "tests://BadLabel", TypeOptions(), slug="bad-labels", label=label
+        ),
     ):
         with pytest.raises(ValueError, match="label"):
             register()
     assert services.versioned == {}
+    assert not any(iri == "tests://BadLabel" for _, iri in types._VERSIONED_OPTIONS), (
+        types._VERSIONED_OPTIONS
+    )
+    assert not any(
+        iri == "tests://BadLabel" for _, iri in types._VERSIONED_IRI_SLUGS
+    ), types._VERSIONED_IRI_SLUGS
     assert transitions._GOVERNED == {} and transitions._SERVED_BY == {}
     assert "tests://BadLabel" not in registration._REPRESENTATIONS
     from scrud_django.models import ResourceType

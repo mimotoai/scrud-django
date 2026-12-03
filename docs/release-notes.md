@@ -414,7 +414,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   type, a service catalog entry or the role routes' catalog entries for
   one API version (`api(label=...)` calls them so; with no `label`, as
   before, unversioned), as do `workflow_check(..., label=...)` and
-  `core.transitions.govern(..., label=...)` for a governed model;
+  `core.transitions.govern(..., label=...)` for a governed model, and
+  `core.types.register_type_options(..., label=...)` for a type's hooks;
   `ApiContext.label` is the label a router factory builds for. `label`
   names a version everywhere; `version=` is only django-ninja's. Each
   helper refuses a `label` no version could have (`"v1\n"`, say, which

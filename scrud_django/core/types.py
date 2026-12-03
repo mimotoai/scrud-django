@@ -62,7 +62,7 @@ from scrud_django.core.requirements import (
     register_stored_contexts_leaf,
 )
 from scrud_django.core.urls import ROUTE_KINDS
-from scrud_django.core.versions import serving_label
+from scrud_django.core.versions import check_version_label, serving_label
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import Resource
 
@@ -1197,7 +1197,11 @@ def register_type_options(
     spec, and its hooks between versions, are compared by
     ``scrud_django.registration.TypeSpec.register`` (one representation per
     stored type in the process) before it records them here. A computed
-    type is each version's own."""
+    type is each version's own.
+
+    A `label` no API version could have is a ``ValueError``
+    (`scrud_django.core.versions.check_version_label`), nothing recorded."""
+    check_version_label(label, what=f"register_type_options({type_iri!r})")
     if label is not None:
         _register_versioned(type_iri, options, slug=slug, label=label)
         return
