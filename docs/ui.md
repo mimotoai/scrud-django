@@ -2025,9 +2025,10 @@ branch shows (live, or pinned), by kind, each kind in the cascade's order:
   but not all): never a partial map (follow-up
   [studio-endpoints-all-or-none](follow-ups.md#studio-endpoints-all-or-none)).
 
-**Type catalog**: `{"types": [{"slug", "title", "type_uri"}]}`, every
-registered type with a slug, by slug, as the type browser lists them
-(unfiltered: reading a type's items is checked where they are read). Served by
+**Type catalog**: `{"types": [{"slug", "title", "type_uri"}]}`: outside a
+version, every registered type with a slug, by slug, as the type browser
+lists them (no permission filter: reading a type's items is checked where
+they are read). Served by
 an API version, it lists the types that version serves only (a type only an
 unversioned API beside it serves is not listed), each under the slug the
 version serves it under (v2's `todo-items` for a type whose row keeps v1's

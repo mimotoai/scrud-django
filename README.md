@@ -689,7 +689,9 @@ def destroy_article(request, pk: str, obj):
   where it is raised, answered or not.
   Values are compared as their fields store them (an aware
   datetime at another offset, or a decimal at another scale, is the same
-  value), and a value the database assigns, such as a create's primary key,
+  value), by `==` of the values the field prepares: a JSON field's `1`,
+  `1.0` and `true` are one value (follow-up `checked-write-json-equality`).
+  A value the database assigns, such as a create's primary key,
   is not compared. An instance in no context, `contexts_for` giving none, is
   checked and reported under the settings default, in context `None`. `save`
   must return the one instance it saved (a `TypeError` otherwise).
@@ -846,8 +848,9 @@ urlpatterns = [
   character (Unicode Cc), a line or paragraph separator, or a lone
   surrogate), never `scrud`, the unversioned API's (`ImproperlyConfigured`).
   The registration helpers' `label=` (`TypeSpec.register`, `add_service`,
-  `register_role_services`, `workflow_check`, `govern`) take only such a
-  label too (`ValueError` otherwise, as `serving_as` raises it). A
+  `register_role_services`, `workflow_check`, `govern`) take only a
+  version label (as above; `ValueError` otherwise, as `serving_as` raises
+  it). A
   label's declaration is fixed for the process: declaring it again alike
   (the same types under the same slugs, the same router prefixes and the
   same namespace: a URLconf imported twice, or a second URLconf routing
@@ -856,7 +859,9 @@ urlpatterns = [
   (hooks, schema or context function, ...) or workflow state for a type or
   model it serves (a governed model's
   `contexts_for` and `state_of` compared by the same by-value rule as
-  hooks, below, so an inline lambda built again alike is the same), it is
+  hooks, below, so an inline lambda built again alike is the same; a
+  workflow built with `schema_out=` instead of `state_of` has that class
+  compared, by `==`), it is
   `ImproperlyConfigured`. A first build that fails declares nothing. A
   label is built by one `api()` call at a time: building it within its own
   build (a router factory of the version calling `api()` with its label,
@@ -1120,10 +1125,13 @@ writes to governed models go through the workflow (see
   also stops the stored type's revision history). `scrud_django.E016`
   reports both between the versions a URLconf routes, should the
   registration have been bypassed. Its
-  `ResourceType` row keeps the slug of the first version that registered
-  it; a version's routing never reads the row's `ResourceType.slug`
-  column (a built-in type's slug aside): it finds the row by the type's
-  IRI, under any slug the version serves it at. (An unversioned API still finds a row by its slug column,
+  `ResourceType` row keeps the slug of the type's first registration,
+  unversioned or by a version (under `DEBUG` an unversioned registration
+  sets its own slug; a version's never does); a version's routing never
+  reads the row's `ResourceType.slug` column (a built-in type's slug
+  aside): it finds the row by the type's IRI, under any slug the version
+  serves it at. (An unversioned API still finds a row by its slug column,
+  so a type a version stored first under another slug answers 404 there,
   follow-up `unversioned-slug-column-ambiguity`.) Its content and ETag are
   the same in every version.
 * **A stored type has one set of hooks.** A version that serves a stored
@@ -1282,10 +1290,13 @@ Link: <https://example.org/docs/v1-deprecation>; rel="deprecation"; type="text/h
   non-ASCII character, a `%` not followed by two hex digits) is
   `ImproperlyConfigured`: percent-encode it (an IDN host in its punycode
   form), as it is written in a `Link` header.
-* Two answers do not carry the headers, as no route of the version answers
-  them: Django's 404 for a path under the version's prefix that matches none
-  of its routes, and an exception that escapes the view as a 500 outside
-  `DEBUG` (Django's handler answers it).
+* Three answers do not carry the headers, as no view of the version
+  answers them (Django's handlers do): Django's 404 for a path under the
+  version's prefix that matches none of its routes; Django's 404 for the
+  version's root itself (a GET of `/v1/` for a version mounted at `v1/`),
+  whose route, django-ninja's `api-root`, only names the root for
+  reversing and raises `Http404` for any request; and an exception that
+  escapes the view as a 500 outside `DEBUG`.
 * The version's OpenAPI document marks every operation `deprecated: true`.
 * Nothing stops serving at the sunset date: a version is turned off by
   removing it from the URLconf.

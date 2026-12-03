@@ -16,7 +16,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **`ModelWorkflow.save_checked` raises `CheckedBodyMismatch` where it
   logged a warning.** When an own model's checked save wrote something other
   than it checked (a field of `values` holds another value in the saved
-  row, compared as the field stores both, or the saved row takes other
+  row, compared as the field stores both, by `==` of the values the field
+  prepares, so a JSON field's `1`, `1.0` and `true` are one value,
+  follow-up `checked-write-json-equality`; or the saved row takes other
   transitions than the authorized ones: a `save` callable or a
   `Model.save` override changing what the policies read), it raises
   `scrud_django.exceptions.CheckedBodyMismatch` (500, code
@@ -306,7 +308,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   object without an `__eq__` of its own, built again, is another) or a
   governed model with another state (its
   `contexts_for` and `state_of` compared by the same by-value rule as
-  hooks), is `ImproperlyConfigured`, and a label's first build that fails
+  hooks; a workflow built with `schema_out=` has that class compared, by
+  `==`), is `ImproperlyConfigured`, and a label's first build that fails
   declares
   nothing. Building a label within its own build (a router factory of
   the version calling `api()` with its label, directly or through another
@@ -327,7 +330,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **Deprecation headers.** A deprecated version's responses carry
   `Deprecation` (RFC 9745), `Sunset` (RFC 8594) and `Link` relations
   `deprecation` and `sunset` (appended to the relations a response already
-  links), and its OpenAPI document marks every operation `deprecated`. Its
+  links), but for those Django's own handlers answer (a 404 for a path that
+  matches no route of the version, or for the version's root itself,
+  django-ninja's `api-root`; a 500 outside `DEBUG`), and its OpenAPI
+  document marks every operation `deprecated`. Its
   OpenAPI `info.version` is the label unless ninja's `version=` names
   another.
 * **`SCRUD_UI["API_VERSION"]`.** The label of the version the UI app reads
@@ -574,7 +580,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   registers the type (Breaking changes: "A stored type has one
   representation in the process", whose document functions, `schema_func`
   and the like, are compared this way between unversioned registrations too)
-  and a version governing a model again (its `state_of` and `contexts_for`).
+  and a version governing a model again (its `contexts_for`, and its
+  `state_of` when it was built with one rather than a `schema_out` class).
   Two unversioned registrations under different slugs still need the very
   same hook objects, as in 0.18.0. Comparing two sets of hooks raises no
   `Exception` (a `KeyboardInterrupt` or `SystemExit` from an `__eq__` still
