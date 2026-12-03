@@ -2950,6 +2950,33 @@ the UI bound to the version: the type browser should list the type and
 its type page answer 200, as its sample answers (they 404 today), or all
 of them should 404.
 
+<a id="parallel-runs-share-whoosh-index"></a>
+## parallel-runs-share-whoosh-index: two test runs in one checkout contend for the Whoosh index
+
+`tests/settings.py` puts the search index at `tests/whoosh_index`, one
+directory per checkout, which every pytest process run from that checkout
+writes (`scrud_django.search.OnCommitSignalProcessor` updates or removes a
+resource's document when its write commits). Two runs at once (a forward
+and a `--reverse` run, or two sessions) contend for Whoosh's write lock,
+and the one that loses logs an ERROR on the `haystack` logger (for a
+removal, `Failed to remove document 'scrud_django.resource.<pk>' from
+Whoosh`, `whoosh.index.LockError`). A test that asserts no ERROR was logged
+then fails: `tests/test_post_commit.py`
+`::test_a_queryset_delete_logs_no_error_when_it_signals_every_deletion`.
+Runs one at a time are not affected. This predates versions.
+Reproduction: three loops in one checkout, at once, each running
+`tests/test_conditional_create.py tests/test_delete_locking.py
+tests/test_ninja_uniform_off.py tests/test_policy_cache.py
+tests/test_policy_duplicates.py tests/test_post_commit.py` eight times:
+that test failed in 4 of the 24 runs, its captured log holding only the
+`haystack` LockError records, while eight such runs one after another all
+passed; the same at the develop base, before versions, failed it in 1 of
+24, with the same records. Fix: give each test process an index of its
+own (`PATH` under a `tempfile.mkdtemp()` removed at exit, or one named for
+the process), so that concurrent runs share nothing on disk; or have that
+test ignore the `haystack` logger's records, which say nothing of the
+delete it checks.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
