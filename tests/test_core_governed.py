@@ -208,6 +208,44 @@ def test_governing_a_model_under_a_second_iri_is_refused(governed_article):
     assert "tests://Other" not in governed_type_iris()
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "model",
+    [object(), "tests.Article", None, Article()],
+    ids=["object", "str", "None", "instance"],
+)
+def test_govern_checks_its_label_and_model_before_reading_them(
+    registry, monkeypatch, model
+):
+    # A label no version could have is govern's own ValueError whatever the
+    # model argument (formatting a non-model's name raised AttributeError
+    # first), and a model argument that is not a Django model class is a
+    # TypeError before anything is recorded or connected.
+    monkeypatch.setattr(transitions, "_SERVED_BY", dict(transitions._SERVED_BY))
+    governed = dict(transitions._GOVERNED)
+    served = dict(transitions._SERVED_BY)
+    with pytest.raises(ValueError, match="label"):
+        govern(
+            model,
+            "tests://NotAModel",
+            state_of=article_state,
+            contexts_for=article_contexts,
+            label="v1\n",
+        )
+    for label in (None, "v1"):
+        with pytest.raises(TypeError, match="model class"):
+            govern(
+                model,
+                "tests://NotAModel",
+                state_of=article_state,
+                contexts_for=article_contexts,
+                label=label,
+            )
+    assert transitions._GOVERNED == governed
+    assert transitions._SERVED_BY == served
+    assert "tests://NotAModel" not in governed_type_iris()
+
+
 def w006(found):
     return [(m.id, m.level, m.obj) for m in found if m.id == "scrud_django.W006"]
 

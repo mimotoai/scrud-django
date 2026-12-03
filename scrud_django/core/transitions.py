@@ -350,8 +350,16 @@ def govern(
       otherwise, nothing recorded), and its conflict is decided again.
 
     A `label` no version could have is a ``ValueError``
-    (``core.versions.check_version_label``), nothing recorded."""
-    check_version_label(label, what=f"govern({model._meta.label})")
+    (``core.versions.check_version_label``), and a `model` that is not a
+    Django model class a ``TypeError``, each checked first (the label
+    first), nothing recorded."""
+    is_model = isinstance(model, type) and issubclass(model, Model)
+    shown = model._meta.label if is_model else repr(model)
+    check_version_label(label, what=f"govern({shown})")
+    if not is_model:
+        raise TypeError(
+            f"govern({shown}, {iri!r}): the model must be a Django model class."
+        )
     if source is None:
         source = state_of
     entry = Governed(iri, state_of, contexts_for, source)
