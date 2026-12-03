@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import wraps
+from types import SimpleNamespace
 
 from django.core.handlers.exception import response_for_exception
 from django.http import Http404, HttpResponse
@@ -13,6 +14,8 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from scrud_django.core.bodies import request_json
 from scrud_django.core.computed import check_authenticated
 from scrud_django.core.errors import error_answer
+from scrud_django.core.types import served_slug
+from scrud_django.core.versions import serving_label
 from scrud_django.exceptions import (
     MethodNotAllowedError,
     RequestBodyMediaTypeError,
@@ -109,7 +112,16 @@ def registered_types(q: str = "") -> list[dict]:
     """Every registered type with a slug (slug, title, type URI), ordered by
     slug, whose slug, title or URI contains `q` (case-insensitive). A type's
     title is its schema's ``title``, else its slug. Every user sees every
-    type: reading a type's items is checked where they are read."""
+    type: reading a type's items is checked where they are read.
+
+    Run as an API version (`serving_label`: the studio's views run as the
+    version the UI binds to, the type catalog as the version serving it),
+    that version's types only, each under the slug the version serves it
+    under (`core.types.served_slug`): a type it serves under a slug of its
+    own (v2's ``todo-items`` over the row's ``todo-lists``) is listed under
+    that slug, and a type it does not serve is not listed. Outside any
+    version, every row under its own slug, as before versions."""
+    label = serving_label()
     rows = by_pk(
         unsorted(
             ResourceType.objects.exclude(slug__isnull=True).values_list(
@@ -120,12 +132,25 @@ def registered_types(q: str = "") -> list[dict]:
     found = []
     needle = q.strip().lower()
     for _, slug, uri, schema in rows:
+        if label is not None:
+            slug = _version_slug(slug, uri, label)
+            if slug is None:
+                continue
         title = schema.get("title") if isinstance(schema, dict) else None
         title = title if isinstance(title, str) and title else slug
         if needle and not any(needle in v.lower() for v in (slug, title, uri)):
             continue
         found.append({"slug": slug, "title": title, "type_uri": uri})
     return sorted(found, key=lambda t: t["slug"])
+
+
+def _version_slug(slug: str, type_uri: str, label: str) -> str | None:
+    """The slug the API version `label` serves the type `type_uri` (stored
+    under `slug`) under (`served_slug`), else ``None``: it serves none."""
+    try:
+        return served_slug(SimpleNamespace(slug=slug, type_uri=type_uri), label=label)
+    except LookupError:
+        return None
 
 
 @studio_view("GET")

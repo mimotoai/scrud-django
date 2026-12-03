@@ -696,12 +696,12 @@ def test_every_studio_and_branch_file_view_runs_as_the_ui_version(
         pattern.callback(request, **dict.fromkeys(pattern.pattern.converters, "x"))
         assert read == ["v2"], (str(pattern.pattern), read)
     # A slug only v2 serves (v1's to-do lists are v2's ``todo-items``) has
-    # a studio sample; bound to v1, it has none.
-    assert admin.get("/studio/types/todo-items/sample").status_code == 200
-    assert admin.get("/studio/types/todo-lists/sample").status_code == 404
+    # a studio page; bound to v1, it has none.
+    assert admin.get("/studio/types/todo-items/").status_code == 200
+    assert admin.get("/studio/types/todo-lists/").status_code == 404
     with override_settings(SCRUD_UI={"API_VERSION": "v1"}):
-        assert admin.get("/studio/types/todo-items/sample").status_code == 404
-        assert admin.get("/studio/types/todo-lists/sample").status_code == 200
+        assert admin.get("/studio/types/todo-items/").status_code == 404
+        assert admin.get("/studio/types/todo-lists/").status_code == 200
 
 
 @pytest.mark.django_db
@@ -751,3 +751,57 @@ def test_an_unbound_ui_reads_through_the_api_serving_the_request(beside_served):
     assert ui_route_name("partner-profiles", "list", request=request) == (
         "plain-beside:partner-profiles-list"
     )
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize(
+    "version, own, other",
+    [("v1", "todo-lists", "todo-items"), ("v2", "todo-items", "todo-lists")],
+)
+def test_a_bound_studio_serves_and_lists_a_type_under_its_versions_slug(
+    admin, served, version, own, other
+):
+    """One type, one row (its slug v1's ``todo-lists``), served by v2 under
+    ``todo-items``: bound to a version, the studio's type pages, strip and
+    type browser name it by that version's slug, never the other's."""
+    with override_settings(SCRUD_UI={"API_VERSION": version}):
+        for page in (*STUDIO_TYPE_PAGES, "/studio/types/{slug}/strip"):
+            path = page.format(slug=own)
+            response = admin.get(path)
+            assert response.status_code == 200, (path, response.content)
+            path = page.format(slug=other)
+            assert admin.get(path).status_code == 404, path
+        for headers in ({}, {"HTTP_HX_REQUEST": "true"}):
+            response = admin.get("/studio/", **headers)
+            assert response.status_code == 200
+            listed = {t["slug"]: t["type_uri"] for t in response.context["types"]}
+            assert listed.get(own) == TODO_LIST_TYPE_URI, listed
+            assert other not in listed, listed
+            assert TODO_LIST_TYPE_URI in response.content.decode()
+            assert f"/studio/types/{own}/" in response.content.decode()
+            assert f"/studio/types/{other}/" not in response.content.decode()
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_the_type_catalog_lists_the_serving_versions_types(admin, served):
+    """``ui-type-catalog/all/`` (follow-up ``studio-catalog-under-version``):
+    served by a version, its types alone, each under its slug there (v2
+    adds ``tags`` and serves the to-do lists as ``todo-items``)."""
+    from tests.versioned import TAG
+
+    catalogs = {}
+    for version, base in (("v1", "/v1/"), ("v2", "/x/v2/")):
+        response = admin.get(f"{base}ui-type-catalog/all/")
+        assert response.status_code == 200, response.content
+        catalogs[version] = {t["slug"]: t["type_uri"] for t in response.json()["types"]}
+    assert catalogs["v1"]["todo-lists"] == TODO_LIST_TYPE_URI
+    assert "todo-items" not in catalogs["v1"]
+    assert TAG not in catalogs["v1"].values()
+    assert catalogs["v2"]["todo-items"] == TODO_LIST_TYPE_URI
+    assert "todo-lists" not in catalogs["v2"]
+    assert catalogs["v2"]["tags"] == TAG
+    # Both list the built-in and UI types, under their own slugs.
+    for listed in catalogs.values():
+        assert "json-schema" in listed and "ui-branch-items" in listed, listed

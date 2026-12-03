@@ -706,8 +706,14 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   Its type pages for a type only another API serves (an unversioned one
   beside the version) answered 200; they answer 404, as the UI's pages do,
   and its type browser lists only the types the UI serves in the version
-  (so it hides a type the UI refuses, a custom `viewset_class` say). Outside
-  a version binding the studio is unchanged.
+  (so it hides a type the UI refuses, a custom `viewset_class` say). Each
+  is named by the slug the version serves it under: a type the version
+  serves under a slug of its own (not the stored row's) has its type page,
+  strip and browser entry at that slug, none at the row's. The studio's type
+  catalog (`ui-type-catalog/all/`), served by a version, likewise lists
+  that version's types under its slugs (follow-up
+  `studio-catalog-under-version`). Outside a version binding the studio is
+  unchanged.
 * **A bare `str` from a governed model's `contexts_for` is one context.**
   The workflow check, a create's authorization and a save that skipped the
   check (logged) read it as one context, not one per character.

@@ -2041,16 +2041,6 @@ with it back; `retry_registration("a")` raises `ImproperlyConfigured`
 today, and should serve the type (or the version's registration should be
 refused, or forget the entry pending by `a`).
 
-<a id="studio-catalog-under-version"></a>
-## studio-catalog-under-version: the studio's type catalog ignores the version
-
-Under a version binding the studio's type-catalog computed type
-(`ui-type-catalog/all/`) still lists every registered type, while the type
-browser and the pages show only the version's (`docs/ui.md` mentions it).
-Test: in `tests/test_versioned_ui.py`, serve a version holding one of two
-registered types and GET its `ui-type-catalog/all/`; it should list that type
-only, and lists both today.
-
 <a id="e018-allof-union"></a>
 ## e018-allof-union: E018 unions the types of a path reached through allOf
 
@@ -3531,3 +3521,26 @@ now withdraws only itself (claims are counted per registrant). Tests in
 `::test_a_drf_computed_viewset_cannot_compute_a_stored_type`,
 `::test_computed_registrations_of_one_type_with_other_documents_still_build`
 and `::test_a_failed_unversioned_claim_leaves_a_concurrent_one_standing`.
+
+<a id="studio-catalog-under-version"></a>
+## studio-catalog-under-version: the studio's type catalog ignores the version
+
+Under a version binding the studio's type-catalog computed type
+(`ui-type-catalog/all/`) still lists every registered type, while the type
+browser and the pages show only the version's (`docs/ui.md` mentions it).
+Test: in `tests/test_versioned_ui.py`, serve a version holding one of two
+registered types and GET its `ui-type-catalog/all/`; it should list that type
+only, and lists both today.
+
+Fixed in the commit "fix(ui): the studio names a version's types by the
+version's slugs": `ui.studio.views.registered_types`, which the type browser,
+the type pages and the catalog read, lists the types of the version it runs
+as (`serving_label`: the version the UI binds to for the studio's views, the
+version serving it for the catalog), each under the slug that version serves
+it under (`core.types.served_slug`), and leaves out a type the version does
+not serve. The same change gave the studio a type page, strip and browser
+entry for a type a version serves under a slug of its own (v2's
+`todo-items` over the row's `todo-lists`), which answered 404 and was not
+listed. Tests: `tests/test_versioned_ui.py`
+`::test_the_type_catalog_lists_the_serving_versions_types` and
+`::test_a_bound_studio_serves_and_lists_a_type_under_its_versions_slug`.

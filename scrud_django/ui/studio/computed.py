@@ -521,7 +521,8 @@ def _endpoints() -> dict | None:
 
 def type_catalog(request, key):
     """``ui-type-catalog/all/``: every registered type, as the bootstrap
-    studio lists them (`registered_types`: unfiltered)."""
+    studio lists them (`registered_types`: unfiltered; served by an API
+    version, that version's types, under its slugs)."""
     if key != CATALOG_KEY:
         raise Http404("No such catalog.")
     return {"types": registered_types()}
