@@ -161,8 +161,8 @@ class ApiContext:
                 f"api() is building for the API with the label "
                 f"{building[0]!r} (at {building[1]!r}) registers documents "
                 f"for the API with the label {self.label!r}: a factory "
-                "registers documents only for the API api() calls it for "
-                "(another API's would be replaced)."
+                "registers documents only for the API api() calls it for, "
+                "not another API's (which it would add to, or replace)."
             )
         if self.label is None:
             if schema is not None:
