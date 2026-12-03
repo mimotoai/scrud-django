@@ -1138,8 +1138,9 @@ def _savepoint(alias=DEFAULT_DB_ALIAS):
 
 def _unsettled_database(alias=DEFAULT_DB_ALIAS):
     """Why database `alias` may not hold what a document callable reads:
-    ``"cannot be reached (<error>)"`` on a database error reading its
-    migration table (``DatabaseError`` or ``InterfaceError``, as
+    ``"cannot be reached, or its migration table read (<error>)"`` on a
+    database error reading that table (``DatabaseError`` or
+    ``InterfaceError``, as
     ``scrud_django.registration.migrated_and_reachable`` reads one), or
     ``"has migrations not applied"`` when a migration of any app (not only
     scrud_django's: a callable may query the app's own tables) is not
@@ -1155,7 +1156,10 @@ def _unsettled_database(alias=DEFAULT_DB_ALIAS):
         with _savepoint(alias):
             executor = MigrationExecutor(connection)
     except (DatabaseError, InterfaceError) as error:
-        return f"cannot be reached ({type(error).__name__}: {error})"
+        return (
+            "cannot be reached, or its migration table read "
+            f"({type(error).__name__}: {error})"
+        )
     if executor.migration_plan(executor.loader.graph.leaf_nodes()):
         return "has migrations not applied"
     return None

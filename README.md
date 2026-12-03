@@ -1010,8 +1010,9 @@ serve wrongly (each an Error, except the Warning `W011`; all with Django's
   as `enum: []` does, and differs from `true` (anything);
 * `scrud_django.W011` (a Warning): a document callable that raised a
   database error (`django.db.DatabaseError` or `InterfaceError`) when the
-  checks called it, while the default database cannot be reached or has a
-  migration of any app not applied (as `migrate` finds a new database, so
+  checks called it, while the default database cannot be reached (or its
+  migration table read) or has a migration of any app not applied (as
+  `migrate` finds a new database, so
   it still runs), naming the type, the version, the exception and which
   of the two; E018 leaves that version out of its comparison. On a default
   database that is reachable and has every migration applied the error

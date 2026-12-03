@@ -433,7 +433,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `$ref` and a percent-encoded pointer are followed, and an Enum's type is
   its JSON type. The check calls document callables: one that raises a
   database error (`DatabaseError` or `InterfaceError`) while the default
-  database cannot be reached or has a migration of any app not applied (a
+  database cannot be reached (or its migration table read) or has a
+  migration of any app not applied (a
   table `migrate` has not created yet) is the Warning
   `scrud_django.W011`, so `migrate` still runs on a new database; on a
   default database that is reachable and fully migrated it is a lasting
