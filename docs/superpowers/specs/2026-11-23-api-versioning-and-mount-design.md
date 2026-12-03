@@ -518,6 +518,6 @@ the README ("Versioned APIs"), `docs/ui.md`, `CLAUDE.md` and
   errors only when one of them is a version (the UI then binds to no API).
   Several unversioned APIs and no version keep the lookup they had before
   versions, a type's route being the first that reverses, with no error.
-- §7: operation ids repeat across versions, and within one version the GET
-  and HEAD of one route share one id, as django-ninja describes them
-  (follow-up `ninja-openapi-head-operation-id`).
+- §7: within one version the GET and HEAD of one route share one operation
+  id, as django-ninja describes them (follow-up
+  `ninja-openapi-head-operation-id`).

@@ -1131,7 +1131,8 @@ writes to governed models go through the workflow (see
   reads the row's `ResourceType.slug` column (a built-in type's slug
   aside): it finds the row by the type's IRI, under any slug the version
   serves it at. (An unversioned API still finds a row by its slug column,
-  so a type a version stored first under another slug answers 404 there,
+  so outside `DEBUG` a type a version stored first under another slug
+  answers 404 there,
   follow-up `unversioned-slug-column-ambiguity`.) Its content and ETag are
   the same in every version.
 * **A stored type has one set of hooks.** A version that serves a stored

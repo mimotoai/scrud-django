@@ -48,9 +48,9 @@ class ApiContext:
     only the context of an unversioned router built outside any API
     (``routers.type_router(spec)``): its routes' links are reversed as
     `scrud_django.core.urls.absolute_reverse` reverses a name given no
-    namespace (within the request's first), while its own
-    `full_namespace` and `reverse` have no namespace to reverse in
-    (``ImproperlyConfigured``).
+    namespace (within the request's first), while, once the URLconf is
+    imported, its own `full_namespace` and `reverse` have no namespace to
+    reverse in (``ImproperlyConfigured``).
     A version's context names a label a version could have
     (`scrud_django.core.versions.is_label`) and its short namespace
     (``is_short_namespace``: a plain non-empty ``str`` without ``:``,

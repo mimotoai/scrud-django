@@ -2687,8 +2687,9 @@ still runs; but a lasting SQL error on a migrated, reachable database (a
 callable running `SELECT nosuchcolumn FROM scrud_django_resourcetype`) is
 the same Warning: nothing of that version is compared, and `check`,
 `runserver` and a deploy at the default `--fail-level` pass. The runtime
-does not show it either (`input_schema` is not served). A fix that
-reports an Error once the database is settled (as `register_or_defer`
+does not show it either when the callable is an `input_schema`, which is
+not served (a `schema` callable's error surfaces at `type-json-schema`). A
+fix that reports an Error once the database is settled (as `register_or_defer`
 asks `registration.migrated_and_reachable` before choosing its log level)
 must not block what W011 exists for:
 
@@ -2886,12 +2887,12 @@ and `.delete`, a `WorkflowDecision`'s) and a version's `urls_namespace`
 characters (`Cf`): the bidi embeddings and overrides U+202A-U+202E and
 isolates U+2066-U+2069, the zero-width space U+200B, the byte order mark
 U+FEFF. No doc claims they are refused. A bidi override in an audit label
-can make the label display as another (`"legacy‮0V"`) wherever the
+can make the label display as another (`"legacy\u202e0V"`) wherever the
 outbox's `api_label` or a log is read. Fix: refuse the bidi controls
 (and perhaps every `Cf`) in both checks, keeping labels like
 `"legacy V0"`. Test (in `tests/test_core_versions.py`):
-`check_api_label("legacy‮0V")` and
-`ApiVersion("v1", urls_namespace="scrud-⁦v1")` should raise
+`check_api_label("legacy\u202e0V")` and
+`ApiVersion("v1", urls_namespace="scrud-\u2066v1")` should raise
 (`ValueError`, `ImproperlyConfigured`); both are accepted today, while
 `check_api_label("legacy V0")` stays accepted.
 
@@ -2945,28 +2946,6 @@ mounts the routes of a spec it registered with `spec.register(label=...)`,
 the UI bound to the version: the type browser should list the type and
 its type page answer 200, as its sample answers (they 404 today), or all
 of them should 404.
-
-<a id="versioned-ui-fixture-order"></a>
-## versioned-ui-fixture-order: outside `tests/`, a `beside_served` test run before a `served` test errors at setup
-
-A test module outside `tests/` (as a review's probes are), run with
-`-p tests.conftest --rootdir=. -c pyproject.toml`, importing
-`tests.test_versioned_ui`'s fixtures, with one empty test using
-`beside_served` (`@pytest.mark.urls("tests.version_beside_unversioned_urls")`)
-followed by one empty test using `served`
-(`@pytest.mark.urls("tests.versioned_urls")`): the second errors at its
-fixture's setup with `Http404: No ResourceType matches the given query.`,
-raised by `registration.get_resource_type_for` in
-`ResourceRegistration.register` (`register_json_schema`), as importing
-`tests.versioned_urls` for the first time builds its versions and stores a
-type's schema document. Each test alone passes, and the same module under
-`tests/` passes in that order, so the repo's own runs are unaffected
-(probably a registration the first test made in its rolled-back
-transaction is remembered as done, so the document type's row it wrote
-is gone when the second build reads it; not confirmed). Test: the
-reproduction above should pass; find the registration remembered across
-the rollback, and either forget it with the test's transaction or make
-`served` register what it reads.
 
 # Decided
 
