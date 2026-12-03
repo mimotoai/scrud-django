@@ -125,7 +125,8 @@ class ApiVersion:
     holds only the characters a URI holds unencoded (RFC 3986) and
     percent-encoded octets (``%`` and two hex digits), any other
     percent-encoded (an IDN host in its punycode form); and the headers
-    the dates make can be written (`headers` is built once here).
+    the dates make can be written (the headers are built once here, to
+    check they can be written).
     ``ImproperlyConfigured`` otherwise."""
 
     label: str
