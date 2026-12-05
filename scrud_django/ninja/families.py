@@ -17,7 +17,11 @@ import threading
 from django.urls import register_converter
 from scrudful.ninja import ScrudfulRouter
 
-from scrud_django.core.families import database_guarded, served_family_type
+from scrud_django.core.families import (
+    database_guarded,
+    family_routes_ignored,
+    served_family_type,
+)
 from scrud_django.core.urls import FAMILY_ROUTES
 from scrud_django.ninja import routers
 from scrud_django.ninja.versions import ApiContext
@@ -53,7 +57,10 @@ class FamilyTypeConverter:
     serves (`scrud_django.core.families.served_family_type`, which reads
     the type, uncached; a database that cannot answer matches nothing).
     Any other segment is no match (``ValueError``), so the URLconf's later
-    patterns are tried. ``to_python`` gives a `FamilySlug`."""
+    patterns are tried; so is every segment while a path is resolved
+    ignoring the family routes
+    (`scrud_django.core.families.ignoring_family_routes`). ``to_python``
+    gives a `FamilySlug`."""
 
     regex = "[-a-zA-Z0-9_]+"
 
@@ -61,6 +68,8 @@ class FamilyTypeConverter:
         self.label = label
 
     def to_python(self, value):
+        if family_routes_ignored():
+            raise ValueError("the family routes are ignored")
         found = database_guarded(served_family_type, None, value, label=self.label)
         if found is None:
             raise ValueError(f"no family serves a type {value!r} here")

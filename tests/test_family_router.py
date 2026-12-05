@@ -7,15 +7,16 @@ import json
 import re
 
 import pytest
-from django.test import Client
 from django.urls import NoReverseMatch, Resolver404, resolve, reverse
 
 from scrud_django import collection_type_uri_for
 from scrud_django import families as public
+from scrud_django.models import ResourceType
 from scrud_django.registration import store_type, type_db
 
 from .factories import user_with
 from .fixtures import isolate_code_families  # noqa: F401
+from .steps import PlainClient
 
 # As `tests.family_urls` declares its code type (not imported here: its
 # import builds the API, which reads the database).
@@ -79,28 +80,8 @@ def user(*type_uris):
     return user_with((grants, ""))
 
 
-class JsonClient(Client):
-    """A test client writing JSON bodies (``format="json"``, as DRF's
-    ``APIClient`` takes it): the module runs without DRF too."""
-
-    def _json(self, method, path, data, **extra):
-        extra.pop("format", None)
-        return getattr(super(), method)(
-            path, json.dumps(data), content_type="application/json", **extra
-        )
-
-    def post(self, path, data=None, **extra):
-        return self._json("post", path, data, **extra)
-
-    def put(self, path, data=None, **extra):
-        return self._json("put", path, data, **extra)
-
-    def patch(self, path, data=None, **extra):
-        return self._json("patch", path, data, **extra)
-
-
 def logged_in(*type_uris):
-    client = JsonClient()
+    client = PlainClient()
     client.force_login(user(*type_uris))
     return client
 
@@ -423,3 +404,79 @@ def test_type_reverse_gives_a_code_type_its_own_route_and_a_family_type_the_fami
         type_reverse(stray, "detail", key=5, namespace="family-t6")
     with pytest.raises(ValueError):
         type_reverse(family_type, "item", namespace="family-t6")
+
+
+# --- fixed routes always win ------------------------------------------------
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_slug_whose_path_a_later_view_serves_is_refused():
+    """A view the URLconf mounts after the API under its prefix (the plain
+    view's item path, the own API's list path) keeps its paths: a
+    definition whose slug the family route would shadow there is refused
+    (400, naming the slug), and nothing is stored."""
+    client = logged_in()
+    for slug in ("family-t6-plain", "family-t6-own"):
+        response = client.post(
+            "/api/type-definitions/",
+            dict(type_uri=THING, slug=slug, schema=SCHEMA, context=CONTEXT),
+            format="json",
+        )
+        assert response.status_code == 400, response.content
+        text = response.content.decode()
+        assert "type-definition-invalid" in text, text
+        assert slug in text and "slug" in text, text
+    assert not ResourceType.objects.filter(type_uri=THING).exists()
+    # The plain view and the own API still answer.
+    assert client.get("/api/family-t6-plain/1/").json() == {"plain": "1"}
+    assert client.get("/api/family-t6-own/").json() == {"own": "list"}
+    # An API that would not serve the type does not refuse its slug: a
+    # family limited to a version the unversioned API is not.
+    limited = "https://family-t6-later.test/types/"
+    family(client, limited, versions=["fa1"])
+    created = client.post(
+        "/api/type-definitions/",
+        dict(
+            type_uri=limited + "A",
+            slug="family-t6-own",
+            schema=SCHEMA,
+            context=CONTEXT,
+        ),
+        format="json",
+    )
+    assert created.status_code == 201, created.content
+    assert client.get("/api/family-t6-own/").json() == {"own": "list"}
+
+
+# --- based_on carries families forward --------------------------------------
+
+
+@pytest.mark.django_db
+def test_based_on_carries_families_forward_unless_given():
+    import scrud_django.ninja
+    from scrud_django.ninja.api import _reset_version
+
+    labels = ("fb1", "fb2", "fb3")
+    try:
+        base = scrud_django.ninja.api(label="fb1", families=False, ui_types=False)
+        carried = scrud_django.ninja.api(label="fb2", based_on=base)
+        given = scrud_django.ninja.api(label="fb3", based_on=base, families=True)
+        assert (base.scrud_families, carried.scrud_families) == (False, False)
+        assert given.scrud_families is True
+
+        def serves_families(api):
+            iris = {spec.resource_type_uri for spec in api.scrud_specs}
+            names = {getattr(pattern, "name", None) for pattern in api.urls[0]}
+            return (
+                public.TYPE_DEFINITION_TYPE_URI in iris,
+                public.TYPE_FAMILY_TYPE_URI in iris,
+                "family-list" in names,
+                "family-detail" in names,
+            )
+
+        assert serves_families(carried) == (False, False, False, False)
+        assert serves_families(given) == (True, True, True, True)
+    finally:
+        for label in labels:
+            _reset_version(label)

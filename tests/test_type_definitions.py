@@ -5,7 +5,6 @@ import json
 
 import pytest
 from django.urls import reverse
-from rest_framework.test import APIClient
 from reversion.models import Version
 
 from scrud_django import families as public
@@ -25,6 +24,7 @@ from scrud_django.registration import (
 from .factories import user_with
 from .fixtures import isolate_code_families  # noqa: F401
 from .front_ends import api_url
+from .steps import PlainClient
 
 PREFIX = "https://def-t5.test/types/"
 THING = PREFIX + "Thing"
@@ -69,7 +69,7 @@ def definition_user(*type_uris):
 
 
 def logged_in(*type_uris):
-    client = APIClient()
+    client = PlainClient()
     client.force_login(definition_user(*type_uris))
     return client
 
@@ -403,7 +403,7 @@ def test_a_schema_that_rejects_a_stored_resource_is_refused(front_end):
 
 @pytest.mark.django_db
 def test_without_grants_a_definition_cannot_be_written(front_end):
-    client = APIClient()
+    client = PlainClient()
     client.force_login(user_with())
     assert define(front_end, client).status_code == 403
     assert not ResourceType.objects.filter(slug=SLUG).exists()

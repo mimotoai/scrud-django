@@ -7,8 +7,10 @@ by the family router, with the family's hooks.
 The lookups here read the database uncached: stored families are few, and
 their prefixes are matched in Python."""
 
+import contextvars
 import re
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from scrud_django.core.types import TypeOptions
@@ -218,7 +220,40 @@ def served_family_type(slug: str, *, label: str | None, using: str | None = None
     family = family_for(row.type_uri, using=using)
     if family is None or not serves(family, label):
         return None
-    served = _served_map(row, using)
-    if (label is not None and label in served) or "*" in served:
+    if serves_definition(family, _served_map(row, using), label):
         return row
     return None
+
+
+# Set while a path is resolved as if no family router served it
+# (`ignoring_family_routes`).
+_ignoring_family_routes: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "scrud_ignoring_family_routes", default=False
+)
+
+
+@contextmanager
+def ignoring_family_routes():
+    """A block in which the family routers' path converters match nothing
+    (`family_routes_ignored`), so that resolving a path finds what else the
+    URLconf routes there."""
+    token = _ignoring_family_routes.set(True)
+    try:
+        yield
+    finally:
+        _ignoring_family_routes.reset(token)
+
+
+def family_routes_ignored() -> bool:
+    """Whether a path is being resolved as if no family router served it
+    (`ignoring_family_routes`)."""
+    return _ignoring_family_routes.get()
+
+
+def serves_definition(family: Family, served, label: str | None) -> bool:
+    """Whether the API version `label` (``None``: unversioned) serves a
+    type of `family` whose definition's ``served`` map is `served`: the
+    family `serves` `label`, and `served` names it or ``"*"``."""
+    return serves(family, label) and (
+        (label is not None and label in served) or "*" in served
+    )

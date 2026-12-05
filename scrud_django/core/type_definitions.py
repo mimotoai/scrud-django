@@ -4,7 +4,9 @@ its IRI falls under.
 
 A definition is refused (``TypeDefinitionInvalidError``, 400, naming the
 field) unless its ``slug`` is one URL segment that no scrud route, UI route,
-code-declared route (`core.urls.fixed_slugs`) or other stored type takes;
+code-declared route (`core.urls.fixed_slugs`) or other stored type takes,
+and whose list path, in each API that would serve it, no other route
+serves (a view mounted after the API under its prefix);
 its ``type_uri`` is at most 200 characters, not claimed by code, not
 another type's, and under a family; its ``schema`` compiles with its
 ``$ref``s inside it and has ``rbac_context``, if anywhere, at its top as a
@@ -28,7 +30,13 @@ from django.core.validators import slug_re
 
 from scrud_django import ui
 from scrud_django.core import families
-from scrud_django.core.urls import RESERVED_SLUGS, fixed_slugs
+from scrud_django.core.urls import (
+    FAMILY_ROUTES,
+    RESERVED_SLUGS,
+    family_apis,
+    fixed_slugs,
+    full_namespace,
+)
 from scrud_django.core.writes import compile_json_schema, hook_state
 from scrud_django.exceptions import (
     JsonSchemaInvalidError,
@@ -110,6 +118,59 @@ def _check_slug(slug: str, using) -> None:
     rows = ResourceType.objects.using(families._types_db(using))
     if rows.filter(slug=slug).exists():
         _refuse(f"slug: another stored type has the slug {slug!r}.")
+
+
+#: The item key `_check_slug_unshadowed` resolves a type's item path with.
+_SAMPLE_KEY = "1"
+
+
+def _check_slug_unshadowed(slug: str, type_uri: str, served, using) -> None:
+    """Refuse `slug` when, in an API that would serve the type (one that
+    mounts a family router, `core.urls.family_apis`, for a label the type's
+    family and `served` serve, routed by the URLconf in use), its list path
+    or an item path (key `_SAMPLE_KEY`) resolves, the family routes aside
+    (`families.ignoring_family_routes`), to another route: a view the
+    URLconf mounts after the API under its prefix, which the family route
+    would shadow (fixed routes always win)."""
+    from django.core.exceptions import ImproperlyConfigured
+    from django.urls import (
+        NoReverseMatch,
+        Resolver404,
+        get_script_prefix,
+        resolve,
+        reverse,
+    )
+
+    family = families.family_for(type_uri, using=using)
+    if family is None or not isinstance(served, Mapping):
+        return
+    prefix = get_script_prefix()
+    for namespace, label in family_apis():
+        if not families.serves_definition(family, served, label):
+            continue
+        try:
+            full = full_namespace(namespace)
+            paths = [
+                reverse(f"{full}:{FAMILY_ROUTES['list']}", kwargs={"type_slug": slug}),
+                reverse(
+                    f"{full}:{FAMILY_ROUTES['detail']}",
+                    kwargs={"type_slug": slug, "slug": _SAMPLE_KEY},
+                ),
+            ]
+        except (ImproperlyConfigured, NoReverseMatch):
+            # Not routed by the URLconf in use, once.
+            continue
+        for path in paths:
+            path = "/" + path[len(prefix) :]
+            try:
+                with families.ignoring_family_routes():
+                    match = resolve(path)
+            except Resolver404:
+                continue
+            _refuse(
+                f"slug: {slug!r} would shadow another route: {path} is "
+                f"routed to {match.view_name or match.route!r}."
+            )
 
 
 def _check_served(body) -> None:
@@ -206,6 +267,10 @@ def prepare_definition_write(request, resource_type, body, *, instance, using):
                     "names it."
                 )
     _check_served(body)
+    if stored is None:
+        _check_slug_unshadowed(
+            slug, type_uri, body.get("served", families.SERVED_EVERYWHERE), using
+        )
     _check_schema(schema)
     new_schema = stored is None or schema != stored.get("schema")
     if stored is not None and new_schema:

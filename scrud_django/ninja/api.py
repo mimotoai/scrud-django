@@ -243,7 +243,7 @@ def api(
     sunset: datetime | None = None,
     deprecation_link: str | None = None,
     sunset_link: str | None = None,
-    families: bool = True,
+    families: bool | None = None,
     **ninja_kwargs,
 ) -> ScrudNinjaAPI:
     """A ``NinjaAPI`` serving scrud's resource types: the built-in ones (JSON
@@ -393,7 +393,9 @@ def api(
     ``<type_slug>/`` and ``<type_slug>/<key>/`` (``family-list``,
     ``family-detail``), answering as a type's routes do; a path that is no
     such type matches none of its patterns, and falls through to what the
-    URLconf mounts after the API. Without, neither."""
+    URLconf mounts after the API. Without, neither. Not given (``None``),
+    it is `based_on`'s (carried forward, as its declaration is), else
+    true."""
     if "auth" in ninja_kwargs:
         raise TypeError(
             "scrud_django.ninja.api() takes no auth: scrud resolves the user of "
@@ -427,6 +429,9 @@ def api(
         remove=remove,
         versioned=label is not None,
     )
+    if families is None:
+        # Carried forward from the base, as its declaration is.
+        families = True if based_on is None else based_on.scrud_families
     if urls_namespace is None:
         urls_namespace = (
             DEFAULT_NAMESPACE if label is None else f"{DEFAULT_NAMESPACE}-{label}"
@@ -555,6 +560,7 @@ def _build(
     scrud_api.scrud_context = ctx
     scrud_api.scrud_declaration = declaration
     scrud_api.scrud_specs = tuple(specs)
+    scrud_api.scrud_families = families
     # The routers mounted, by prefix.
     mounted = {}
     type_routes = []
@@ -656,6 +662,9 @@ def _build(
                 converter=family_routes.register_family_converter(label), ctx=ctx
             ),
         )
+        # Where a definition's slug is checked for routes the family route
+        # would shadow (core.type_definitions).
+        core_urls.note_family_api(urls_namespace, label)
         for name in FAMILY_ROUTES.values():
             type_routes.append(name)
             offers[name] = negotiation.resource_renderers()

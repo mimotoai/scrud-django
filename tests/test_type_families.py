@@ -2,7 +2,6 @@
 through the API, on both front ends."""
 
 import pytest
-from rest_framework.test import APIClient
 
 from scrud_django import families as public
 from scrud_django import registration
@@ -12,6 +11,7 @@ from scrud_django.core.types import TypeOptions
 from .factories import user_with
 from .fixtures import isolate_code_families  # noqa: F401
 from .front_ends import api_url
+from .steps import PlainClient
 
 PREFIX = "https://fam-t4.test/types/"
 CODE_PREFIX = "https://fam-t4-code.test/ns#"
@@ -33,7 +33,7 @@ def family_user():
 
 
 def logged_in():
-    client = APIClient()
+    client = PlainClient()
     client.force_login(family_user())
     return client
 
@@ -153,7 +153,7 @@ def test_a_family_with_no_definition_under_it_can_be_deleted(front_end):
 
 @pytest.mark.django_db
 def test_without_grants_a_family_cannot_be_written(front_end):
-    client = APIClient()
+    client = PlainClient()
     client.force_login(user_with())
     assert make(front_end, client, PREFIX).status_code == 403
 
