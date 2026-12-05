@@ -480,3 +480,90 @@ def test_based_on_carries_families_forward_unless_given():
     finally:
         for label in labels:
             _reset_version(label)
+
+
+def put(client, location, **changes):
+    read = client.get(location)
+    assert read.status_code == 200, read.content
+    return client.put(
+        location,
+        {**read.json(), **changes},
+        format="json",
+        HTTP_IF_MATCH=read["ETag"],
+    )
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_widening_served_may_not_shadow_a_later_view():
+    """A definition the unversioned API did not serve (``served`` names
+    ``fa1`` alone) may take the own API's slug; widening its ``served`` to
+    every API is refused (400, naming the slug), and the own API keeps its
+    path."""
+    client = logged_in()
+    created = define(client, slug="family-t6-own", served={"fa1": "latest"})
+    response = put(client, created["Location"], served={"*": "latest"})
+    assert response.status_code == 400, response.content
+    text = response.content.decode()
+    assert "type-definition-invalid" in text and "family-t6-own" in text, text
+    assert client.get(created["Location"]).json()["served"] == {"fa1": "latest"}
+    assert client.get("/api/family-t6-own/").json() == {"own": "list"}
+    # A change of served that shadows nothing is accepted.
+    response = put(
+        client, created["Location"], served={"fa1": "latest", "fa2": "latest"}
+    )
+    assert response.status_code == 200, response.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_widening_a_familys_versions_may_not_shadow_a_later_view():
+    """A family limited to ``fa1`` may hold a type with the own API's slug;
+    dropping its ``versions`` (every API serves it then) is refused (400
+    ``type-family-invalid``, naming the slug), and the own API keeps its
+    path."""
+    limited = "https://family-t6-widen.test/types/"
+    client = logged_in()
+    created = family(client, limited, versions=["fa1"])
+    define(client, type_uri=limited + "A", slug="family-t6-own")
+    response = client.put(
+        created["Location"],
+        {"prefix": limited},
+        format="json",
+        HTTP_IF_MATCH=client.get(created["Location"])["ETag"],
+    )
+    assert response.status_code == 400, response.content
+    text = response.content.decode()
+    assert "type-family-invalid" in text and "family-t6-own" in text, text
+    assert client.get(created["Location"]).json()["versions"] == ["fa1"]
+    assert client.get("/api/family-t6-own/").json() == {"own": "list"}
+    # A change of versions that shadows nothing is accepted.
+    response = put(client, created["Location"], versions=["fa1", "fa2"])
+    assert response.status_code == 200, response.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_family_types_links_never_name_a_foreign_route_of_its_slug():
+    """An un-namespaced ``family-t6-legacy-detail`` route elsewhere in the
+    project (``/legacy/``) is no route of the family type
+    ``family-t6-legacy``: its Location and hrefs are the family route's."""
+    from scrud_django.core.urls import type_reverse
+    from scrud_django.registration import get_resource_type_for
+
+    legacy = PREFIX + "Legacy"
+    client = logged_in(legacy)
+    define(client, type_uri=legacy, slug="family-t6-legacy")
+    created = client.post("/api/family-t6-legacy/", {"name": "a"}, format="json")
+    assert created.status_code == 201, created.content
+    location = created["Location"]
+    assert location.startswith("http://testserver/api/family-t6-legacy/"), location
+    listed = client.get("/api/family-t6-legacy/").json()
+    assert listed["content"][0]["href"] == location
+    # Without a request, named by the API's namespace, alike.
+    row = get_resource_type_for("family-t6-legacy", using=type_db())
+    assert (
+        type_reverse(row, "detail", key=7, namespace="family-t6")
+        == "/api/family-t6-legacy/7/"
+    )
+    assert reverse("family-t6-legacy-detail", args=[7]) == "/legacy/family-t6-legacy/7/"

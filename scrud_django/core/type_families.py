@@ -2,8 +2,9 @@
 stored family's prefix follows the rules of a code family's
 (`families.check_prefix`), must not nest in, contain or equal another stored
 family's or a differing code family's, nor cover a type IRI that code has
-claimed; and a family under whose prefix a type is stored cannot be
-deleted."""
+claimed, nor have an API serve a definition under it whose family route
+would shadow another route there; and a family under whose prefix a type
+is stored cannot be deleted."""
 
 from scrud_django.core import families
 from scrud_django.exceptions import TypeFamilyInUseError, TypeFamilyInvalidError
@@ -46,7 +47,29 @@ def prepare_family_write(request, resource_type, body, *, instance, using):
             f"The type family {prefix!r} covers the type {covered[0]!r}, which "
             "code has claimed."
         )
+    _refuse_shadowing(prefix, body.get("versions"), using)
     return body
+
+
+def _refuse_shadowing(prefix, versions, using) -> None:
+    """Refuse (``TypeFamilyInvalidError``, naming the slug) a family whose
+    `versions` would have an API serve a definition under `prefix` whose
+    family route shadows another route there (fixed routes always win,
+    `type_definitions.shadowed_route`)."""
+    from scrud_django.core.type_definitions import definitions_under, shadowed_route
+
+    family = families.Family(
+        prefix, None if not isinstance(versions, list) else tuple(versions)
+    )
+    for definition in definitions_under(prefix, using):
+        slug = definition["slug"]
+        served = definition.get("served", families.SERVED_EVERYWHERE)
+        shadowed = shadowed_route(slug, family, served)
+        if shadowed is not None:
+            raise TypeFamilyInvalidError(
+                f"versions: the type {slug!r} under the family {prefix!r} "
+                f"would shadow another route: {shadowed}."
+            )
 
 
 def _refuse_when_in_use(prefix, using) -> None:

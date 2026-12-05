@@ -5,8 +5,9 @@ alike is compared with, and its OpenAPI document; then, under ``/api/``
 too and mounted after it, an app's own ninja API (``family-t6-own/``,
 namespace ``family-t6-own``) and a plain Django view
 (``family-t6-plain/<key>/``), which every path that is no served family
-type falls through to; scoped-rbac's semantic documents; and the UI at
-``/``. Its namespaces are its own."""
+type falls through to; un-namespaced routes at ``/legacy/`` named as the
+routes of a type ``family-t6-legacy`` would be; scoped-rbac's semantic
+documents; and the UI at ``/``. Its namespaces are its own."""
 
 import ninja
 from django.http import JsonResponse
@@ -62,6 +63,12 @@ urlpatterns = [
     path("api/", API.urls),
     path("api/", OWN.urls),
     path("api/family-t6-plain/<str:key>/", plain),
+    # Un-namespaced routes named as a type's would be (as a DRF router's
+    # basename names them), elsewhere: never a family type's links.
+    path(
+        "legacy/family-t6-legacy/", plain, {"key": "list"}, name="family-t6-legacy-list"
+    ),
+    path("legacy/family-t6-legacy/<str:key>/", plain, name="family-t6-legacy-detail"),
     path("semantic/", include("scoped_rbac.semantic_urls")),
     path("", include("scrud_django.ui.urls")),
 ]

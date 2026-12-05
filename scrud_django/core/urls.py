@@ -567,33 +567,28 @@ def type_reverse(
     links: in the API serving `request` (else the one `namespace` names),
     within an API version that version's alone.
 
-    The route is the type's own (``<slug>-<kind>``,
-    `scrud_django.core.types.route_name`: the slug the serving version
-    serves it under), as for every code-declared type, whose links are
-    exactly those its own route gives (its ``NoReverseMatch`` or
-    ``LookupError`` included). A type a family serves has none: its route
-    is the family router's (`FAMILY_ROUTES`, reversed with ``type_slug``
-    and, for an item, ``slug``), in the same API; ``NoReverseMatch``
-    (logged at ERROR on ``scrud_django.urls``) when that API routes none.
-    ``ValueError`` for another `kind`."""
+    A type code declared (`_code_declared`), or one no family serves, has
+    its own route (``<slug>-<kind>``, `scrud_django.core.types.route_name`:
+    the slug the serving version serves it under), its links exactly those
+    its own route gives (its ``NoReverseMatch`` or ``LookupError``
+    included). A type a family serves (`_family_type`) has the family
+    router's (`FAMILY_ROUTES`, reversed with ``type_slug`` and, for an
+    item, ``slug``), in the same API, never a ``<slug>-<kind>`` route some
+    other view of the project is named; ``NoReverseMatch`` (logged at ERROR
+    on ``scrud_django.urls``) when that API routes none. ``ValueError`` for
+    another `kind`."""
     from scrud_django.core.types import route_name
 
     if kind not in ROUTE_KINDS:
         raise ValueError(f"type_reverse: {kind!r} is not one of {ROUTE_KINDS}.")
-    args = [key] if kind == "detail" else []
-    try:
-        own = route_name(resource_type, kind, families=False)
-    except LookupError:
-        if not _family_type(resource_type, request):
-            raise
-    else:
-        try:
-            return absolute_reverse(
-                own, args=args, request=request, namespace=namespace
-            )
-        except NoReverseMatch:
-            if not _family_type(resource_type, request):
-                raise
+    if _code_declared(resource_type) or not _family_type(resource_type, request):
+        # Its own route, exactly as before families.
+        return absolute_reverse(
+            route_name(resource_type, kind, families=False),
+            args=[key] if kind == "detail" else [],
+            request=request,
+            namespace=namespace,
+        )
     kwargs = {"type_slug": resource_type.slug}
     if kind == "detail":
         kwargs["slug"] = key
@@ -610,6 +605,20 @@ def type_reverse(
             FAMILY_ROUTES[kind],
         )
         raise
+
+
+def _code_declared(resource_type) -> bool:
+    """Whether code declared `resource_type` (a spec or registration noted
+    its slug, it is a built-in type, or code claimed its IRI): its routes
+    are its own, never a family's. Reads no database."""
+    from scrud_django.core.types import _built_in_slug, type_slugs
+    from scrud_django.registration import code_claimed
+
+    return (
+        resource_type.slug in type_slugs()
+        or _built_in_slug(resource_type.type_uri) is not None
+        or code_claimed(resource_type.type_uri)
+    )
 
 
 def _family_type(resource_type, request) -> bool:

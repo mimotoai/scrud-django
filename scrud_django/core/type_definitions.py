@@ -125,13 +125,26 @@ _SAMPLE_KEY = "1"
 
 
 def _check_slug_unshadowed(slug: str, type_uri: str, served, using) -> None:
-    """Refuse `slug` when, in an API that would serve the type (one that
-    mounts a family router, `core.urls.family_apis`, for a label the type's
-    family and `served` serve, routed by the URLconf in use), its list path
-    or an item path (key `_SAMPLE_KEY`) resolves, the family routes aside
+    """Refuse `slug` when the family route would shadow another route at
+    one of its paths (`shadowed_route`) in an API that would serve the type
+    `type_uri` (its family, `served` its definition's ``served`` map): fixed
+    routes always win."""
+    family = families.family_for(type_uri, using=using)
+    if family is None:
+        return
+    shadowed = shadowed_route(slug, family, served)
+    if shadowed is not None:
+        _refuse(f"slug: {slug!r} would shadow another route: {shadowed}.")
+
+
+def shadowed_route(slug: str, family, served) -> str | None:
+    """What the family route of the type `slug` would shadow, ``None`` for
+    nothing: in each API that mounts a family router (`core.urls
+    .family_apis`), routed by the URLconf in use, for a label `family` and
+    `served` (its definition's ``served`` map) serve, the type's list path
+    or an item path (key `_SAMPLE_KEY`) resolving, the family routes aside
     (`families.ignoring_family_routes`), to another route: a view the
-    URLconf mounts after the API under its prefix, which the family route
-    would shadow (fixed routes always win)."""
+    URLconf mounts after the API under its prefix."""
     from django.core.exceptions import ImproperlyConfigured
     from django.urls import (
         NoReverseMatch,
@@ -141,9 +154,8 @@ def _check_slug_unshadowed(slug: str, type_uri: str, served, using) -> None:
         reverse,
     )
 
-    family = families.family_for(type_uri, using=using)
-    if family is None or not isinstance(served, Mapping):
-        return
+    if not isinstance(served, Mapping):
+        return None
     prefix = get_script_prefix()
     for namespace, label in family_apis():
         if not families.serves_definition(family, served, label):
@@ -167,10 +179,28 @@ def _check_slug_unshadowed(slug: str, type_uri: str, served, using) -> None:
                     match = resolve(path)
             except Resolver404:
                 continue
-            _refuse(
-                f"slug: {slug!r} would shadow another route: {path} is "
-                f"routed to {match.view_name or match.route!r}."
-            )
+            return f"{path} is routed to {match.view_name or match.route!r}"
+    return None
+
+
+def definitions_under(prefix: str, using) -> list[Mapping]:
+    """The content of each stored ``TypeDefinition`` whose ``type_uri``
+    falls under `prefix`."""
+    from scrud_django.models import Resource, ResourceType
+
+    types = ResourceType.objects.using(families._types_db(using))
+    definition_type = types.filter(type_uri=families.TYPE_DEFINITION_TYPE_URI).first()
+    if definition_type is None:
+        return []
+    resources = Resource.objects.using(families._resources_db(using))
+    return [
+        resource.content
+        for resource in unsorted(resources.filter(resource_type=definition_type))
+        if isinstance(resource.content, Mapping)
+        and isinstance(resource.content.get("type_uri"), str)
+        and isinstance(resource.content.get("slug"), str)
+        and resource.content["type_uri"].startswith(prefix)
+    ]
 
 
 def _check_served(body) -> None:
@@ -267,10 +297,10 @@ def prepare_definition_write(request, resource_type, body, *, instance, using):
                     "names it."
                 )
     _check_served(body)
-    if stored is None:
-        _check_slug_unshadowed(
-            slug, type_uri, body.get("served", families.SERVED_EVERYWHERE), using
-        )
+    served = body.get("served", families.SERVED_EVERYWHERE)
+    if stored is None or served != stored.get("served"):
+        # Served by more APIs, its routes may shadow others there.
+        _check_slug_unshadowed(slug, type_uri, served, using)
     _check_schema(schema)
     new_schema = stored is None or schema != stored.get("schema")
     if stored is not None and new_schema:
