@@ -849,11 +849,21 @@ or context link, as no type is known without a request (`docs/follow-ups.md`,
 DRF serves families too: `scrud_django.drf.urls` ends with the same router
 (`scrud_django.drf.families.family_urls()`, route names `family-list` and
 `family-detail`, kwargs `type_slug` and `slug`, served by
-`FamilyResourceViewSet`), answering as ninja's does, a code family's write
-hooks included. An app that composes its own DRF URL list from the
-registration helpers instead of including `scrud_django.drf.urls` adds
-`family_urls()` last, or leaves it out to serve no family types. A DRF code
-type's slug is a fixed slug, so a definition cannot take it.
+`FamilyResourceViewSet`), answering as ninja's does. A code family's hooks
+(`TypeOptions`) apply there as on ninja: its `methods` (a method left out is
+405 once the request check passed, and OPTIONS leaves it out of `Allow`), its
+`read_view` (an item's content and ETag, a list's envelopes and ETag), its
+`list_rows`, `content_filter`, `checks` and `object_checks`, and its write
+hooks (`prepare_write` is given a copy of the body and returns the body
+validated and saved; `after_write`'s answer is the write's). A DRF code type
+served by plain `ResourceViewSet` honours only its `checks` and
+`object_checks` (and `json_resource_type`'s `content_filter=`), not these
+(`docs/follow-ups.md`, `drf-prepare-write`); on either front end a family
+type's list GET is served whatever its `methods` (`family-unserved-methods`).
+An app that composes its own DRF URL list from the registration helpers
+instead of including `scrud_django.drf.urls` adds `family_urls()` last, or
+leaves it out to serve no family types. A DRF code type's slug is a fixed
+slug, so a definition cannot take it.
 
 Family types are served only through Django's sync (WSGI) handler. Under ASGI
 Django resolves a path on the event loop, where the family lookups cannot read

@@ -14,9 +14,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 ### Breaking changes
 
 * **Every ninja `api()` and `scrud_django.drf.urls` serve type families
-  (#59), which costs queries and claims two slugs.** Upgrading changes these for an app that does nothing
-  new; `api(families=False)` turns them all off (and `api(based_on=...)`
-  carries the choice):
+  (#59), which costs queries and claims two slugs.** Upgrading changes
+  these for an app that does nothing new. On ninja, `api(families=False)`
+  turns them all off (and `api(based_on=...)` carries the choice). The
+  flag is ninja's: `scrud_django.drf.urls` has none, so a DRF app opts out
+  by composing its own URL list in place of including it (below).
   * every `api()` owns the slugs `type-families` and `type-definitions` (the
     built-in `TypeFamily` and `TypeDefinition` types): an app type of
     `api(types=...)` with either slug makes `api()` raise
@@ -39,8 +41,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     costs a family lookup (a savepoint plus queries) before it falls
     through; a DRF code type's slug is now a fixed slug, so a definition
     cannot take it; and the route names `family-list` and `family-detail` are
-    now taken in the un-namespaced URL space. An app that wants none composes
-    its own URL list from the registration helpers.
+    now taken in the un-namespaced URL space. An app that wants none
+    composes its own URL list from what `scrud_django.drf.urls` holds, less
+    the families: the services catalog (`get_service_list`, `services`),
+    the collection documents (`ResourceCollectionSchemaView`,
+    `ResourceCollectionContextView`), `scoped_rbac.urls` and
+    `scoped_rbac.semantic_urls`, the built-in types
+    (`registration.built_in_resource_type_urls()`), the UI's types and the
+    studio's computed types when those apps are installed
+    (`ui_resource_type_urls()`, `studio_computed_type_urls()`), then a call
+    of `registration.register_role_services()`, leaving out
+    `family_resource_type_urls()` and `family_urls()`.
 * **`ModelWorkflow.save_checked` raises `CheckedBodyMismatch` where it
   logged a warning.** When an own model's checked save wrote something other
   than it checked (a field of `values` holds another value in the saved
@@ -262,7 +273,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `"latest"` until S9 (#65). A schema change that rejects a stored resource,
   and deleting a definition or a family while types are in use, are refused.
   DRF serves them too, through `scrud_django.drf.families.family_urls()` (the
-  last route of `scrud_django.drf.urls`).
+  last route of `scrud_django.drf.urls`), applying a code family's
+  `TypeOptions` hooks as ninja does (`ResourceViewMixin.write_body` is the
+  new step giving a create or update its body).
   `api(..., families=False)` leaves them out (`api(based_on=...)` carries
   the choice). New problem types: `type-definition-invalid`,
   `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).

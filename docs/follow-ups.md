@@ -49,20 +49,68 @@ and POST; the hook does not run and the write is judged by the grants alone
 (it should be refused, or the request should fail as the definition is gone).
 
 <a id="drf-prepare-write"></a>
-## drf-prepare-write: a DRF code type served by plain `ResourceViewSet` never runs its `prepare_write`
+## drf-prepare-write: a DRF code type served by plain `ResourceViewSet` ignores its write and read hooks
 
-On ninja a code type's `TypeOptions.prepare_write` runs on every write
-(`core.writes.prepared_body`). On DRF only the viewsets that mix in
-`scrud_django.drf.ui.UIContentValidationMixin` apply it (the UI's types and
-the family viewset); a type registered with `registration.json_resource_type`
-and served by plain `ResourceViewSet` (`scrud_django/drf/views.py`, whose
-mixins read only the type's `checks` and `object_checks`, `type_hooks`)
-never calls it, so the same type answers differently on the two front ends.
-Pre-existing; not from the family router. Test: register a type with a
-`prepare_write` that adds a field (or refuses) through
-`json_resource_type`, POST to it on DRF and on ninja
-(`tests/test_front_end_parity.py`'s exchange); ninja applies the hook, DRF
-saves the body as sent.
+On ninja a code type's `TypeOptions` hooks run on every request
+(`core.writes`, `core.lists.list_queryset`, `core.resources.item_read`,
+`type_router`'s routed `methods`). On DRF a type registered from a
+`registration.json_resource_type_spec(..., options=...)` and served by plain
+`ResourceViewSet` (`scrud_django/drf/views.py`, whose mixins read only the
+type's `checks` and `object_checks`, `type_hooks`) ignores the others, so the
+same type answers differently on the two front ends:
+
+- `prepare_write`: never called; the body is saved as sent. Only the
+  viewsets mixing in `scrud_django.drf.ui.UIContentValidationMixin` (the UI's
+  types, `TypeFamily`, `TypeDefinition`) run it, and they run it in place.
+- `methods`: not read; every method the view routes is served, and OPTIONS
+  lists them all (a DELETE alone is refused 405, by `core.writes.destroy`).
+  The UI branch versions' viewset sets `http_method_names` itself.
+- `read_view`: not applied; an item's GET, a list's envelopes and both
+  ETags are the stored ones.
+- `list_rows`: not applied; the list shows every row the requester may
+  list.
+- `content_filter`: honoured only when set as `json_resource_type`'s
+  `content_filter=` (which serves the type with `content_filtered_viewset`);
+  set through `options=` alone, the list is not filtered.
+
+Pre-existing; not from the family router. The family routes' view
+(`scrud_django.drf.families.FamilyResourceViewSet`) honours them all, as
+ninja's family router does, `tests/test_front_end_parity.py`'s
+`test_hooked_family_routes_answer_alike` the proof; a fix here would give
+`ResourceViewSet` the same steps (its `write_body`, `get_object`,
+`filter_queryset`, `list_page` and `check_permissions`). Test: register a
+type from `json_resource_type_spec(..., options=TypeOptions(prepare_write=...,
+methods=frozenset({"GET", "HEAD", "OPTIONS", "POST"}), read_view=...,
+list_rows=..., content_filter=True))` with `resource_type_urls(...,
+viewset_class=ResourceViewSet)` on DRF and in a ninja `api(types=[...])`,
+and replay the hooked family's corpus against both (`parity`): DRF saves
+the body as sent, answers a PUT 200 and lists PUT and DELETE in `Allow`,
+answers the stored content, and lists the rows `list_rows` hides,
+unfiltered.
+
+<a id="family-unserved-methods"></a>
+## family-unserved-methods: a family type's list GET is served whatever its `methods`, and its 405 has no `Allow`
+
+Both family routers (ninja's `type_operations(..., type_slug=True)`, which
+routes every method, and DRF's `FamilyResourceViewSet`, which answers as it
+does) refuse a method a code family's `TypeOptions.methods` leave out only
+where the core does: an item's GET, HEAD, PUT and DELETE in
+`core.resources.load_for_read`, a list's POST in `core.writes.validate_write`.
+Two gaps follow, alike on both front ends:
+
+- a list's GET (and HEAD) is never refused: a family whose `methods` are
+  `{"POST", "OPTIONS"}` lists its resources (200) while the list's OPTIONS
+  answers `Allow: POST, OPTIONS`; a code type's `type_router` routes no GET
+  then (405);
+- the 405 of an unserved method (`MethodNotAllowedError`, answered as DRF's
+  `MethodNotAllowed`) carries no `Allow`, which RFC 9110 (section 15.5.6)
+  requires of a 405; DRF's view drops its own (which would list the refused
+  method) to answer as ninja does.
+
+Test: a family whose `methods` are `{"POST", "OPTIONS"}`: its list's GET
+on either front end is 405 with `Allow: POST, OPTIONS`; and the hooked
+family's `hooked-delete` case (`tests/test_front_end_parity.py`) answers
+`Allow: GET, PUT, OPTIONS, HEAD` (the item route's served methods) on both.
 
 <a id="family-request-cost"></a>
 ## family-request-cost: family requests and pages make extra queries
