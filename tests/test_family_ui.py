@@ -122,3 +122,42 @@ def _user_of(client):
     from django.contrib.auth import get_user_model
 
     return get_user_model().objects.get(pk=client.session["_auth_user_id"])
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_family_list_page_reads_its_type_row_a_bounded_number_of_times(monkeypatch):
+    """The family type's row is read by the UI's decision (`served`) once per
+    request, and by the family route's own path converter; never again for
+    the page's checks. Pinned against a code type's page."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    import scrud_django.core.families as core_families
+
+    from .family_urls import PARITY, PARITY_SLUG
+    from .test_family_router import PARITY_URI
+
+    PARITY.register()
+    client = logged_in(THING, PARITY_URI)
+    define(client, slug=SLUG)
+    created(client)
+    created(client, slug=PARITY_SLUG)
+    calls = []
+    real = core_families.served_family_type
+
+    def spy(slug, **kwargs):
+        calls.append(slug)
+        return real(slug, **kwargs)
+
+    monkeypatch.setattr(core_families, "served_family_type", spy)
+    with CaptureQueriesContext(connection) as code:
+        assert client.get(f"/{PARITY_SLUG}/").status_code == 200
+    assert calls == [], calls  # a code type's page never looks for a family
+    with CaptureQueriesContext(connection) as family:
+        assert client.get(f"/{SLUG}/").status_code == 200
+    # The UI's decision (its routes, its type, its computed check) reads the
+    # row once; the page's checks read none. The rest is the family route's
+    # converter and definition reads (the API's own).
+    assert calls == [SLUG], calls
+    assert len(family) <= len(code) + 24, (len(family), len(code))

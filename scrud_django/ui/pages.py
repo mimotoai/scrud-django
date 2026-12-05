@@ -57,11 +57,14 @@ from scrud_django.core.computed import (
     not_modified,
 )
 from scrud_django.core.errors import error_answer, precondition_answer
+from scrud_django.core.families import code_family_for
 from scrud_django.core.types import (
     drf_only_authorization,
     requirement_for,
     type_options_for_slug,
+    type_slugs,
 )
+from scrud_django.core.urls import type_reverse
 from scrud_django.exceptions import MethodNotAllowedError, ScrudException
 from scrud_django.registration import get_resource_type_for, type_db, write_db
 from scrud_django.ui import UI_NAMESPACE
@@ -75,7 +78,7 @@ from scrud_django.ui.branches.selection import (
 )
 from scrud_django.ui.conf import (
     ui_family_type,
-    ui_reverse,
+    ui_namespace,
     ui_route_name,
     ui_serving,
 )
@@ -105,13 +108,17 @@ PAGE_METHODS = {
 
 class ServedSlug(str):
     """The slug of a type the UI serves (`served`), carrying the
-    `resource_type` read for it, so that a page's GET reads it once."""
+    `resource_type` read for it, so that a page's GET reads it once, and
+    whether a family serves it (`family`: no route of its own, so its
+    options are its code family's, read without the database)."""
 
     resource_type = None
+    family = False
 
-    def __new__(cls, slug: str, resource_type):
+    def __new__(cls, slug: str, resource_type, family: bool = False):
         self = super().__new__(cls, slug)
         self.resource_type = resource_type
+        self.family = family
         return self
 
 
@@ -206,27 +213,64 @@ def route_views(slug: str) -> tuple | None:
     URL namespace or in a ninja ``api()``'s
     (`scrud_django.core.urls.api_route_name`); its view's mark says who
     built it (`refusal`)."""
-    names = ("detail",) if is_computed(slug) else ("list", "detail")
+    views, family = _route_views(slug)
+    _routed_family.set((slug, family))
+    return views
+
+
+_LOOKUP = object()
+
+# The type a family serves under the slug `route_views` last decided, with
+# the slug (read once with its routes: `_served` takes it from here).
+_routed_family: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
+    "scrud_ui_routed_family", default=None
+)
+
+
+def _route_views(slug: str) -> tuple[tuple | None, object]:
+    """`route_views` of `slug`, with the type a family serves under it in
+    the bound version when it has no route of its own there (``None``
+    otherwise), read once."""
+    family = _LOOKUP
+    if ui_route_name(slug, "list") is None and slug not in type_slugs():
+        # No route of its own and no code declared it: a family's, one read
+        # that also answers `is_computed` (the code family's options).
+        family = ui_family_type(slug)
+    computed = (
+        _family_computed(family)
+        if family is not _LOOKUP and family is not None
+        else is_computed(slug)
+    )
+    names = ("detail",) if computed else ("list", "detail")
     views = []
     for kind in names:
         args = ["key"] if kind == "detail" else ()
         name = ui_route_name(slug, kind)
+        url = None
         if name is not None:
             url = reverse(name, args=args)
         else:
             # A type only a family serves in the bound version: the family
-            # router's route (`ui_reverse`), never another version's.
-            try:
-                url = ui_reverse(slug, kind, args=args)
-            except NoReverseMatch:
-                url = None
+            # router's route, never another version's.
+            if family is _LOOKUP:
+                family = ui_family_type(slug)
+            if family is not None:
+                try:
+                    url = type_reverse(
+                        family,
+                        kind,
+                        key="key" if kind == "detail" else None,
+                        namespace=ui_namespace(),
+                    )
+                except NoReverseMatch:
+                    url = None
         if url is None:
             if kind == names[0]:
-                return None
+                return None, None if family is _LOOKUP else family
             views.append(None)
             continue
         views.append(_resolved_view(url))
-    return tuple(views)
+    return tuple(views), None if family is _LOOKUP else family
 
 
 def _resolved_view(url):
@@ -265,10 +309,13 @@ def _refusal_of(slug, views) -> str | None:
 
 def _served(slug):
     views = route_views(slug)
+    decided = _routed_family.get()
+    family = decided[1] if decided is not None and decided[0] == slug else None
     if views is None or _refusal_of(slug, views) is not None:
         return None
     try:
-        resource_type = _registered_type(slug)
+        # The family's row, read once with its routes.
+        resource_type = family or get_resource_type_for(slug)
     except Http404:
         return None
     except DatabaseError as error:
@@ -279,31 +326,35 @@ def _served(slug):
             error,
         )
         return None
-    return ServedSlug(slug, resource_type)
+    return ServedSlug(slug, resource_type, family=family is not None)
 
 
 def _registered_type(slug, using=None):
-    """The type `slug` names: a type only a family serves in the API version
-    the UI binds to is its row (`ui_family_type`; ``get_resource_type_for``
-    finds none in a version that registered no such slug), else
+    """The type `slug` names, read on `using` with its documents: the row
+    of the type a family serves under it in the API version the UI binds to
+    when its API routes none of its own (``get_resource_type_for`` finds none
+    in a version that registered no such slug), else
     ``get_resource_type_for``'s. ``Http404`` for none."""
-    if _is_family_slug(slug):
+    if ui_route_name(slug, "list") is None:
         found = ui_family_type(slug, using=using)
-        if found is None:
-            raise Http404("No family serves this type here.")
-        return found
+        if found is not None:
+            return found
     return get_resource_type_for(slug, using=using)
 
 
-def _is_family_slug(slug) -> bool:
-    """Whether `slug` names a type only a family serves in the bound version:
-    its API has no route of the slug's own."""
-    return ui_route_name(slug, "list") is None and ui_route_name(slug, "detail") is None
+def _family_computed(row) -> bool:
+    """Whether the family type `row`'s code family registered a ``compute``."""
+    code = code_family_for(row.type_uri)
+    return code is not None and code.options.compute is not None
 
 
 def is_computed(slug: str) -> bool:
     """Whether `slug` is a computed type's, which registered its
-    ``compute`` (``registration.computed_resource_type(..., compute=)``)."""
+    ``compute`` (``registration.computed_resource_type(..., compute=)``). A
+    `ServedSlug` of a family's type is asked of its code family, which
+    carries the only options (no database read)."""
+    if getattr(slug, "family", False):
+        return _family_computed(slug.resource_type)
     return type_options_for_slug(slug).compute is not None
 
 
