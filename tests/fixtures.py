@@ -550,3 +550,12 @@ def uniform_errors_set(uniform):
     return override_settings(
         SCOPED_RBAC=dict(settings.SCOPED_RBAC, UNIFORM_ERRORS=uniform)
     )
+
+
+def isolate_code_families(monkeypatch):
+    """The families declared in code (`scrud_django.families.type_family`),
+    as they are, for a test declaring its own: what it declares is
+    forgotten after it."""
+    from scrud_django.core import families
+
+    monkeypatch.setattr(families, "_code_families", dict(families._code_families))

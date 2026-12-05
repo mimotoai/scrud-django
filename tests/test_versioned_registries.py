@@ -208,6 +208,7 @@ def test_unversioned_registries_are_untouched(monkeypatch, caplog):
     assert type_options_for_slug("todo-items", label="v2") is (todo_lists_spec.options)
 
 
+@pytest.mark.django_db
 def test_options_slugs_and_route_names_answer_per_version(monkeypatch):
     for name in ("_VERSIONED_OPTIONS", "_VERSIONED_SLUG_IRIS", "_VERSIONED_IRI_SLUGS"):
         monkeypatch.setattr(types, name, {})
@@ -635,6 +636,7 @@ def test_a_version_never_answers_from_another_versions_registry(admin):
         assert computed_answer(None, row, "a-b")[0] == {"key": "a-b", "words": 2}
 
 
+@pytest.mark.django_db
 def test_no_label_slug_lookup_never_answers_another_iri(monkeypatch):
     _empty_registries(monkeypatch)
     stored, other = "tests://Stored", "tests://Other"
@@ -1127,6 +1129,7 @@ def test_a_label_declared_again_alike_changes_nothing(client, monkeypatch):
             _guarded_refused(client, base)
 
 
+@pytest.mark.django_db
 def test_a_version_has_no_fallback_to_no_hooks(monkeypatch):
     _empty_registries(monkeypatch)
     iri = "tests://Unregistered"

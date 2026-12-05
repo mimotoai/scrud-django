@@ -1354,6 +1354,9 @@ def type_options(type_iri: str, *, label=SERVING) -> TypeOptions:
             return found
         if _built_in_slug(type_iri) is not None:
             return TypeOptions()
+        family = _family_for(type_iri)
+        if family is not None:
+            return family.options
         raise LookupError(
             f"The API version {label!r} has no registration of the type "
             f"{type_iri!r}, nor has any unversioned API: it has no hooks to "
@@ -1365,7 +1368,16 @@ def type_options(type_iri: str, *, label=SERVING) -> TypeOptions:
     for (_, iri), options in list(_VERSIONED_OPTIONS.items()):
         if iri == type_iri and _stored(options):
             return options
-    return TypeOptions()
+    family = _family_for(type_iri)
+    return TypeOptions() if family is None else family.options
+
+
+def _family_for(type_iri: str):
+    """The family `type_iri` falls under (`core.families.family_for`), for
+    a type in no registry. Imported here: families import this module."""
+    from scrud_django.core.families import family_for
+
+    return family_for(type_iri)
 
 
 def unversioned_type_iri(slug: str, label: str | None) -> str | None:
@@ -1398,6 +1410,11 @@ def type_options_for_slug(slug: str, *, label=SERVING) -> TypeOptions:
     type_iri = unversioned_type_iri(slug, label)
     if type_iri is not None:
         return _OPTIONS.get(type_iri, TypeOptions())
+    from scrud_django.core.families import family_for, served_family_type
+
+    row = served_family_type(slug, label=label)
+    if row is not None:
+        return family_for(row.type_uri).options
     return TypeOptions()
 
 
@@ -1431,10 +1448,30 @@ def slug_for(type_iri: str, *, label=SERVING) -> str:
     for slug in sorted(_IRI_SLUGS.get(type_iri, ())):
         if label is None or _VERSIONED_SLUG_IRIS.get((label, slug)) is None:
             return slug
+    slug = _family_slug(type_iri, label)
+    if slug is not None:
+        return slug
     where = (
         "outside any API version" if label is None else f"in the API version {label!r}"
     )
     raise LookupError(f"The type {type_iri!r} is registered under no slug {where}.")
+
+
+def _family_slug(type_iri: str, label: str | None) -> str | None:
+    """The slug of the stored type `type_iri` when a family the version
+    `label` is served serves it (`core.families.served_family_type`), else
+    ``None``."""
+    from scrud_django.core.families import served_family_type
+    from scrud_django.models import ResourceType
+    from scrud_django.registration import latest_revision_first, type_db
+
+    row = latest_revision_first(
+        ResourceType.objects.using(type_db()).filter(type_uri=type_iri)
+    ).first()
+    if row is None:
+        return None
+    served = served_family_type(row.slug, label=label)
+    return row.slug if served is not None and served.type_uri == type_iri else None
 
 
 def route_name(resource_type, kind: str, *, label=SERVING) -> str:

@@ -1,0 +1,181 @@
+"""Type families, without DRF: a family is a prefix of type IRIs, defined by
+code (`register_code_family`, public as ``scrud_django.families.type_family``)
+and/or by a stored ``TypeFamily`` resource, one family per prefix. Types
+stored under a family's prefix (definitions made through the API) are served
+by the family router, with the family's hooks.
+
+The lookups here read the database uncached: stored families are few, and
+their prefixes are matched in Python."""
+
+import re
+import threading
+from dataclasses import dataclass, field
+
+from scrud_django.core.types import TypeOptions
+
+TYPE_DEFINITION_TYPE_URI = "http://api.openteams.com/json-ld/TypeDefinition"
+TYPE_FAMILY_TYPE_URI = "http://api.openteams.com/json-ld/TypeFamily"
+TYPE_DEFINITION_SLUG = "type-definitions"
+TYPE_FAMILY_SLUG = "type-families"
+
+# `served` of a type with no stored definition: served everywhere.
+SERVED_EVERYWHERE = {"*": "latest"}
+
+_ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:\S+$")
+
+
+@dataclass(frozen=True)
+class Family:
+    """A family of types: the IRIs under `prefix`. `versions` limits it to
+    those API version labels (``None``: every API)."""
+
+    prefix: str
+    versions: tuple[str, ...] | None = None
+    options: TypeOptions = field(default_factory=TypeOptions)
+
+
+_code_families: dict[str, TypeOptions] = {}
+_code_lock = threading.Lock()
+
+
+def check_prefix(prefix) -> None:
+    """``ValueError`` unless `prefix` is an absolute IRI ending in ``/`` or
+    ``#``."""
+    if (
+        not isinstance(prefix, str)
+        or not _ABSOLUTE_IRI.match(prefix)
+        or prefix[-1] not in "/#"
+    ):
+        raise ValueError(
+            f"A type family's prefix is an absolute IRI ending in '/' or "
+            f"'#'; {prefix!r} is not."
+        )
+
+
+def register_code_family(prefix: str, options: TypeOptions) -> None:
+    """Declare the family `prefix` in code, with `options` for every type
+    in it. ``ValueError`` for a prefix that is not an absolute IRI ending
+    in ``/`` or ``#``, or that equals, nests in or contains another code
+    family's."""
+    check_prefix(prefix)
+    with _code_lock:
+        for other in _code_families:
+            if prefix.startswith(other) or other.startswith(prefix):
+                raise ValueError(
+                    f"The type family {prefix!r} nests or overlaps the code "
+                    f"family {other!r}."
+                )
+        _code_families[prefix] = options
+
+
+def code_families() -> tuple[Family, ...]:
+    """The families declared in code."""
+    with _code_lock:
+        return tuple(Family(p, None, o) for p, o in _code_families.items())
+
+
+def _types_db(using):
+    """`using`, else where types are written (`registration.type_db`): a
+    type is never read through ``db_for_read`` (a replica may be stale)."""
+    from scrud_django.registration import type_db
+
+    return using or type_db()
+
+
+def _resources_db(using):
+    from scrud_django.registration import write_db
+
+    return using or write_db()
+
+
+def _stored_families(using):
+    """``{prefix: versions}`` of the stored ``TypeFamily`` resources. Empty
+    while no such type exists."""
+    from scrud_django.models import Resource, ResourceType
+
+    types = ResourceType.objects.using(_types_db(using))
+    resources = Resource.objects.using(_resources_db(using))
+    family_type = types.filter(type_uri=TYPE_FAMILY_TYPE_URI).first()
+    if family_type is None:
+        return {}
+    found = {}
+    for resource in resources.filter(resource_type=family_type):
+        content = resource.content
+        if not isinstance(content, dict) or not isinstance(content.get("prefix"), str):
+            continue
+        versions = content.get("versions")
+        found[content["prefix"]] = None if versions is None else tuple(versions)
+    return found
+
+
+def all_families(*, using: str | None = None) -> tuple[Family, ...]:
+    """Every family, stored and code, one per prefix: code supplies the
+    options, the stored one the versions."""
+    code = {family.prefix: family for family in code_families()}
+    merged = dict(code)
+    for prefix, versions in _stored_families(using).items():
+        options = code[prefix].options if prefix in code else TypeOptions()
+        merged[prefix] = Family(prefix, versions, options)
+    return tuple(merged.values())
+
+
+def family_for(type_iri: str, *, using: str | None = None) -> Family | None:
+    """The family whose prefix `type_iri` falls under (the longest, should
+    prefixes overlap), ``None`` for none."""
+    best = None
+    for family in all_families(using=using):
+        if type_iri.startswith(family.prefix) and (
+            best is None or len(family.prefix) > len(best.prefix)
+        ):
+            best = family
+    return best
+
+
+def serves(family: Family, label: str | None) -> bool:
+    """Whether `family` is served in the API version `label`: it names no
+    versions, or names `label`. An unversioned API (``None``) is served only
+    families naming no versions."""
+    return family.versions is None or (label is not None and label in family.versions)
+
+
+def _served_map(row, using) -> dict:
+    """The ``served`` map of the stored definition of the type `row`:
+    `SERVED_EVERYWHERE` when there is no definition (or no such type yet)."""
+    from scrud_django.models import Resource, ResourceType
+
+    types = ResourceType.objects.using(_types_db(using))
+    resources = Resource.objects.using(_resources_db(using))
+    definition_type = types.filter(type_uri=TYPE_DEFINITION_TYPE_URI).first()
+    if definition_type is None:
+        return SERVED_EVERYWHERE
+    for resource in resources.filter(resource_type=definition_type).order_by("pk"):
+        content = resource.content
+        if isinstance(content, dict) and content.get("type_uri") == row.type_uri:
+            served = content.get("served")
+            return served if isinstance(served, dict) else SERVED_EVERYWHERE
+    return SERVED_EVERYWHERE
+
+
+def served_family_type(slug: str, *, label: str | None, using: str | None = None):
+    """The latest ``ResourceType`` row for `slug`, if its IRI falls under a
+    family that `serves` `label`, `slug` is not one a fixed route serves
+    (`core.urls.fixed_slugs`, `ui.reserved_slugs`) and its definition's
+    ``served`` names `label` or ``"*"``; else ``None``. Uncached."""
+    from scrud_django import ui
+    from scrud_django.core.urls import fixed_slugs
+    from scrud_django.models import ResourceType
+    from scrud_django.registration import latest_revision_first
+
+    if slug in fixed_slugs() or slug in ui.reserved_slugs():
+        return None
+    rows = ResourceType.objects.using(_types_db(using))
+    row = latest_revision_first(rows.filter(slug=slug)).first()
+    if row is None:
+        return None
+    family = family_for(row.type_uri, using=using)
+    if family is None or not serves(family, label):
+        return None
+    served = _served_map(row, using)
+    if (label is not None and label in served) or "*" in served:
+        return row
+    return None
