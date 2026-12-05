@@ -61,8 +61,14 @@ def register_code_family(prefix: str, options: TypeOptions) -> None:
     """Declare the family `prefix` in code, with `options` for every type
     in it. ``ValueError`` for a prefix that is not an absolute IRI ending
     in ``/`` or ``#``, or that equals, nests in or contains another code
-    family's."""
+    family's, and for `options` with a ``compute``: a family serves stored
+    JSON types, never computed ones."""
     check_prefix(prefix)
+    if options.compute is not None:
+        raise ValueError(
+            f"The type family {prefix!r} serves stored JSON types: its options "
+            "may not have a compute (a computed type's)."
+        )
     with _code_lock:
         for other in _code_families:
             if prefix.startswith(other) or other.startswith(prefix):

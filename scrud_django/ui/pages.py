@@ -57,7 +57,6 @@ from scrud_django.core.computed import (
     not_modified,
 )
 from scrud_django.core.errors import error_answer, precondition_answer
-from scrud_django.core.families import code_family_for
 from scrud_django.core.types import (
     drf_only_authorization,
     requirement_for,
@@ -234,13 +233,9 @@ def _route_views(slug: str) -> tuple[tuple | None, object]:
     family = _LOOKUP
     if ui_route_name(slug, "list") is None and slug not in type_slugs():
         # No route of its own and no code declared it: a family's, one read
-        # that also answers `is_computed` (the code family's options).
+        # that also answers `is_computed` (a family's type never is).
         family = ui_family_type(slug)
-    computed = (
-        _family_computed(family)
-        if family is not _LOOKUP and family is not None
-        else is_computed(slug)
-    )
+    computed = (family is _LOOKUP or family is None) and is_computed(slug)
     names = ("detail",) if computed else ("list", "detail")
     views = []
     for kind in names:
@@ -342,19 +337,14 @@ def _registered_type(slug, using=None):
     return get_resource_type_for(slug, using=using)
 
 
-def _family_computed(row) -> bool:
-    """Whether the family type `row`'s code family registered a ``compute``."""
-    code = code_family_for(row.type_uri)
-    return code is not None and code.options.compute is not None
-
-
 def is_computed(slug: str) -> bool:
     """Whether `slug` is a computed type's, which registered its
     ``compute`` (``registration.computed_resource_type(..., compute=)``). A
-    `ServedSlug` of a family's type is asked of its code family, which
-    carries the only options (no database read)."""
+    `ServedSlug` of a family's type never is (a family's options have no
+    ``compute``: `scrud_django.families.type_family`), and reads no
+    database."""
     if getattr(slug, "family", False):
-        return _family_computed(slug.resource_type)
+        return False
     return type_options_for_slug(slug).compute is not None
 
 

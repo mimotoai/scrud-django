@@ -270,3 +270,11 @@ def test_a_lookup_on_the_event_loop_answers_as_without_families(monkeypatch, cap
         ).slug
         == "fc-loop"
     )
+
+
+def test_type_family_refuses_options_with_compute():
+    """A family serves stored JSON types: options with a ``compute`` (a
+    computed type's) are refused, and nothing is declared."""
+    with pytest.raises(ValueError, match="compute"):
+        public.type_family(PREFIX, options=TypeOptions(compute=lambda request, key: {}))
+    assert PREFIX not in {family.prefix for family in families.code_families()}

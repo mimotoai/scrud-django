@@ -22,7 +22,8 @@ def type_family(prefix: str, *, options: TypeOptions = TypeOptions()) -> None:  
     """Declare the family of type IRIs under `prefix` (process-global),
     with `options` for every type in it. ``ValueError`` for a prefix that
     is not an absolute IRI ending in ``/`` or ``#``, or that nests in,
-    contains or equals another code family's."""
+    contains or equals another code family's, and for `options` with a
+    ``compute`` (a family serves stored JSON types, never computed ones)."""
     register_code_family(prefix, options)
 
 
