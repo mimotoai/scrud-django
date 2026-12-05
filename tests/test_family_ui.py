@@ -161,3 +161,80 @@ def test_a_family_list_page_reads_its_type_row_a_bounded_number_of_times(monkeyp
     # converter and definition reads (the API's own).
     assert calls == [SLUG], calls
     assert len(family) <= len(code) + 24, (len(family), len(code))
+
+
+@pytest.mark.django_db
+@VERSIONED_UI
+@override_settings(SCRUD_UI={"API_VERSION": "fui1"})
+def test_an_embed_of_a_family_route_in_a_version_the_ui_is_not_bound_to_is_refused(
+    caplog,
+):
+    """The type is served by both versions; the UI binds to fui1, so an
+    embed of fui2's family route is refused (`_in_ui_api`: not a resource
+    view of the UI's API), while fui1's renders."""
+    import logging
+
+    client = logged_in(THING)
+    define(client, base="/fui1/", slug=SLUG)
+    item = created(client, base="/fui2/", name="in fui2")
+    request = RequestFactory().get("/x/")
+    request.user = _user_of(client)
+    path = item.replace("http://testserver", "")
+    assert path.startswith(f"/fui2/{SLUG}/"), path
+    with caplog.at_level(logging.WARNING, logger="scrud_django.ui.embed"):
+        refused = str(embed_for(request)(path))
+        listed = str(embed_for(request)(f"/fui2/{SLUG}/"))
+    for html in (refused, listed):
+        assert "This embed was refused." in html, html
+        assert "in fui2" not in html
+    reasons = [r.getMessage() for r in caplog.records if "refused" in r.getMessage()]
+    assert len(reasons) == 2, reasons
+    assert all(reason.endswith("not a resource view") for reason in reasons), reasons
+    rendered = str(embed_for(request)(path.replace("/fui2/", "/fui1/", 1)))
+    assert "in fui2" in rendered, rendered
+
+
+@pytest.mark.parametrize(
+    ("url_name", "kwargs", "pk"),
+    [("family-list", {}, None), ("family-detail", {"pk": 3}, "3")],
+)
+def test_a_code_type_slugged_family_is_not_read_as_a_family_route(
+    monkeypatch, url_name, kwargs, pk
+):
+    """A code type whose slug is ``family`` has routes named
+    ``family-list`` and ``family-detail``: an embed reads it as that type's
+    route (no ``type_slug`` kwarg), not as the family router's."""
+    from types import SimpleNamespace
+
+    from scrud_django.ui import embed, pages
+
+    asked = []
+    match = SimpleNamespace(
+        namespaces=[], namespace="", url_name=url_name, kwargs=kwargs
+    )
+    monkeypatch.setattr(embed, "resolve", lambda path: match)
+    monkeypatch.setattr(embed, "_in_ui_api", lambda found: True)
+    monkeypatch.setattr(embed, "get_script_prefix", lambda: "/")
+    monkeypatch.setattr("scrud_django.ui.is_enabled", lambda: False)
+    monkeypatch.setattr(pages, "is_computed", lambda slug: False)
+    monkeypatch.setattr(pages, "served", lambda slug: asked.append(slug))
+    assert embed._resolved("/api/family/") is None
+    assert asked == ["family"]
+
+
+def test_is_resource_view_reads_a_family_route_by_its_type_slug(monkeypatch):
+    """`is_resource_view` takes a view with no slug of its own for the
+    family route of `slug` only when the match carries the ``type_slug``
+    kwarg, not by its route name alone."""
+    from types import SimpleNamespace
+
+    from scrud_django.core import types as core_types
+    from scrud_django.ui.branches import middleware
+
+    monkeypatch.setattr(core_types, "route_authorization", lambda view: "core")
+    monkeypatch.setattr(core_types, "route_slug", lambda view: None)
+    family = SimpleNamespace(url_name="family-list", kwargs={"type_slug": "a"})
+    named_alike = SimpleNamespace(url_name="family-list", kwargs={"slug": "a"})
+    assert middleware.is_resource_view(object(), "a", family)
+    assert not middleware.is_resource_view(object(), "a", named_alike)
+    assert not middleware.is_resource_view(object(), "b", family)

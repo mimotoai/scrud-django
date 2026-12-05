@@ -22,12 +22,12 @@ from scrud_django.core.families import (
     family_routes_ignored,
     served_family_type,
 )
-from scrud_django.core.urls import FAMILY_ROUTES
+from scrud_django.core.urls import FAMILY_ROUTES, FAMILY_TYPE_KWARG
 from scrud_django.ninja import routers
 from scrud_django.ninja.versions import ApiContext
 
 #: The path parameter naming the family type (`FamilyTypeConverter`).
-TYPE_SLUG = "type_slug"
+TYPE_SLUG = FAMILY_TYPE_KWARG
 
 #: The operation ids' prefix: ``family_list``, ``family_create``,
 #: ``family_retrieve``, ``family_replace``, ``family_destroy``.

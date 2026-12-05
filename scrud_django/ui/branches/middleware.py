@@ -166,19 +166,20 @@ def is_resource_view(view, slug: str, match=None) -> bool:
     ninja's ``api()``), and, for a DRF view, one whose ``resource_type_name``
     is `slug` too. A family route's view (its mark names no slug: the
     type is the request's) is one when the resolved `match` is the family
-    route (``family-list``, ``family-detail``) of the type `slug`."""
+    route of the type `slug` (its ``type_slug`` kwarg names it; not its
+    route name, which a code type slugged ``family`` shares)."""
     from scrud_django.core.types import (
         UNRECORDED_ROUTE,
         route_authorization,
         route_slug,
     )
-    from scrud_django.core.urls import FAMILY_ROUTES
+    from scrud_django.core.urls import FAMILY_TYPE_KWARG
 
     if route_authorization(view) == UNRECORDED_ROUTE:
         return False
     if route_slug(view) is None and match is not None:
-        return match.url_name in FAMILY_ROUTES.values() and (
-            str(match.kwargs.get("type_slug") or "") == slug
+        return FAMILY_TYPE_KWARG in match.kwargs and (
+            str(match.kwargs[FAMILY_TYPE_KWARG] or "") == slug
         )
     if route_slug(view) != slug:
         return False

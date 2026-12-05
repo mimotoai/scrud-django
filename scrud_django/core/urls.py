@@ -553,6 +553,11 @@ def first_absolute_reverse(
 #: items' (with ``type_slug`` and the item's key, ``slug``).
 FAMILY_ROUTES = {"list": "family-list", "detail": "family-detail"}
 
+#: The path parameter of a family route naming its type: what tells a
+#: resolved match is a family route (a code type slugged ``family`` has
+#: routes named as `FAMILY_ROUTES` too).
+FAMILY_TYPE_KWARG = "type_slug"
+
 
 def type_reverse(
     resource_type,
@@ -634,7 +639,7 @@ def _family_type(resource_type, request) -> bool:
 
     match = getattr(request, "resolver_match", None)
     served = getattr(
-        getattr(match, "kwargs", {}).get("type_slug"), "resource_type", None
+        getattr(match, "kwargs", {}).get(FAMILY_TYPE_KWARG), "resource_type", None
     )
     if served is not None and served.type_uri == resource_type.type_uri:
         return True

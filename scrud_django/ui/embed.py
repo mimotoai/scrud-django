@@ -69,7 +69,7 @@ from django.urls import (
 )
 from markupsafe import Markup
 
-from scrud_django.core.urls import FAMILY_ROUTES, api_namespaces
+from scrud_django.core.urls import FAMILY_ROUTES, FAMILY_TYPE_KWARG, api_namespaces
 from scrud_django.core.versions import version_for_namespace
 from scrud_django.ui import UI_NAMESPACE
 from scrud_django.ui.branches.effective import BRANCH_HEADER, active_selection
@@ -319,10 +319,12 @@ def _resolved(path) -> _Target | None:
         slug, pk = match.kwargs["slug"], match.kwargs.get("pk")
     elif mount is not None:
         return None  # a prefix serves the UI's pages only
-    elif _in_ui_api(match) and match.url_name in FAMILY_ROUTES.values():
-        # A family route: its type is the path's, its item the second kwarg
-        # (not a ``<slug>-list`` route: "family" is no type's slug).
-        slug = str(match.kwargs.get("type_slug") or "")
+    elif _in_ui_api(match) and FAMILY_TYPE_KWARG in match.kwargs:
+        # A family route (its ``type_slug`` kwarg tells it, not its name: a
+        # code type slugged "family" has routes named ``family-list`` and
+        # ``family-detail`` too): its type is the path's, its item the
+        # second kwarg.
+        slug = str(match.kwargs[FAMILY_TYPE_KWARG] or "")
         pk = match.kwargs.get("slug")
         if (pk is None) != (match.url_name == FAMILY_ROUTES["list"]):
             return None
