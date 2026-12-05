@@ -135,7 +135,8 @@ Built-in, as `WorkflowPolicy` is, with its own JSON Schema. Content:
   `ui.reserved_slugs()`, is not a slug any API serves through a code-declared
   route (any version, own-model router prefixes included), and is not another
   stored type's slug.
-- `type_uri` is not an IRI code has claimed (the claims
+- `type_uri` is at most 200 characters (the column's length), and is not an
+  IRI code has claimed (the claims
   `registration.check_representations` records) or another definition's, and
   falls under exactly one family (section 2).
 - `schema` is a JSON Schema whose `$ref`s point inside it (as registration
@@ -170,7 +171,9 @@ type_family(
   change makes an existing family cover a claimed IRI (the code-declared type
   wins, and the stored definition is not served).
 - `versions` (optional) limits the family to those API version labels; absent
-  means every API that serves families.
+  means every API that serves families. An unversioned API serves a family
+  only when it names no `versions`.
+- Deleting a family is refused (409) while any definition falls under it.
 - A code family and a stored family with the same prefix are one family: code
   supplies hooks, and either one's existence makes it a family. Code may attach
   hooks by prefix without a stored family, and a stored family needs no code.
@@ -195,8 +198,9 @@ type_family(
   that is not a computed type, and whose slug no fixed route of this API
   serves. Any other path does not match and resolution continues. Fixed
   routes always win, inside the API and after it.
-- The converter reads the type (one indexed query by slug, uncached, as type
-  lookups are today) and the view reuses what it read for the request, so a
+- The converter reads the type (one query by slug, uncached, as type lookups
+  are today; `ResourceType.slug` has no index, and the table holds one row per
+  type, so none is added) and the view reuses what it read for the request, so a
   family request queries the type once. Only paths no earlier pattern
   matched reach it.
 - A family type's `TypeOptions` are the family's (code hooks by prefix), else
