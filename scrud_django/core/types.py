@@ -1354,7 +1354,7 @@ def type_options(type_iri: str, *, label=SERVING) -> TypeOptions:
             return found
         if _built_in_slug(type_iri) is not None:
             return TypeOptions()
-        family = _family_for(type_iri)
+        family = _code_family_for(type_iri) or _stored_family_for(type_iri)
         if family is not None:
             return family.options
         raise LookupError(
@@ -1368,16 +1368,26 @@ def type_options(type_iri: str, *, label=SERVING) -> TypeOptions:
     for (_, iri), options in list(_VERSIONED_OPTIONS.items()):
         if iri == type_iri and _stored(options):
             return options
-    family = _family_for(type_iri)
+    # Only code families carry options (a stored one supplies versions): no
+    # database is read for a type in no registry.
+    family = _code_family_for(type_iri)
     return TypeOptions() if family is None else family.options
 
 
-def _family_for(type_iri: str):
-    """The family `type_iri` falls under (`core.families.family_for`), for
-    a type in no registry. Imported here: families import this module."""
-    from scrud_django.core.families import family_for
+def _code_family_for(type_iri: str):
+    """The code family `type_iri` falls under, for a type in no registry.
+    Imported here: families import this module."""
+    from scrud_django.core.families import code_family_for
 
-    return family_for(type_iri)
+    return code_family_for(type_iri)
+
+
+def _stored_family_for(type_iri: str):
+    """The family (stored or code) `type_iri` falls under, ``None`` when
+    there is none or the database cannot answer."""
+    from scrud_django.core.families import database_guarded, family_for
+
+    return database_guarded(family_for, None, type_iri)
 
 
 def unversioned_type_iri(slug: str, label: str | None) -> str | None:
@@ -1410,12 +1420,15 @@ def type_options_for_slug(slug: str, *, label=SERVING) -> TypeOptions:
     type_iri = unversioned_type_iri(slug, label)
     if type_iri is not None:
         return _OPTIONS.get(type_iri, TypeOptions())
-    from scrud_django.core.families import family_for, served_family_type
+    from scrud_django.core.families import (
+        code_family_for,
+        database_guarded,
+        served_family_type,
+    )
 
-    row = served_family_type(slug, label=label)
-    if row is not None:
-        return family_for(row.type_uri).options
-    return TypeOptions()
+    row = database_guarded(served_family_type, None, slug, label=label)
+    family = None if row is None else code_family_for(row.type_uri)
+    return TypeOptions() if family is None else family.options
 
 
 def versioned_type_iri(slug: str, label: str | None) -> str | None:
@@ -1461,17 +1474,22 @@ def _family_slug(type_iri: str, label: str | None) -> str | None:
     """The slug of the stored type `type_iri` when a family the version
     `label` is served serves it (`core.families.served_family_type`), else
     ``None``."""
-    from scrud_django.core.families import served_family_type
+    from scrud_django.core.families import database_guarded, served_family_type
     from scrud_django.models import ResourceType
     from scrud_django.registration import latest_revision_first, type_db
 
-    row = latest_revision_first(
-        ResourceType.objects.using(type_db()).filter(type_uri=type_iri)
-    ).first()
-    if row is None:
+    def find():
+        row = latest_revision_first(
+            ResourceType.objects.using(type_db()).filter(type_uri=type_iri)
+        ).first()
+        if row is None:
+            return None
+        served = served_family_type(row.slug, label=label)
+        if served is not None and served.type_uri == type_iri:
+            return row.slug
         return None
-    served = served_family_type(row.slug, label=label)
-    return row.slug if served is not None and served.type_uri == type_iri else None
+
+    return database_guarded(find, None)
 
 
 def route_name(resource_type, kind: str, *, label=SERVING) -> str:

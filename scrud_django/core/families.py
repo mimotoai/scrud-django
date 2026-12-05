@@ -108,6 +108,32 @@ def _stored_families(using):
     return found
 
 
+def code_family_for(type_iri: str) -> Family | None:
+    """The code family `type_iri` falls under, ``None`` for none. Reads no
+    database: only code families carry options."""
+    best = None
+    for family in code_families():
+        if type_iri.startswith(family.prefix) and (
+            best is None or len(family.prefix) > len(best.prefix)
+        ):
+            best = family
+    return best
+
+
+def database_guarded(function, default, *args, **kwargs):
+    """`function(*args, **kwargs)`, or `default` when the database cannot
+    answer (unreachable, or without the tables yet: ``DatabaseError``). It
+    runs in a savepoint, so a failed query leaves an open transaction
+    usable."""
+    from django.db import DatabaseError, transaction
+
+    try:
+        with transaction.atomic(using=_types_db(None)):
+            return function(*args, **kwargs)
+    except DatabaseError:
+        return default
+
+
 def all_families(*, using: str | None = None) -> tuple[Family, ...]:
     """Every family, stored and code, one per prefix: code supplies the
     options, the stored one the versions."""

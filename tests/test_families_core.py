@@ -133,3 +133,34 @@ def test_served_family_type_respects_versions_and_fixed_slugs():
     assert families.served_family_type("fc-fixed", label=None) is not None
     core_urls.note_fixed_slugs("fam-core-api", ["fc-fixed"])
     assert families.served_family_type("fc-fixed", label=None) is None
+
+
+@pytest.mark.django_db
+def test_type_options_for_an_unregistered_iri_reads_no_database(
+    django_assert_num_queries,
+):
+    options = TypeOptions(content_filter=True)
+    public.type_family(PREFIX, options=options)
+    with django_assert_num_queries(0):
+        assert type_options(PREFIX + "x", label=None) is options
+        assert type_options("https://elsewhere.test/x", label=None) == TypeOptions()
+        with serving_as("v1"):
+            assert type_options(PREFIX + "x") is options
+
+
+@pytest.mark.django_db
+def test_a_database_error_falls_back_as_before(monkeypatch):
+    from django.db import OperationalError
+
+    def broken(*args, **kwargs):
+        raise OperationalError("no such table")
+
+    monkeypatch.setattr(families, "family_for", broken)
+    monkeypatch.setattr(families, "served_family_type", broken)
+    monkeypatch.setattr(families, "_types_db", lambda using: "default")
+    with serving_as("v1"):
+        with pytest.raises(LookupError):
+            type_options("https://elsewhere.test/unregistered")
+    assert type_options_for_slug("fam-core-none", label="v1") == TypeOptions()
+    with pytest.raises(LookupError):
+        slug_for("https://elsewhere.test/unregistered", label="v1")
