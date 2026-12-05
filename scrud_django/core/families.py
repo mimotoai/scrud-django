@@ -224,6 +224,17 @@ def served_family_type(slug: str, *, label: str | None, using: str | None = None
     return None
 
 
+def serving_family_type(slug: str):
+    """The type a family serves under `slug` in the API version being served
+    (`core.versions.serving_label`; `served_family_type`), ``None`` for
+    none or when the database cannot answer (`database_guarded`): what a
+    lookup by slug falls back to in a version that registered no type
+    under `slug` (a collection document's, say)."""
+    from scrud_django.core.versions import serving_label
+
+    return database_guarded(served_family_type, None, slug, label=serving_label())
+
+
 def served_family_types(*, label: str | None, using: str | None = None) -> list:
     """The ``ResourceType`` row (`served_family_type`) of each type an API
     version `label` (``None``: unversioned) serves through its family

@@ -210,3 +210,27 @@ def test_a_database_error_falls_back_as_before(monkeypatch):
     assert type_options_for_slug("fam-core-none", label="v1") == TypeOptions()
     with pytest.raises(LookupError):
         slug_for("https://elsewhere.test/unregistered", label="v1")
+
+
+@pytest.mark.django_db
+def test_serving_family_type_reads_the_serving_versions_family_type(monkeypatch):
+    from django.db import OperationalError
+
+    public.type_family(PREFIX)
+    iri = PREFIX + "fc-serving"
+    store_defined_type(
+        iri, "fc-serving", {"type": "object"}, {"@context": {}}, served={"v1": "latest"}
+    )
+    assert families.serving_family_type("fc-serving") is None
+    with serving_as("v1"):
+        assert families.serving_family_type("fc-serving").type_uri == iri
+        assert families.serving_family_type("fc-no-such") is None
+    with serving_as("v2"):
+        assert families.serving_family_type("fc-serving") is None
+
+    def broken(*args, **kwargs):
+        raise OperationalError("no such table")
+
+    monkeypatch.setattr(families, "served_family_type", broken)
+    with serving_as("v1"):
+        assert families.serving_family_type("fc-serving") is None

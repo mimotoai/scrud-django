@@ -25,6 +25,7 @@ from scrud_django.core import urls as core_urls
 from scrud_django.core.bodies import check_body
 from scrud_django.core.collections import collection_context, collection_schema
 from scrud_django.core.errors import precondition_answer
+from scrud_django.core.families import serving_family_type
 from scrud_django.core.types import (
     SAFE_METHODS,
     mark_route,
@@ -895,9 +896,17 @@ def _resource_type_of_slug(slug):
     `get_resource_type_for`, which reads a slug the serving API version
     registered by its type's IRI (`get_resource_type_for_iri`), and any
     other only when an unversioned registration names it (a built-in
-    type's, say). ``Http404`` when none is: never the type another version
-    serves under the slug, or stores with it."""
-    return get_resource_type_for(slug)
+    type's, say); else the type a family serves under `slug` in the
+    serving version (`core.families.serving_family_type`). ``Http404``
+    when none is: never the type another version serves under the slug,
+    or stores with it."""
+    try:
+        return get_resource_type_for(slug)
+    except Http404:
+        found = serving_family_type(slug)
+        if found is None:
+            raise
+        return found
 
 
 def _type_or_404(resource_type):

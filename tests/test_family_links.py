@@ -233,3 +233,39 @@ def test_the_catalog_keeps_its_registered_entries_and_its_etag_follows_the_famil
     assert again["ETag"] == before["ETag"]
     assert THING in before.json()
     assert before["ETag"].strip('"') == services.etag_of(before.json())
+
+
+def _check_every_link_answers(client, base):
+    """Every ``Link`` target of a family type's list and item answers (and
+    of its created answer) answers 200 to a GET."""
+    collection = f"{base}{SLUG}/"
+    created = _create(client, base, {"name": "Chores"})
+    answers = {
+        "created": created,
+        "list": client.get(_path(collection)),
+        "item": client.get(created["Location"]),
+    }
+    followed = set()
+    for name, response in answers.items():
+        assert response.status_code in (200, 201), (name, response.content)
+        targets = _link_targets(response)
+        assert targets, name
+        for rel, target in targets.items():
+            followed.add(rel)
+            got = client.get(target)
+            assert got.status_code == 200, (name, rel, target, got.content)
+    # The collection documents and the item documents were among them.
+    assert {"describedby", "http://www.w3.org/ns/json-ld#context"} <= followed
+
+
+@pytest.mark.django_db
+@UNVERSIONED
+def test_every_link_of_a_family_types_answers_answers_in_the_api(writer):
+    _check_every_link_answers(writer, BASES["unversioned"])
+
+
+@pytest.mark.django_db
+@VERSIONED
+@pytest.mark.parametrize("version", sorted(VERSION_BASES))
+def test_every_link_of_a_family_types_answers_answers_in_the_version(writer, version):
+    _check_every_link_answers(writer, VERSION_BASES[version])
