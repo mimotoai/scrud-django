@@ -35,7 +35,7 @@ from scrud_django.core.types import (
     unversioned_type_iri,
     versioned_type_iri,
 )
-from scrud_django.core.urls import note_api_routes
+from scrud_django.core.urls import note_api_routes, note_fixed_slugs
 from scrud_django.core.versions import check_version_label, serving_label
 from scrud_django.models import Resource, ResourceType
 from scrud_django.workflow import (
@@ -547,6 +547,7 @@ def resource_type_urls(slug, viewset_class):
     (`scrud_django.core.urls.note_api_routes`), where the UI finds them."""
     drf_only = drf_only_authorization_of(viewset_class)
     note_api_routes([slug], namespace=None)
+    note_fixed_slugs(None, [slug])
     names = ResourceType(slug=slug)
     scrud_list = viewset_class.as_view(
         {
@@ -2497,6 +2498,7 @@ def computed_urls(slug, viewset_class):
     (`scrud_django.core.types.mark_route`, `drf_only_authorization_of`),
     noted outside any URL namespace (`scrud_django.core.urls.note_api_routes`)."""
     note_api_routes([slug], namespace=None)
+    note_fixed_slugs(None, [slug])
     detail = mark_route(
         viewset_class.as_view(
             {'get': 'retrieve', 'head': 'retrieve'}, resource_type_name=slug

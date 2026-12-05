@@ -57,7 +57,7 @@ _fixed_slugs: dict[str | None, set[str]] = {}
 
 # The APIs that mount a family router (`note_family_api`): their URL
 # namespace (short, as given) and API version label (``None``: unversioned).
-_family_apis: dict[str, str | None] = {}
+_family_apis: dict[str | None, str | None] = {}
 
 #: The kinds of a type's API routes: its list (``<slug>-list``) and its
 #: items' (``<slug>-detail``).
@@ -88,15 +88,15 @@ def note_fixed_slugs(api_key: str | None, slugs: Iterable[str]) -> None:
         _fixed_slugs.setdefault(api_key, set()).update(slugs)
 
 
-def note_family_api(api_key: str, label: str | None) -> None:
-    """Note that the API named `api_key` (its URL namespace) mounts a family
-    router, serving the families of the API version `label` (``None``:
-    unversioned)."""
+def note_family_api(api_key: str | None, label: str | None) -> None:
+    """Note that the API named `api_key` (its URL namespace, ``None`` for
+    DRF's un-namespaced API) mounts a family router, serving the families of
+    the API version `label` (``None``: unversioned)."""
     with _api_routes_lock:
         _family_apis[api_key] = label
 
 
-def family_apis() -> tuple[tuple[str, str | None], ...]:
+def family_apis() -> tuple[tuple[str | None, str | None], ...]:
     """``(namespace, label)`` of each API noted to mount a family router
     (`note_family_api`), in the order noted."""
     with _api_routes_lock:

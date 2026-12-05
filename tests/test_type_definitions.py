@@ -9,7 +9,7 @@ from reversion.models import Version
 
 from scrud_django import families as public
 from scrud_django import registration, ui
-from scrud_django.core import families
+from scrud_django.core import families, type_definitions
 from scrud_django.core import urls as core_urls
 from scrud_django.models import Resource, ResourceType
 from scrud_django.ninja import routers
@@ -492,3 +492,30 @@ def test_the_reserved_slugs_are_the_cores():
     constant, covering the collection and type documents' routes."""
     assert RESERVED_SLUGS is core_urls.RESERVED_SLUGS
     assert set(routers.COLLECTION_ROUTES) | {routers.TYPE_DOCUMENTS} <= RESERVED_SLUGS
+
+
+@pytest.mark.urls("tests.family_bare_urls")
+@pytest.mark.django_db
+def test_shadowed_route_checks_an_un_namespaced_family_api(monkeypatch):
+    monkeypatch.setattr(core_urls, "_family_apis", dict(core_urls._family_apis))
+    core_urls.note_family_api(None, None)
+    family = families.Family("https://bare.test/types/")
+    served = {"*": "latest"}
+    shadowed = type_definitions.shadowed_route("x", family, served)
+    assert shadowed is not None
+    assert "bare-plain" in shadowed
+    assert type_definitions.shadowed_route("y", family, served) is None
+
+
+@pytest.mark.drf
+def test_drf_registration_notes_its_slug_as_fixed(monkeypatch):
+    from scrud_django.drf.views import ResourceViewSet
+
+    monkeypatch.setattr(
+        core_urls,
+        "_fixed_slugs",
+        {key: set(slugs) for key, slugs in core_urls._fixed_slugs.items()},
+    )
+    assert "some-slug" not in core_urls.fixed_slugs()
+    registration.resource_type_urls("some-slug", viewset_class=ResourceViewSet)
+    assert "some-slug" in core_urls.fixed_slugs()

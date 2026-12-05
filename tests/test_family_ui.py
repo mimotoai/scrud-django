@@ -147,7 +147,11 @@ def test_a_family_list_page_reads_its_type_row_a_bounded_number_of_times(monkeyp
     real = core_families.served_family_type
 
     def spy(slug, **kwargs):
-        calls.append(slug)
+        # The UI's decision names the database it reads (`using`); the path
+        # converter, now in this module too, does not: only the UI's reads
+        # are counted.
+        if "using" in kwargs:
+            calls.append(slug)
         return real(slug, **kwargs)
 
     monkeypatch.setattr(core_families, "served_family_type", spy)

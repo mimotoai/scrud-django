@@ -8,11 +8,15 @@ The lookups here read the database uncached: stored families are few, and
 their prefixes are matched in Python."""
 
 import contextvars
+import functools
+import itertools
 import logging
 import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+
+from django.urls import register_converter
 
 from scrud_django.core.types import TypeOptions
 
@@ -335,3 +339,68 @@ def serves_definition(family: Family, served, label: str | None) -> bool:
     return serves(family, label) and (
         (label is not None and label in served) or "*" in served
     )
+
+
+_serials = itertools.count(1)
+_serials_lock = threading.Lock()
+
+
+class FamilySlug(str):
+    """The slug of a type a family serves (`FamilyTypeConverter`), carrying
+    the `resource_type` read for it, so that a request reads it once (the
+    view reuses it: `family_type`)."""
+
+    resource_type = None
+
+    def __new__(cls, slug: str, resource_type):
+        self = super().__new__(cls, slug)
+        self.resource_type = resource_type
+        return self
+
+
+class FamilyTypeConverter:
+    """The path converter of one API's family router: a path segment is a
+    match only when it is the slug of a stored type a family serves in the
+    API version `label` (``None``: an unversioned API) and no fixed route
+    serves (`scrud_django.core.families.served_family_type`, which reads
+    the type, uncached; a database that cannot answer matches nothing).
+    Any other segment is no match (``ValueError``), so the URLconf's later
+    patterns are tried; so is every segment while a path is resolved
+    ignoring the family routes
+    (`scrud_django.core.families.ignoring_family_routes`). ``to_python``
+    gives a `FamilySlug`.
+
+    Under ASGI Django resolves a path on the event loop, where the database
+    cannot be read: every segment is then no match
+    (`scrud_django.core.families.database_guarded`), so the URLconf
+    answers as without families; family types are served only through the
+    sync (WSGI) handler."""
+
+    regex = "[-a-zA-Z0-9_]+"
+
+    def __init__(self, label: str | None = None):
+        self.label = label
+
+    def to_python(self, value):
+        if family_routes_ignored():
+            raise ValueError("the family routes are ignored")
+        found = database_guarded(served_family_type, None, value, label=self.label)
+        if found is None:
+            raise ValueError(f"no family serves a type {value!r} here")
+        return FamilySlug(value, found)
+
+    def to_url(self, value):
+        return str(value)
+
+
+def register_family_converter(label: str | None) -> str:
+    """Register a `FamilyTypeConverter` of the API version `label` (``None``:
+    unversioned) under a name of its own (Django keeps one converter per
+    name, process-wide, and the serving label is unset while a URL is
+    resolved: each API's converter carries its own), and return the
+    name."""
+    with _serials_lock:
+        serial = next(_serials)
+    name = f"scrud_family_type_{serial}"
+    register_converter(functools.partial(FamilyTypeConverter, label), name)
+    return name
