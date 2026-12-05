@@ -1,6 +1,8 @@
 """The built-in ``TypeDefinition`` type: resource types made, revised and
 removed through the API, on both front ends."""
 
+import json
+
 import pytest
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -204,6 +206,26 @@ def test_a_type_uri_over_200_characters_is_refused(front_end):
     refused(define(front_end, client, type_uri=longest + "x"), "invalid", "type_uri")
     assert not ResourceType.objects.filter(slug=SLUG).exists()
     assert define(front_end, client, type_uri=longest).status_code == 201
+
+
+@pytest.mark.django_db
+def test_a_slug_over_the_columns_length_is_refused(front_end):
+    client = logged_in()
+    length = ResourceType._meta.get_field("slug").max_length
+    longest = "s" * length
+    refused(define(front_end, client, slug=longest + "s"), "invalid", "slug")
+    assert not ResourceType.objects.filter(type_uri=THING).exists()
+    assert define(front_end, client, slug=longest).status_code == 201
+    assert get_resource_type_for(longest, using=type_db()).type_uri == THING
+
+
+@pytest.mark.django_db
+def test_the_schema_limits_type_uri_and_slug_to_their_columns():
+    schema = json.loads(registration._static_document("TypeDefinition-schema.json"))
+    properties = schema["properties"]
+    for name in ("type_uri", "slug"):
+        column = ResourceType._meta.get_field(name).max_length
+        assert properties[name]["maxLength"] == column, name
 
 
 @pytest.mark.django_db

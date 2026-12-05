@@ -16,6 +16,7 @@
     },
     "slug": {
       "type": "string",
+      "maxLength": 255,
       "description": "The first path segment of the type's routes; fixed once created."
     },
     "schema": {

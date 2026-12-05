@@ -37,9 +37,6 @@ from scrud_django.exceptions import (
 )
 from scrud_django.rows import unsorted
 
-#: The length of ``ResourceType.type_uri`` (a ``URLField``'s default).
-TYPE_URI_MAX_LENGTH = 200
-
 #: The issue that adds revisions other than the latest to ``served``.
 PINNED_REVISIONS_ISSUE = "#65"
 
@@ -69,14 +66,24 @@ def _type_rows(type_uri, using):
     return rows.filter(type_uri=type_uri)
 
 
+def _refuse_longer_than_its_column(name: str, value: str) -> None:
+    """Refuse `value` for the field `name` when it is longer than the
+    ``ResourceType`` column of that name holds: stored, it would fail (or,
+    on MySQL outside strict mode, be cut) on some databases alone."""
+    from scrud_django.models import ResourceType
+
+    length = ResourceType._meta.get_field(name).max_length
+    if len(value) > length:
+        _refuse(
+            f"{name}: {value[:40]!r}... is {len(value)} characters long; a "
+            f"type's {name} is at most {length}."
+        )
+
+
 def _check_type_uri(type_uri: str, using) -> None:
     from scrud_django.registration import code_claimed
 
-    if len(type_uri) > TYPE_URI_MAX_LENGTH:
-        _refuse(
-            f"type_uri: {type_uri[:40]!r}... is {len(type_uri)} characters "
-            f"long; a type IRI is at most {TYPE_URI_MAX_LENGTH}."
-        )
+    _refuse_longer_than_its_column("type_uri", type_uri)
     if code_claimed(type_uri):
         _refuse(f"type_uri: code has claimed the type {type_uri!r}.")
     if families.family_for(type_uri, using=using) is None:
@@ -90,6 +97,7 @@ def _check_type_uri(type_uri: str, using) -> None:
 def _check_slug(slug: str, using) -> None:
     from scrud_django.models import ResourceType
 
+    _refuse_longer_than_its_column("slug", slug)
     if not slug_re.fullmatch(slug):
         _refuse(
             f"slug: {slug!r} is not one URL segment of letters, digits, "
