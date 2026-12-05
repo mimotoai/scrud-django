@@ -20,7 +20,7 @@ TYPE_FAMILY_TYPE_URI = "http://api.openteams.com/json-ld/TypeFamily"
 TYPE_DEFINITION_SLUG = "type-definitions"
 TYPE_FAMILY_SLUG = "type-families"
 
-# `served` of a type with no stored definition: served everywhere.
+# A definition's `served` when it names none: served everywhere.
 SERVED_EVERYWHERE = {"*": "latest"}
 
 _ABSOLUTE_IRI = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:\S+$")
@@ -192,35 +192,34 @@ def definition_for(type_uri: str, *, using: str | None = None):
     return min(exact, key=lambda candidate: candidate.pk, default=None)
 
 
-def _served_map(row, using) -> dict:
-    """The ``served`` map of the stored definition of the type `row`:
-    `SERVED_EVERYWHERE` when there is no definition (or no such type yet)."""
-    definition = definition_for(row.type_uri, using=using)
-    content = None if definition is None else definition.content
-    served = content.get("served") if isinstance(content, dict) else None
-    return served if isinstance(served, dict) else SERVED_EVERYWHERE
-
-
 def served_family_type(slug: str, *, label: str | None, using: str | None = None):
     """The latest ``ResourceType`` row for `slug`, if its IRI falls under a
-    family that `serves` `label`, `slug` is not one a fixed route serves
+    family that `serves` `label`, code has not claimed it
+    (`registration.code_claimed`: the code-declared type wins), a stored
+    ``TypeDefinition`` defines it (only definitions under a family are
+    served: a row with none is not), `slug` is not one a fixed route serves
     (`core.urls.fixed_slugs`, `ui.reserved_slugs`) and its definition's
-    ``served`` names `label` or ``"*"``; else ``None``. Uncached."""
+    ``served`` names `label` or ``"*"``; else ``None``. The slug matches
+    exactly, whatever the column's collation. Uncached."""
     from scrud_django import ui
     from scrud_django.core.urls import fixed_slugs
     from scrud_django.models import ResourceType
-    from scrud_django.registration import latest_revision_first
+    from scrud_django.registration import code_claimed, latest_revision_first
 
     if slug in fixed_slugs() or slug in ui.reserved_slugs():
         return None
     rows = ResourceType.objects.using(_types_db(using))
     row = latest_revision_first(rows.filter(slug=slug)).first()
-    if row is None:
+    # MySQL's and MariaDB's default collations ignore case.
+    if row is None or row.slug != slug or code_claimed(row.type_uri):
         return None
     family = family_for(row.type_uri, using=using)
     if family is None or not serves(family, label):
         return None
-    if serves_definition(family, _served_map(row, using), label):
+    definition = definition_for(row.type_uri, using=using)
+    content = None if definition is None else definition.content
+    served = content.get("served") if isinstance(content, dict) else None
+    if isinstance(served, dict) and serves_definition(family, served, label):
         return row
     return None
 

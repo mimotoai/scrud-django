@@ -313,22 +313,19 @@ def test_every_url_pattern_of_a_deprecated_version_carries_the_headers(
     parameter ``x``; whatever it answers, a 405 or a 404 included), even
     one another pattern of the same route shadows (reached by no URL). The
     family routes' ``type_slug`` matches only a type a family serves: a
-    type ``x`` is stored under a family, so that ``x`` resolves there."""
+    type ``x`` is defined under a family, so that ``x`` resolves there."""
     from scrud_django.families import type_family
-    from scrud_django.registration import store_type, type_db
     from tests.deprecated_urls import V1
 
-    from .fixtures import isolate_code_families
+    from .fixtures import isolate_code_families, store_defined_type
 
     isolate_code_families(monkeypatch)
     type_family("https://deprecated-family.test/types/")
-    store_type(
+    store_defined_type(
         "https://deprecated-family.test/types/X",
         "x",
-        1,
         {"type": "object"},
         {"@context": {}},
-        using=type_db(),
     )
     user = User.objects.get(username="admin")
     patterns = list(_patterns(V1.urls[0]))

@@ -17,12 +17,10 @@ from scrud_django import families as public
 from scrud_django import services
 from scrud_django.registration import (
     ResourceRegistration,
-    store_type,
-    type_db,
     workflow_policy_resource_type,
 )
 
-from .fixtures import isolate_code_families  # noqa: F401
+from .fixtures import isolate_code_families, store_defined_type  # noqa: F401
 from .front_ends import split_links
 
 PREFIX = "https://family-t7.test/types/"
@@ -77,7 +75,7 @@ def _link_targets(response):
 def isolated(monkeypatch, db):
     isolate_code_families(monkeypatch)
     public.type_family(PREFIX)
-    store_type(THING, SLUG, 1, SCHEMA, CONTEXT, using=type_db())
+    store_defined_type(THING, SLUG, SCHEMA, CONTEXT)
 
 
 def _writer():
@@ -215,7 +213,7 @@ def test_the_catalog_lists_only_the_family_types_a_version_serves(writer):
         content_type="application/json",
     )
     assert created.status_code == 201, created.content
-    store_type(only_fa1 + "A", "family-t7-fa1-a", 1, SCHEMA, CONTEXT, using=type_db())
+    store_defined_type(only_fa1 + "A", "family-t7-fa1-a", SCHEMA, CONTEXT)
     fa1 = writer.get("/fa1/services/").json()
     fa2 = writer.get("/fx/fa2/services/").json()
     assert fa1[only_fa1 + "A"] == "http://testserver/fa1/family-t7-fa1-a/"

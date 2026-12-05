@@ -16,7 +16,11 @@ from scrud_django.core.types import (
 from scrud_django.core.versions import serving_as
 from scrud_django.registration import store_type
 
-from .fixtures import isolate_code_families  # noqa: F401
+from .fixtures import (  # noqa: F401
+    isolate_code_families,
+    isolate_representations,
+    store_defined_type,
+)
 from .steps import *  # noqa: F403
 
 PREFIX = "https://fam-core.test/types/"
@@ -88,8 +92,8 @@ def test_slug_lookups_fall_back_to_the_stored_row_under_a_family():
     options = TypeOptions(content_filter=True)
     public.type_family(PREFIX, options=options)
     iri = PREFIX + "fam-core-thing"
-    row = store_type(
-        iri, "fam-core-thing", 1, {"type": "object"}, {"@context": {}}, using="default"
+    row = store_defined_type(
+        iri, "fam-core-thing", {"type": "object"}, {"@context": {}}
     )
     assert slug_for(iri, label="v1") == "fam-core-thing"
     assert slug_for(iri, label=None) == "fam-core-thing"
@@ -100,39 +104,81 @@ def test_slug_lookups_fall_back_to_the_stored_row_under_a_family():
 
 
 @pytest.mark.django_db
-def test_served_family_type_respects_versions_and_fixed_slugs():
+def test_served_family_type_respects_versions_and_fixed_slugs(monkeypatch):
     from scrud_django.core import urls as core_urls
 
-    public.type_family(PREFIX)
-    store_type(
-        PREFIX + "fc-a",
-        "fc-a",
-        1,
-        {"type": "object"},
-        {"@context": {}},
-        using="default",
+    # The slugs noted below are forgotten after the test.
+    monkeypatch.setattr(
+        core_urls,
+        "_fixed_slugs",
+        {key: set(slugs) for key, slugs in core_urls._fixed_slugs.items()},
     )
-    store_type(
-        "https://fam-core.test/other/fc-b",
-        "fc-b",
-        1,
-        {"type": "object"},
-        {"@context": {}},
-        using="default",
+    public.type_family(PREFIX)
+    store_defined_type(PREFIX + "fc-a", "fc-a", {"type": "object"}, {"@context": {}})
+    store_defined_type(
+        "https://fam-core.test/other/fc-b", "fc-b", {"type": "object"}, {"@context": {}}
     )
     assert families.served_family_type("fc-a", label=None) is not None
     assert families.served_family_type("fc-b", label=None) is None
-    store_type(
-        PREFIX + "fc-fixed",
-        "fc-fixed",
-        1,
-        {"type": "object"},
-        {"@context": {}},
-        using="default",
+    store_defined_type(
+        PREFIX + "fc-fixed", "fc-fixed", {"type": "object"}, {"@context": {}}
     )
     assert families.served_family_type("fc-fixed", label=None) is not None
     core_urls.note_fixed_slugs("fam-core-api", ["fc-fixed"])
     assert families.served_family_type("fc-fixed", label=None) is None
+
+
+@pytest.mark.django_db
+def test_a_type_row_with_no_definition_is_not_served():
+    """R10: only definitions under a family are served (spec Goal 4); a
+    row a server wrote under a family's prefix, with no ``TypeDefinition``,
+    is not."""
+    public.type_family(PREFIX)
+    store_type(
+        PREFIX + "fc-bare",
+        "fc-bare",
+        1,
+        {"type": "object"},
+        {"@context": {}},
+        using="default",
+    )
+    assert families.served_family_type("fc-bare", label=None) is None
+    assert families.served_family_type("fc-bare", label="v1") is None
+    assert families.served_family_types(label=None) == []
+    with pytest.raises(LookupError):
+        slug_for(PREFIX + "fc-bare", label="v1")
+
+
+@pytest.mark.django_db
+def test_a_code_claimed_iri_under_a_family_is_not_served(monkeypatch):
+    """The code-declared type wins (spec section 2): a stored definition of
+    an IRI code claims is not served by the family router."""
+    from scrud_django import registration
+
+    isolate_representations(monkeypatch)
+    public.type_family(PREFIX)
+    iri = PREFIX + "fc-claimed"
+    store_defined_type(iri, "fc-claimed", {"type": "object"}, {"@context": {}})
+    assert families.served_family_type("fc-claimed", label=None) is not None
+    registration.json_resource_type_spec(
+        iri, "fc-claimed", schema_func=lambda: {"type": "object"}
+    ).register()
+    assert registration.code_claimed(iri)
+    assert families.served_family_type("fc-claimed", label=None) is None
+    assert families.served_family_type("fc-claimed", label="v1") is None
+
+
+@pytest.mark.django_db
+def test_the_slug_matches_exactly():
+    """A slug matches its type's alone, whatever the column's collation (a
+    MySQL or MariaDB default ignores case)."""
+    public.type_family(PREFIX)
+    store_defined_type(
+        PREFIX + "fc-case", "fc-case", {"type": "object"}, {"@context": {}}
+    )
+    assert families.served_family_type("fc-case", label=None) is not None
+    assert families.served_family_type("FC-CASE", label=None) is None
+    assert families.served_family_type("fc-Case", label=None) is None
 
 
 @pytest.mark.django_db

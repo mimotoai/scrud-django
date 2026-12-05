@@ -15,7 +15,11 @@ from scrud_django.models import ResourceType
 from scrud_django.registration import store_type, type_db
 
 from .factories import user_with
-from .fixtures import isolate_code_families  # noqa: F401
+from .fixtures import (  # noqa: F401
+    isolate_code_families,
+    isolate_representations,
+    store_defined_type,
+)
 from .steps import PlainClient
 
 # As `tests.family_urls` declares its code type (not imported here: its
@@ -95,8 +99,14 @@ def define(client, base="/api/", type_uri=THING, slug=SLUG, **extra):
 
 
 def store(type_uri, slug):
+    """A type stored under `type_uri` with its definition (served everywhere
+    its family is)."""
+    return store_defined_type(type_uri, slug, SCHEMA, CONTEXT)
+
+
+def store_bare(type_uri, slug):
     """A type row stored under `type_uri` with no definition (served
-    everywhere its family is, R2)."""
+    nowhere, R10)."""
     return store_type(type_uri, slug, 1, SCHEMA, CONTEXT, using=type_db())
 
 
@@ -277,6 +287,43 @@ def test_a_type_outside_any_family_is_not_served():
     # Under the family, a type stored alike is served.
     store(PREFIX + "Stored", "family-t6-stored")
     assert resolve("/api/family-t6-stored/").url_name == "family-list"
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_type_row_under_a_family_with_no_definition_is_not_served():
+    """R10 (spec Goal 4): only definitions under a family are served; a
+    type row a server stored under a family's prefix, with no
+    ``TypeDefinition``, is not."""
+    store_bare(PREFIX + "Bare", "family-t6-bare")
+    client = logged_in(PREFIX + "Bare")
+    assert client.get("/api/family-t6-bare/").status_code == 404
+    for path in ("/api/family-t6-bare/", "/api/family-t6-bare/1/"):
+        with pytest.raises(Resolver404):
+            resolve(path)
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_code_claimed_iri_under_a_family_is_not_served_by_the_family_router(
+    monkeypatch,
+):
+    """The code-declared type wins (spec section 2): once code claims the
+    IRI of a type defined under a family (a DRF registration, say, which
+    notes no fixed slug of the ninja API), the family router no longer
+    serves it."""
+    from scrud_django import registration
+
+    isolate_representations(monkeypatch)
+    claimed = PREFIX + "Claimed"
+    store(claimed, "family-t6-claimed")
+    assert resolve("/api/family-t6-claimed/").url_name == "family-list"
+    registration.json_resource_type_spec(
+        claimed, "family-t6-claimed", schema_func=lambda: SCHEMA
+    ).register()
+    for path in ("/api/family-t6-claimed/", "/api/family-t6-claimed/1/"):
+        with pytest.raises(Resolver404):
+            resolve(path)
 
 
 @pytest.mark.django_db
