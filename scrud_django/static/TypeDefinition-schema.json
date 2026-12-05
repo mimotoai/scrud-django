@@ -1,0 +1,42 @@
+{
+  "$id": "http://api.openteams.com/json-schema/TypeDefinition",
+  "$schema": "http://json-schema.org/draft-04/schema",
+  "title": "Type Definition",
+  "description": "A resource type defined through the API: its IRI, slug, JSON Schema and JSON-LD context, served under the type family its IRI falls under. The server numbers its revisions.",
+  "type": "object",
+  "properties": {
+    "rbac_context": {
+      "type": "string",
+      "description": "String identifier for an access control context for role-based access control."
+    },
+    "type_uri": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "The type's IRI, under exactly one type family; fixed once created."
+    },
+    "slug": {
+      "type": "string",
+      "description": "The first path segment of the type's routes; fixed once created."
+    },
+    "schema": {
+      "type": "object",
+      "description": "The JSON Schema of the type's resources; its $refs point inside it."
+    },
+    "context": {
+      "type": "object",
+      "description": "The JSON-LD context of the type's resources."
+    },
+    "revision": {
+      "type": "integer",
+      "description": "Assigned by the server: 1 on create, one more on each write that changes the schema or the context."
+    },
+    "served": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "enum": ["latest"] },
+      "default": { "*": "latest" },
+      "description": "The revision each API version label (\"*\": any other, an unversioned API included) serves; \"latest\" only, for now."
+    }
+  },
+  "required": ["type_uri", "slug", "schema", "context"],
+  "additionalProperties": false
+}

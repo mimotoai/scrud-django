@@ -28,9 +28,16 @@ def type_family(prefix: str, *, options: TypeOptions = TypeOptions()) -> None:  
 
 def family_type_specs() -> list[TypeSpec]:
     """The `TypeSpec`s of the built-in family types (the ``TypeFamily``
-    resource type), each with its write hooks
-    (`scrud_django.core.type_families`): what every ninja ``api()`` serves
-    and ``scrud_django.drf.urls`` registers. Built afresh on each call."""
+    and ``TypeDefinition`` resource types), each with its write hooks
+    (`scrud_django.core.type_families`, `scrud_django.core.type_definitions`):
+    what every ninja ``api()`` serves and ``scrud_django.drf.urls``
+    registers. Built afresh on each call."""
+    from scrud_django.core.type_definitions import (
+        after_definition_destroy,
+        after_definition_write,
+        before_definition_destroy,
+        prepare_definition_write,
+    )
     from scrud_django.core.type_families import (
         before_family_destroy,
         prepare_family_write,
@@ -49,5 +56,20 @@ def family_type_specs() -> list[TypeSpec]:
             ),
             schema_func=lambda: _static_document("TypeFamily-schema.json"),
             context_func=lambda: _static_document("TypeFamily-ld.json"),
-        )
+        ),
+        json_resource_type_spec(
+            TYPE_DEFINITION_TYPE_URI,
+            TYPE_DEFINITION_SLUG,
+            revision="1",
+            options=TypeOptions(
+                prepare_write=prepare_definition_write,
+                after_write=after_definition_write,
+                before_destroy=before_definition_destroy,
+                after_destroy=after_definition_destroy,
+                # The viewset adds no authorization beyond the hooks.
+                ui_authorization="core",
+            ),
+            schema_func=lambda: _static_document("TypeDefinition-schema.json"),
+            context_func=lambda: _static_document("TypeDefinition-ld.json"),
+        ),
     ]

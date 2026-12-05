@@ -15,6 +15,7 @@ from scrud_django import registration, ui
 from scrud_django import services as service_catalog
 from scrud_django.core import documents, transitions
 from scrud_django.core import types as core_types
+from scrud_django.core import urls as core_urls
 from scrud_django.core import versions as core_versions
 from scrud_django.core.urls import note_api_routes, note_fixed_slugs
 from scrud_django.core.versions import (
@@ -23,7 +24,7 @@ from scrud_django.core.versions import (
     register_version,
 )
 from scrud_django.families import family_type_specs
-from scrud_django.ninja import computed, entry, errors, negotiation, routers, services
+from scrud_django.ninja import computed, entry, errors, negotiation, services
 from scrud_django.ninja import routers as router_kinds
 from scrud_django.ninja import versions as ninja_versions
 from scrud_django.ninja.versions import (
@@ -45,23 +46,13 @@ from scrud_django.registration import TypeSpec, built_in_type_specs
 #: (``scoped_rbac.ninja.api.router``).
 SCOPED_RBAC_ROUTES = "scoped-rbac-"
 
-#: The slugs no type may have: the first path segment of the routes that are
-#: not a type's: the service catalog (``services/``), scoped-rbac's
-#: (``roles/``, ``role-assignments/``, ``user-rbac-policy/``, and its HSR
-#: route ``_hsr/``), the collection documents' (`routers.COLLECTION_ROUTES`)
-#: and an API version's own documents' (``type-documents/``,
-#: `routers.type_documents_router`).
-RESERVED_SLUGS = frozenset(
-    {
-        "services",
-        "roles",
-        "role-assignments",
-        "user-rbac-policy",
-        "_hsr",
-        *routers.COLLECTION_ROUTES,
-        routers.TYPE_DOCUMENTS,
-    }
-)
+#: The slugs no type may have (`scrud_django.core.urls.RESERVED_SLUGS`): the
+#: first path segment of the routes that are not a type's: the service
+#: catalog (``services/``), scoped-rbac's (``roles/``, ``role-assignments/``,
+#: ``user-rbac-policy/``, and its HSR route ``_hsr/``), the collection
+#: documents' (`routers.COLLECTION_ROUTES`) and an API version's own
+#: documents' (``type-documents/``, `routers.type_documents_router`).
+RESERVED_SLUGS = core_urls.RESERVED_SLUGS
 
 
 def _check_specs(specs: Sequence[object]) -> None:

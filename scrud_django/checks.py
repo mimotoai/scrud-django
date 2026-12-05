@@ -951,6 +951,21 @@ def _property_types(schema):
     return {path: _json_type(kinds) for path, kinds in found.items()}
 
 
+def schema_rbac_context_placement(schema) -> dict:
+    """The ``rbac_context`` placements of the JSON Schema `schema`, as
+    ``scrud_django.E018`` compares them (`_property_types`: ``{dotted
+    path: JSON type}``); ``ValueError`` when a local ``$ref`` in it
+    resolves to nothing, or it cannot be read otherwise."""
+    try:
+        return _property_types(schema)
+    except _UnreadableSchema as error:
+        raise ValueError(str(error)) from error
+    except Exception as error:  # a backstop, as `_placement`'s
+        raise ValueError(
+            f"reading it raised {type(error).__name__}: {error}"
+        ) from error
+
+
 def _rbac_contexts(schema, root, path, seen):
     """``(dotted path, _json_types)`` for each ``rbac_context`` property
     of `schema`, under the property path `path`, `seen` the local

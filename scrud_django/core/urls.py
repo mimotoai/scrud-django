@@ -29,6 +29,27 @@ logger = logging.getLogger("scrud_django.urls")
 _api_routes: dict[str | None, dict[str, None]] = {}
 _api_routes_lock = threading.Lock()
 
+#: The slugs no type may have: the first path segment of the routes of a
+#: scrud API that are not a type's: the service catalog (``services/``),
+#: scoped-rbac's (``roles/``, ``role-assignments/``, ``user-rbac-policy/``,
+#: and its HSR route ``_hsr/``), the collection documents' (the ninja
+#: front end's ``routers.COLLECTION_ROUTES``) and an API version's own
+#: documents' (``type-documents/``, ``routers.type_documents_router``).
+#: Public as ``scrud_django.ninja.api.RESERVED_SLUGS``; kept here so that
+#: the core refuses them too (a ``TypeDefinition``'s slug).
+RESERVED_SLUGS = frozenset(
+    {
+        "services",
+        "roles",
+        "role-assignments",
+        "user-rbac-policy",
+        "_hsr",
+        "collections-json-schema",
+        "collections-json-ld",
+        "type-documents",
+    }
+)
+
 # The first path segments code-declared routes serve (type slugs, own-model
 # router prefixes, scrud's own routes), by API (its URL namespace, ``None``
 # when it has none).

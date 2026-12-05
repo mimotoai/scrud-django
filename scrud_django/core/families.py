@@ -164,22 +164,39 @@ def serves(family: Family, label: str | None) -> bool:
     return family.versions is None or (label is not None and label in family.versions)
 
 
+def definition_for(type_uri: str, *, using: str | None = None):
+    """The stored ``TypeDefinition`` resource defining `type_uri` (the
+    lowest key, should there be several), ``None`` for none (or no such
+    type yet). The database finds the candidates by their content's
+    ``type_uri``; each is compared here too, since MariaDB compares a JSON
+    string under the column's collation, which may ignore case."""
+    from scrud_django.models import Resource, ResourceType
+    from scrud_django.rows import unsorted
+
+    types = ResourceType.objects.using(_types_db(using))
+    definition_type = types.filter(type_uri=TYPE_DEFINITION_TYPE_URI).first()
+    if definition_type is None:
+        return None
+    resources = Resource.objects.using(_resources_db(using))
+    candidates = unsorted(
+        resources.filter(resource_type=definition_type, content__type_uri=type_uri)
+    )
+    exact = [
+        candidate
+        for candidate in candidates
+        if isinstance(candidate.content, dict)
+        and candidate.content.get("type_uri") == type_uri
+    ]
+    return min(exact, key=lambda candidate: candidate.pk, default=None)
+
+
 def _served_map(row, using) -> dict:
     """The ``served`` map of the stored definition of the type `row`:
     `SERVED_EVERYWHERE` when there is no definition (or no such type yet)."""
-    from scrud_django.models import Resource, ResourceType
-
-    types = ResourceType.objects.using(_types_db(using))
-    resources = Resource.objects.using(_resources_db(using))
-    definition_type = types.filter(type_uri=TYPE_DEFINITION_TYPE_URI).first()
-    if definition_type is None:
-        return SERVED_EVERYWHERE
-    for resource in resources.filter(resource_type=definition_type).order_by("pk"):
-        content = resource.content
-        if isinstance(content, dict) and content.get("type_uri") == row.type_uri:
-            served = content.get("served")
-            return served if isinstance(served, dict) else SERVED_EVERYWHERE
-    return SERVED_EVERYWHERE
+    definition = definition_for(row.type_uri, using=using)
+    content = None if definition is None else definition.content
+    served = content.get("served") if isinstance(content, dict) else None
+    return served if isinstance(served, dict) else SERVED_EVERYWHERE
 
 
 def served_family_type(slug: str, *, label: str | None, using: str | None = None):
