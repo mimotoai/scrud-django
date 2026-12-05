@@ -905,3 +905,31 @@ def test_lists_ignore_the_paging_parameters_by_default():
     ) == create_list_validators(
         post, rtype, requirement=requirement, ignored=ignored_list_parameters()
     )
+
+
+@pytest.mark.django_db
+def test_shown_rows_applies_the_types_list_rows(monkeypatch):
+    """`shown_rows` is the type's ``list_rows`` of the rows given (`html` as
+    given), else those rows themselves: `listed_rows`' step after
+    `readable_queryset`."""
+    from scrud_django.core import lists
+    from scrud_django.core.types import TypeOptions
+
+    rtype = get_resource_type_for("partner-profiles")
+    rows = Resource.objects.filter(resource_type=rtype)
+    calls = []
+
+    def list_rows(request, resource_type, queryset, *, html):
+        calls.append((resource_type, queryset, html))
+        return queryset.none()
+
+    request = RequestFactory().get("/")
+    monkeypatch.setattr(
+        lists, "type_options", lambda iri: TypeOptions(list_rows=list_rows)
+    )
+    shown = lists.shown_rows(request, rtype, rows, html=True)
+    assert list(shown) == []
+    assert calls == [(rtype, rows, True)]
+
+    monkeypatch.setattr(lists, "type_options", lambda iri: TypeOptions())
+    assert lists.shown_rows(request, rtype, rows) is rows

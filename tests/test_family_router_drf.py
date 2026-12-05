@@ -287,6 +287,52 @@ def test_code_family_hooks_run():
     assert calls == [("before_destroy", slug, key)]
 
 
+@pytest.mark.django_db
+@override_settings(ROOT_URLCONF="tests.family_drf_and_ninja_urls")
+@pytest.mark.parametrize("mount", ["/drf/", "/ninja/"])
+def test_prepare_write_may_return_another_body(mount):
+    """A code family's ``prepare_write`` is given a copy of the body and
+    returns the body validated and saved (`TypeOptions`): one returning a
+    new ``dict`` is a 201 (and a 200) on DRF's family routes as on ninja's,
+    the body saved and answered its own, the copy it was given left as the
+    request sent it."""
+    prefix = "https://family-drf-prepared.test/types/"
+    given = []
+
+    def prepare_write(request, resource_type, body, *, instance, using):
+        given.append(dict(body))
+        return {**body, "prepared": "create" if instance is None else "update"}
+
+    public.type_family(prefix, options=TypeOptions(prepare_write=prepare_write))
+    slug = "family-drf-prepared"
+    client = logged_in(prefix + "Thing")
+    define(
+        client,
+        base=mount,
+        type_uri=prefix + "Thing",
+        slug=slug,
+        schema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "prepared": {"enum": ["create", "update"]},
+            },
+            "required": ["prepared"],
+        },
+    )
+    created = client.post(f"{mount}{slug}/", {"name": "a"}, format="json")
+    assert created.status_code == 201, created.content
+    assert created.json() == {"name": "a", "prepared": "create"}
+    item = created["Location"]
+    assert client.get(item).json() == {"name": "a", "prepared": "create"}
+    replaced = client.put(
+        item, {"name": "b"}, format="json", HTTP_IF_MATCH=created["ETag"]
+    )
+    assert replaced.status_code == 200, replaced.content
+    assert replaced.json() == {"name": "b", "prepared": "update"}
+    assert given == [{"name": "a"}, {"name": "b"}]
+
+
 # --- describe mode and route marks -------------------------------------------
 
 

@@ -352,6 +352,15 @@ def listed_rows(
     `create_list_validators` (a POST's, never as HTML) read the list
     through it."""
     queryset = readable_queryset(request, resource_type, requirement, using=using)
+    return shown_rows(request, resource_type, queryset, html=html)
+
+
+def shown_rows(request, resource_type, queryset, *, html: bool = False):
+    """The rows of `queryset` (those `request`'s user may list) the type's
+    ``TypeOptions.list_rows`` shows, when it has one (`html`: the list is
+    asked for as HTML), else `queryset` itself: `listed_rows`' step after
+    `readable_queryset`, which the DRF family routes' view takes after its
+    RBAC filter."""
     list_rows = type_options(resource_type.type_uri).list_rows
     if list_rows is not None:
         queryset = list_rows(request, resource_type, queryset, html=html)

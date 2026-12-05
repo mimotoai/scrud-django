@@ -16,23 +16,34 @@ import threading
 
 from django.http import Http404
 from django.urls import path
+from rest_framework import exceptions
+from scoped_rbac import access
 from scrudful.rest_framework import scrudful_viewset
 
+from scrud_django.core import lists as core_lists
+from scrud_django.core import resources as core_resources
 from scrud_django.core import urls as core_urls
+from scrud_django.core import writes as core_writes
 from scrud_django.core.families import register_family_converter
 from scrud_django.core.type_definitions import prepare_definition_write
 from scrud_django.core.type_families import prepare_family_write
 from scrud_django.core.types import mark_route
 from scrud_django.core.urls import FAMILY_ROUTES, FAMILY_TYPE_KWARG
 from scrud_django.core.writes import write_hooks
-from scrud_django.drf.ui import UIContentValidationMixin
+from scrud_django.drf.filters import ResourceContentFilter
+from scrud_django.drf.ui import UIContentValidationMixin, drf_access_errors
 from scrud_django.drf.views import ResourceViewSet
+from scrud_django.exceptions import MethodNotAllowedError
 from scrud_django.families import (
     TYPE_DEFINITION_TYPE_URI,
     TYPE_FAMILY_TYPE_URI,
     family_type_specs,
 )
-from scrud_django.registration import drf_only_authorization_of, resource_type_urls
+from scrud_django.registration import (
+    drf_only_authorization_of,
+    resource_type_urls,
+    write_db,
+)
 
 
 @scrudful_viewset
@@ -69,25 +80,43 @@ def family_resource_type_urls():
 
 
 @scrudful_viewset
-class FamilyResourceViewSet(UIContentValidationMixin, ResourceViewSet):
+class FamilyResourceViewSet(ResourceViewSet):
     """The view of the family routes (`family_urls`): a `ResourceViewSet`
     whose type is the one its path names (``type_slug``, a
     `scrud_django.core.families.FamilySlug`, which carries the type its
-    converter read), with the write hooks of the type's code family
-    (`scrud_django.core.writes.write_hooks`): its ``prepare_write`` runs
-    as a UI type's does on DRF (`UIContentValidationMixin`), the core's
-    save and delete run the others. Without a request (scrudful's describe
-    mode) it has no type."""
+    converter read), honouring its code family's hooks
+    (`scrud_django.core.types.TypeOptions`, `write_hooks`) where ninja's
+    family router does (`scrud_django.ninja.routers.type_operations`, through
+    the core), with the same answers:
+
+    - ``methods``: a method the type does not serve is refused 405 after the
+      request check (`check_permissions`): on the item route before the
+      lookup (`core.resources.load_for_read`'s point), on the list's POST
+      once its preconditions are evaluated (`core.writes.validate_write`'s);
+      DRF's ``MethodNotAllowed``, as the core's ``MethodNotAllowedError`` is
+      answered, without the view's ``Allow``. OPTIONS leaves it out of
+      ``Allow`` (`core.resources.served_methods`). The list's GET is served
+      whatever ``methods`` say, as on ninja's family router (follow-up
+      ``family-unserved-methods``);
+    - ``read_view``: an item's GET and HEAD answer, and their ETag, what it
+      gives (`core.resources.item_read`), as do a list's envelopes and ETag
+      (`core.lists.read_view`);
+    - ``list_rows`` (`core.lists.shown_rows`) and ``content_filter``
+      (``ResourceContentFilter``) narrow a list after its RBAC filter;
+    - ``prepare_write`` is given a copy of the body and its answer is the
+      body validated and saved (`core.writes.prepared_copy`), and
+      ``after_write``'s answer is the write's (`core.writes
+      .answered_content`); the core's save and delete run ``around_save``
+      and the destroy hooks; ``checks`` and ``object_checks`` are the view's
+      type hooks (`ResourceViewMixin.type_hooks`).
+
+    Without a request (scrudful's describe mode) it has no type."""
 
     # The path's ``type_slug``: a `scrud_django.core.families.FamilySlug`,
     # set by `dispatch`; ``None`` without a request.
     family_slug = None
-
-    @property
-    def prepare_write(self):
-        """The type's ``prepare_write`` (its code family's), ``None`` for
-        none."""
-        return write_hooks(self.get_resource_type()).prepare_write
+    # The resource as saved by the write being served (`save_checked`).
+    saved = None
 
     def dispatch(self, request, *args, **kwargs):
         """Take the path's ``type_slug`` (`family_slug`) as the view's type
@@ -106,6 +135,162 @@ class FamilyResourceViewSet(UIContentValidationMixin, ResourceViewSet):
         if resource_type is None:
             raise Http404("No ResourceType matches the given query.")
         return resource_type
+
+    # --- methods -------------------------------------------------------------
+
+    def is_item_route(self):
+        """Whether the view serves the item route (``family-detail``)."""
+        return self.lookup_url_kwarg in self.kwargs
+
+    def serves(self, method):
+        """Whether the type serves `method` on the view's route
+        (`core.resources.served_methods`: its ``TypeOptions.methods``)."""
+        served = core_resources.served_methods(
+            self.get_resource_type(), item=self.is_item_route()
+        )
+        return method in served
+
+    def check_permissions(self, request):
+        """`ResourceViewMixin.check_permissions`, then, as ninja's family
+        router refuses it, a method the type does not serve: on scrudful's
+        copy of an OPTIONS checking one method for ``Allow``
+        (``access.checks_allow``), refused before anything is asked, so that
+        ``Allow`` leaves it out; on the item route, refused 405 once the
+        request check passed (`refuse_unserved`), before the lookup. A method
+        the view does not route (PATCH) keeps DRF's own 405; the list's POST
+        is refused in `write_body`, once its preconditions are evaluated;
+        OPTIONS itself is always served."""
+        if (
+            request.method in self.allowed_methods
+            and access.checks_allow(request)
+            and not self.serves(request.method)
+        ):
+            self.permission_denied(request)
+        super().check_permissions(request)
+        if (
+            self.is_item_route()
+            and request.method in self.allowed_methods
+            and request.method != "OPTIONS"
+            and not access.checks_allow(request)
+        ):
+            # A HEAD is served where a GET is.
+            self.refuse_unserved("GET" if request.method == "HEAD" else request.method)
+
+    def refuse_unserved(self, method):
+        """Refuse `method` (405) when the type does not serve it
+        (`core.writes.refuse_unserved`), as ninja answers the core's
+        ``MethodNotAllowedError``: DRF's ``MethodNotAllowed``, through
+        scoped-rbac's handler, without the view's ``Allow``
+        (`finalize_response`)."""
+        try:
+            core_writes.refuse_unserved(self.get_resource_type(), method)
+        except MethodNotAllowedError as exc:
+            self._scrud_unserved = True
+            raise exceptions.MethodNotAllowed(exc.method) from exc
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        """DRF's, except that a refusal of a method the type does not serve
+        (`refuse_unserved`) has no ``Allow``, as ninja answers it (the
+        view's would list the method refused)."""
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if self.__dict__.get("_scrud_unserved") and response.has_header("Allow"):
+            del response["Allow"]
+        return response
+
+    # --- reads ---------------------------------------------------------------
+
+    def get_object(self):
+        """`ResourceViewMixin.get_object`; for a GET or HEAD, the item as
+        its reader gets it (`core.resources.item_read`: the type's
+        ``read_view``), its content and ETag, which the answer and its
+        validators are made of, as ninja's item load gives them."""
+        obj = super().get_object()
+        if self.request.method in ("GET", "HEAD"):
+            obj.content, obj.etag, _ = core_resources.item_read(
+                self.request, self.get_resource_type(), obj
+            )
+        return obj
+
+    def filter_queryset(self, queryset):
+        """`ResourceViewMixin`'s (the RBAC filter, the object checks); for a
+        list, then the rows the type's ``list_rows`` shows
+        (`core.lists.shown_rows`), then, when its ``content_filter`` is set,
+        filtered on the query parameters (``ResourceContentFilter``), as
+        ninja's `core.lists.list_queryset` lists them."""
+        queryset = super().filter_queryset(queryset)
+        if self._scrud_in_get_object or getattr(self, "action", None) != "list":
+            return queryset
+        resource_type = self.get_resource_type()
+        queryset = core_lists.shown_rows(
+            self.request, resource_type, queryset, html=False
+        )
+        if write_hooks(resource_type).content_filter:
+            queryset = ResourceContentFilter().filter_queryset(
+                self.request, queryset, self
+            )
+        return queryset
+
+    def list_page(self):
+        """The page of the list (`ListValidatorsMixin.list_page`), each item
+        as its reader gets it (`core.lists.read_view`: the type's
+        ``read_view``), once, so that the envelopes and the list's ETag are
+        made of what the reader gets."""
+        computed = "_scrud_list_page" in self.__dict__
+        page = super().list_page()
+        if not computed and page is not None:
+            resource_type = self.get_resource_type()
+            for obj in page:
+                obj.content, obj.etag = core_lists.read_view(
+                    self.request, resource_type, obj
+                )
+        return page
+
+    # --- writes --------------------------------------------------------------
+
+    def write_body(self, request, instance=None):
+        """The body a create or an update of `instance` validates and saves:
+        a create of a type that does not serve POST refused first
+        (`refuse_unserved`), then the body the type's ``prepare_write``
+        returns, given a copy (`core.writes.prepared_copy`), as ninja's
+        `core.writes.validate_write` prepares it. An
+        ``access.AccessError`` it raises is answered as DRF's
+        (`drf_access_errors`)."""
+        if instance is None:
+            self.refuse_unserved("POST")
+        with drf_access_errors(request):
+            return core_writes.prepared_copy(
+                request,
+                self.get_resource_type(),
+                request.data,
+                instance=instance,
+                using=self.locked_write_db or write_db(),
+            )
+
+    def save_checked(self, save, instance=None):
+        """`ResourceViewMixin.save_checked`, keeping the saved resource for
+        `answered`."""
+        self.saved = super().save_checked(save, instance=instance)
+        return self.saved
+
+    def create_resource(self, request):
+        return self.answered(super().create_resource(request), created=True)
+
+    def update(self, request, slug: str):
+        return self.answered(super().update(request, slug), created=False)
+
+    def answered(self, response, *, created):
+        """`response` to the write that saved `saved`, its body what the
+        type's ``after_write`` answered for it, when it did
+        (`core.writes.answered_content`), as ninja answers it."""
+        if core_writes.written_answer(self.saved) is not None:
+            response.data = core_writes.answered_content(
+                self.request,
+                self.get_resource_type(),
+                self.saved,
+                created=created,
+                using=self.locked_write_db or write_db(),
+            )
+        return response
 
 
 # The name `register_family_converter` gave DRF's family converter: one per
