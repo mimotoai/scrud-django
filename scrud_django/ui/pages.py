@@ -35,6 +35,7 @@ from django.core.paginator import InvalidPage
 from django.db import DatabaseError, transaction
 from django.http import Http404, HttpResponse
 from django.urls import (
+    NoReverseMatch,
     Resolver404,
     get_script_prefix,
     resolve,
@@ -72,7 +73,12 @@ from scrud_django.ui.branches.selection import (
     check_mount_access,
     in_mount,
 )
-from scrud_django.ui.conf import ui_route_name, ui_serving
+from scrud_django.ui.conf import (
+    ui_family_type,
+    ui_reverse,
+    ui_route_name,
+    ui_serving,
+)
 from scrud_django.ui.html import (
     CONTENT_TYPE,
     RENDER_FAILED_MESSAGE,
@@ -203,13 +209,22 @@ def route_views(slug: str) -> tuple | None:
     names = ("detail",) if is_computed(slug) else ("list", "detail")
     views = []
     for kind in names:
+        args = ["key"] if kind == "detail" else ()
         name = ui_route_name(slug, kind)
-        if name is None:
+        if name is not None:
+            url = reverse(name, args=args)
+        else:
+            # A type only a family serves in the bound version: the family
+            # router's route (`ui_reverse`), never another version's.
+            try:
+                url = ui_reverse(slug, kind, args=args)
+            except NoReverseMatch:
+                url = None
+        if url is None:
             if kind == names[0]:
                 return None
             views.append(None)
             continue
-        url = reverse(name, args=["key"] if kind == "detail" else ())
         views.append(_resolved_view(url))
     return tuple(views)
 
@@ -253,7 +268,7 @@ def _served(slug):
     if views is None or _refusal_of(slug, views) is not None:
         return None
     try:
-        resource_type = get_resource_type_for(slug)
+        resource_type = _registered_type(slug)
     except Http404:
         return None
     except DatabaseError as error:
@@ -265,6 +280,25 @@ def _served(slug):
         )
         return None
     return ServedSlug(slug, resource_type)
+
+
+def _registered_type(slug, using=None):
+    """The type `slug` names: a type only a family serves in the API version
+    the UI binds to is its row (`ui_family_type`; ``get_resource_type_for``
+    finds none in a version that registered no such slug), else
+    ``get_resource_type_for``'s. ``Http404`` for none."""
+    if _is_family_slug(slug):
+        found = ui_family_type(slug, using=using)
+        if found is None:
+            raise Http404("No family serves this type here.")
+        return found
+    return get_resource_type_for(slug, using=using)
+
+
+def _is_family_slug(slug) -> bool:
+    """Whether `slug` names a type only a family serves in the bound version:
+    its API has no route of the slug's own."""
+    return ui_route_name(slug, "list") is None and ui_route_name(slug, "detail") is None
 
 
 def is_computed(slug: str) -> bool:
@@ -336,7 +370,7 @@ def _page(request, slug, pk) -> HttpResponse:
     if method in SAFE_METHODS:
         resource_type = _type_of(slug)
     else:
-        resource_type = get_resource_type_for(slug, using=type_db())
+        resource_type = _registered_type(slug, using=type_db())
     allow = _allowed(resource_type, kind)
     if method not in allow:
         answer = _refused(MethodNotAllowedError(method), request, kind, allow)
@@ -392,7 +426,7 @@ def _kind(slug, pk) -> str:
 def _type_of(slug):
     """The type of `slug`: the one its `ServedSlug` carries, else read."""
     resource_type = getattr(slug, "resource_type", None)
-    return resource_type or get_resource_type_for(slug)
+    return resource_type or _registered_type(slug)
 
 
 def _read_answer(request, resource_type, slug, pk, kind, allow) -> _Answer:
