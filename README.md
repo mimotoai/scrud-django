@@ -774,9 +774,11 @@ type_family("https://example.com/types/", options=TypeOptions(...))
 
 A family is declared in code with `type_family(prefix, *, options=...)`, which
 raises `ValueError` for a prefix that is not an absolute IRI ending in `/` or
-`#`, or that equals, nests in or contains another code family's, or through a
-`TypeFamily` resource (`prefix`, and `versions`, the API version labels that
-serve it; absent, every API does). A prefix may be both: the code
+`#`, that equals, nests in or contains another code family's, or for `options`
+with a `compute` (a family serves stored JSON types, never computed ones). A
+family is also declared through a `TypeFamily` resource (`prefix`, and
+`versions`, the API version labels that serve it; absent, every API does). A
+prefix may be both: the code
 declaration supplies the options and the stored resource the versions. Families
 do not nest or overlap, and a family may not cover an IRI that code claims (a
 type of `api(types=...)`, a built-in type or an own-model router's document).
@@ -800,9 +802,11 @@ POST /api/type-definitions/
 After the second request `GET /api/notes/` lists the type's resources, and
 `POST`, `PUT`, `DELETE` and `OPTIONS` work on it, in every API that serves the
 family, as for a type written in code: the same documents, `Link` headers,
-ETags, grants and workflow. A definition's `type_uri` must be at most 200
-characters, under exactly one family, not claimed by code and not another
-definition's; its `slug` is one URL segment of letters, digits, hyphens and
+ETags, grants and workflow. Only a type a `TypeDefinition` defines is served:
+a `ResourceType` row stored under a family's prefix without a definition (one
+a server wrote itself) is not. A definition's `type_uri` must be at most 200
+characters, without whitespace, under exactly one family (and not its prefix
+itself), not claimed by code and not another definition's; its `slug` is one URL segment of letters, digits, hyphens and
 underscores, at most 255 characters (its column's length), not reserved for a
 route of scrud's own (nor for the UI's pages), not a slug a route declared in
 code serves, not another stored type's, and not one a later view of any API
@@ -827,18 +831,28 @@ serves the latest revision.
 A family's routes (`<slug>/` and `<slug>/<key>/`, route names `family-list`
 and `family-detail`, OpenAPI operation ids `family_list` to `family_destroy`)
 are one router per API, mounted after every other route, on a path converter
-that matches a slug only when a stored type of a family that API serves has it
-and no route of the API (or of the UI) fixes that slug. A path no family type
+that matches a slug only when a type defined under a family that API serves
+has it (exactly, whatever the database's collation), code has not claimed its
+IRI, and no route of the API (or of the UI) fixes that slug. A path no family type
 owns falls through to the rest of the URLconf, as if the router were absent. A
 family type's links (item `href`, `Location`, schema and context links, the
 services catalog) are built by `core.urls.type_reverse` within the version that
 served the request, so a link never leaves the version, and the services
 catalog lists the family types the requesting API serves. The UI serves a
 family type's pages in the version it is bound to, and embeds work on family
-routes. In a describe-mode hypermedia document a family route names no schema
+routes; the collection documents its list links to
+(`collections-json-schema/<slug>/`, `collections-json-ld/<slug>/`) answer in
+every API that serves it, versions included. In a describe-mode hypermedia document a family route names no schema
 or context link, as no type is known without a request (`docs/follow-ups.md`,
 `family-describe-links`). The DRF family router is not built yet
 (`family-drf-router`): on DRF the two built-in types are ordinary types.
+
+Family types are served only through Django's sync (WSGI) handler. Under ASGI
+Django resolves a path on the event loop, where the family lookups cannot read
+the database: there they answer as if no family existed (a family type's path
+is a 404, every other path answers as without families), and the first such
+lookup in the process logs a warning on the `scrud_django.urls` logger
+(`docs/follow-ups.md`, `family-asgi`).
 
 Writing a `TypeFamily` or a `TypeDefinition` is administrative, as writing a
 `WorkflowPolicy` is: grants on the type in a context alone decide it. Whoever
@@ -852,8 +866,9 @@ grants a new type's resources need are the ordinary ones, on the type's IRI.
 
 `manage.py check --database default` warns (`scrud_django.W012`) where a type
 IRI that code claims falls under the prefix of a stored family, naming both:
-the family was stored before the code claimed the IRI, and the router never
-serves it. Concurrent writes of families and definitions, and a stored-resource
+the family was stored before the code claimed the IRI. The code-declared type
+wins: the family router never serves that IRI, and a definition of it stays
+stored but is not served. Concurrent writes of families and definitions, and a stored-resource
 scan that races a resource written at the same time, can pass the checks
 together (`docs/follow-ups.md`, `family-write-races`).
 

@@ -36,15 +36,85 @@ resource written concurrently, which the new schema then rejects. Test: two
 threads POSTing definitions with one slug on PostgreSQL; both can answer 201
 today.
 
+The family router also reads its type (the path converter's
+`served_family_type`) before the write transaction, unlocked, so a concurrent
+revision or delete of the definition can leave the request acting on a stale
+row: after a revision it writes against the old schema's row; after a delete,
+a POST's resource names a type row that is gone, a foreign-key error (500).
+Test: delete the definition between the converter's read and the POST's
+write (a patched `served_family_type` that deletes it after reading); the
+POST answers 500 today.
+
 <a id="family-request-cost"></a>
 ## family-request-cost: family requests and pages make extra queries
 
 A family request reads its type, family and definition rows uncached, so a
 family type's list page makes about 39 queries against about 19 for a code
 type's, and the services catalog's family listing is N+1 (one definition
-lookup per type). To be measured in the checklist app (S8) before caching.
-Test: `assertNumQueries` on a family list page and on the catalog with N
-family types.
+lookup per type). Every definition or family write loads every definition
+under the family (`definitions_under`) to check it, so a write costs in
+proportion to the family's size. To be measured in the checklist app (S8)
+before caching. Test: `assertNumQueries` on a family list page, on the
+catalog with N family types and on a definition write in a family of N
+definitions.
+
+<a id="family-asgi"></a>
+## family-asgi: family types are served only through the sync (WSGI) handler
+
+Under ASGI Django resolves a path on the event loop, where the database
+cannot be read (`SynchronousOnlyOperation`). The family lookups
+(`core.families.database_guarded`: the family router's path converter, the
+UI's slug converter, the family fallbacks of `slug_for` and
+`type_options_for_slug`) then answer as without families and log one
+warning per process (`scrud_django.urls`): a family type's path is a 404
+under ASGI, and every other path answers as it would without families.
+Serving family types under ASGI needs the converter's lookup made without
+the database on the event loop (a cache of served slugs, say), which is not
+designed yet. Test: `tests/test_family_router.py::test_under_asgi_paths_answer_as_without_families`
+with a defined family type's path expecting 200.
+
+<a id="family-registries-never-forgotten"></a>
+## family-registries-never-forgotten: `_reset_version` forgets none of the family registries
+
+`scrud_django.ninja.api._reset_version` (tests only) forgets a version's
+registrations, but not what its builds recorded for families: the fixed
+slugs it noted (`core.urls._fixed_slugs`, by namespace), the family path
+converter each build registered (`ninja.families.register_family_converter`,
+one per build, process-wide in Django's converter registry) and the API noted
+to mount a family router (`core.urls._family_apis`). A label declared afresh
+keeps the earlier build's fixed slugs (refusing a definition slug only the
+old build served) and its family API entry (`shadowed_route` resolving in a
+namespace no longer routed). Test: build a version with a type `x`,
+`_reset_version` it, build it again without `x`; a definition with slug `x`
+is refused today.
+
+<a id="family-type-uri-collation"></a>
+## family-type-uri-collation: the type row a definition deletes is found by a collation-loose `type_uri` match
+
+`core.type_definitions._type_rows` finds a definition's type rows with
+`filter(type_uri=...)`. On MySQL and MariaDB the default collation ignores
+case (and trailing spaces), so the rows of another type whose IRI differs
+only in case match too; the delete of a definition with no resources
+(`after_definition_destroy`, `registration.delete_stored_type`) is the
+destructive path that would act on them, and the in-use check and stored
+resource scan read them too. Compare each row's `type_uri` exactly in
+Python, as `families.definition_for` does. Test, on MySQL: store a type
+`https://x.test/types/A` (code, say) and define `https://x.test/types/a`;
+deleting the definition deletes both rows today.
+
+<a id="family-later-routes-shadowed"></a>
+## family-later-routes-shadowed: a route added after a definition exists is shadowed by it
+
+A definition's slug is refused when its list path would shadow a later
+route (ruling R7, `core.type_definitions.shadowed_route`), but only at the
+definition's write, and only the list path and the item path with the key
+`"1"` are sampled: a route added to the URLconf afterwards (a deploy adding a
+view under the API's prefix), or one matching only other item keys or
+literal sub-paths, is shadowed by the family router without a word. Suggest
+a database check (`manage.py check --database`) running `shadowed_route`
+over every stored definition, warning for each shadowed route. Test: define
+a type `x`, then route a plain view at `<api>/x/`; the view is unreachable
+and no check reports it today.
 
 <a id="type-registration-alone"></a>
 ## type-registration-alone: a type-registration test fails when run alone
