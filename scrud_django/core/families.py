@@ -225,6 +225,33 @@ def served_family_type(slug: str, *, label: str | None, using: str | None = None
     return None
 
 
+def served_family_types(*, label: str | None, using: str | None = None) -> list:
+    """The ``ResourceType`` row (`served_family_type`) of each type an API
+    version `label` (``None``: unversioned) serves through its family
+    router, one per slug, in slug order. Uncached."""
+    from scrud_django.models import ResourceType
+
+    prefixes = tuple(
+        family.prefix for family in all_families(using=using) if serves(family, label)
+    )
+    if not prefixes:
+        return []
+    rows = ResourceType.objects.using(_types_db(using))
+    slugs = sorted(
+        {
+            slug
+            for slug, type_uri in rows.values_list("slug", "type_uri")
+            if type_uri.startswith(prefixes)
+        }
+    )
+    found = []
+    for slug in slugs:
+        row = served_family_type(slug, label=label, using=using)
+        if row is not None:
+            found.append(row)
+    return found
+
+
 # Set while a path is resolved as if no family router served it
 # (`ignoring_family_routes`).
 _ignoring_family_routes: contextvars.ContextVar[bool] = contextvars.ContextVar(
