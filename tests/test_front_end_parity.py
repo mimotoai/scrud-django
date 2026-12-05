@@ -3521,3 +3521,154 @@ def test_a_csrf_refusal_comes_before_a_versions_405_alike(method):
     assert drf.status == 403, drf
     assert "CSRF Failed" in drf.body, drf
     assert drf == ninja
+
+
+# A type defined through the API (a family type), served by each front end's
+# family routes: its row and definition stored (`store_defined_type`) under a
+# family declared in code, before the runs and outside them, as `serve_both`
+# registers the code types.
+
+FAMILY_PREFIX = "https://family-parity.test/types/"
+FAMILY_URI = FAMILY_PREFIX + "Thing"
+FAMILY_LIST_URI = collection_type_uri_for(FAMILY_URI)
+FAMILY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rbac_context": {"type": "string"},
+        "name": {"type": "string"},
+    },
+}
+FAMILY_CONTEXT = {"@context": {"name": "https://family-parity.test/terms/name"}}
+FAMILY = ItemType(
+    "family-parity-thing",
+    FAMILY_URI,
+    lambda context: {"name": "x", "rbac_context": context},
+    lambda context: {"name": "y", "rbac_context": context},
+)
+FAMILY_LIST = "{mount}" + f"{FAMILY.slug}/"
+FAMILY_GRANTS = {
+    f"http.{method}": [FAMILY_URI, FAMILY_LIST_URI]
+    for method in ("GET", "POST", "PUT", "DELETE")
+}
+
+
+@pytest.fixture
+def family_type(monkeypatch):
+    """`FAMILY`'s type, served by the family routes of both front ends: its
+    family declared in code (forgotten after the test), its row and
+    definition stored in the test's transaction."""
+    from scrud_django import families
+
+    from .fixtures import isolate_code_families, store_defined_type
+
+    isolate_code_families(monkeypatch)
+    families.type_family(FAMILY_PREFIX)
+    serve_both()
+    return store_defined_type(FAMILY_URI, FAMILY.slug, FAMILY_SCHEMA, FAMILY_CONTEXT)
+
+
+def _family_listing(client):
+    """Two of `FAMILY`'s resources in "a" (``f0``, ``f1``), with keys of
+    their own (a list's ETag hashes them), and a user granted every method
+    on the type and its list in "a"."""
+    keys = {}
+    for index in range(2):
+        stored = store(
+            FAMILY.slug, LIST_KEYS, {"name": f"f{index}", "rbac_context": "a"}
+        )
+        keys[f"f{index}"] = stored.pk
+    _user(client, (FAMILY_GRANTS, "a"))
+    return keys
+
+
+FAMILY_CASES = [
+    (Case("family-list", "GET", FAMILY_LIST, _family_listing), 200),
+    (Case("family-list-head", "HEAD", FAMILY_LIST, _family_listing), 200),
+    (Case("family-list-options", "OPTIONS", FAMILY_LIST, _family_listing), 204),
+    (
+        Case(
+            "family-create",
+            "POST",
+            FAMILY_LIST,
+            FAMILY.setup(FAMILY_GRANTS),
+            body=FAMILY.body("a"),
+        ),
+        201,
+    ),
+    (Case("family-get", "GET", FAMILY.path(), FAMILY.setup(FAMILY_GRANTS)), 200),
+    (Case("family-head", "HEAD", FAMILY.path(), FAMILY.setup(FAMILY_GRANTS)), 200),
+    (
+        Case("family-options", "OPTIONS", FAMILY.path(), FAMILY.setup(FAMILY_GRANTS)),
+        204,
+    ),
+    (
+        Case(
+            "family-put",
+            "PUT",
+            FAMILY.path(),
+            FAMILY.setup(FAMILY_GRANTS),
+            body=FAMILY.body("a"),
+            headers=_etag("item"),
+        ),
+        200,
+    ),
+    (
+        Case(
+            "family-delete",
+            "DELETE",
+            FAMILY.path(),
+            FAMILY.setup(FAMILY_GRANTS),
+            headers=_etag("item"),
+        ),
+        204,
+    ),
+    (
+        Case(
+            "family-get-missing",
+            "GET",
+            FAMILY.path("999999999"),
+            FAMILY.setup(FAMILY_GRANTS),
+        ),
+        404,
+    ),
+    (Case("family-get-no-roles", "GET", FAMILY.path(), FAMILY.setup()), 403),
+    (Case("family-list-no-roles", "GET", FAMILY_LIST, FAMILY.setup()), 403),
+    (
+        Case("family-get-anonymous", "GET", FAMILY.path(), FAMILY.setup(login=False)),
+        401,
+    ),
+    (
+        Case(
+            "family-create-anonymous",
+            "POST",
+            FAMILY_LIST,
+            FAMILY.setup(login=False),
+            body=FAMILY.body("a"),
+        ),
+        401,
+    ),
+    (
+        Case(
+            "family-get-xml",
+            "GET",
+            FAMILY.path(),
+            FAMILY.setup(FAMILY_GRANTS),
+            headers=XML,
+        ),
+        406,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [pytest.param(case, status, id=case.id) for case, status in FAMILY_CASES],
+)
+def test_family_routes_answer_alike(case, status, family_type):
+    for mount in MOUNTS.values():
+        for path in (f"{mount}{FAMILY.slug}/", f"{mount}{FAMILY.slug}/1/"):
+            assert resolve(path).url_name.startswith("family-"), path
+    drf, ninja = parity(case)
+
+    assert drf.status == status, drf
+    assert drf == ninja

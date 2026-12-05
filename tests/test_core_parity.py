@@ -1,8 +1,9 @@
 """A parity harness: the core facade (`scrud_django.core.resources`,
 `lists`, `writes`) against the DRF routes it mirrors, for each type of
 `TYPES` (a plain one, one with hooks, the workflow note of
-`tests.test_core_workflow` under its policy, and a ToDo under its default
-policy), each user of `users_for` and each place a resource is stored. The
+`tests.test_core_workflow` under its policy, a ToDo under its default
+policy, and a type defined through the API, served by DRF's family routes),
+each user of `users_for` and each place a resource is stored. The
 DRF views do not call the facade, so only a comparison like this one sees
 them drift apart.
 
@@ -33,7 +34,7 @@ from safetydance_django.test import *  # noqa: F403, F401
 from scoped_rbac import access
 from scoped_rbac.permissions import drf_error
 
-from scrud_django import collection_type_uri_for
+from scrud_django import collection_type_uri_for, families
 from scrud_django.core.lists import list_queryset, page_of, readable_queryset
 from scrud_django.core.requirements import (
     asks_grants,
@@ -51,6 +52,7 @@ from scrud_django.registration import (
     workflow_policy_resource_type,
 )
 
+from .fixtures import isolate_code_families, store_defined_type
 from .resource_types import (
     HOOKED_NOTE_TYPE_URI,
     WORKFLOW_NOTE_TYPE_URI,
@@ -77,6 +79,41 @@ class ParityType:
     uri: str
     content: Callable  # (context) -> stored content
     body: Callable  # (context) -> a valid PUT body
+    # Served by DRF's family routes (a type defined through the API), not
+    # routes of its own.
+    family: bool = False
+
+    def list_url(self):
+        """The path of the type's DRF list route."""
+        if self.family:
+            return reverse("family-list", kwargs={"type_slug": self.slug})
+        return reverse(f"{self.slug}-list")
+
+    def detail_url(self, pk):
+        """The path of the type's DRF item route for the key `pk`."""
+        if self.family:
+            return reverse("family-detail", kwargs={"type_slug": self.slug, "slug": pk})
+        return reverse(f"{self.slug}-detail", args=[pk])
+
+
+#: The family `FAMILY_TYPE` is defined under, declared in code by
+#: `registered_types`, and the schema and context its definition stores.
+FAMILY_PREFIX = "https://family-core-parity.test/types/"
+FAMILY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rbac_context": {"type": "string"},
+        "text": {"type": "string"},
+    },
+}
+FAMILY_CONTEXT = {"@context": {"text": "https://family-core-parity.test/terms/text"}}
+FAMILY_TYPE = ParityType(
+    "family-core-parity-things",
+    FAMILY_PREFIX + "Thing",
+    lambda context: {"text": "t", "rbac_context": context},
+    lambda context: {"text": "x", "rbac_context": context},
+    family=True,
+)
 
 
 TYPES = {
@@ -118,6 +155,8 @@ TYPES = {
             "rbac_context": context,
         },
     ),
+    # A type defined through the API, served by DRF's family routes.
+    FAMILY_TYPE.slug: FAMILY_TYPE,
 }
 TYPE_SLUGS = list(TYPES)
 USER_NAMES = [
@@ -136,13 +175,18 @@ USER_NAMES = [
 
 
 @pytest.fixture(autouse=True)
-def registered_types(db):
+def registered_types(db, monkeypatch):
     """The test types registered (rows and hooks), the workflow note's policy
-    stored, and the hooked types again afterwards."""
+    stored, `FAMILY_TYPE` defined (its family declared in code, forgotten
+    after the test; its row and definition stored), and the hooked types
+    again afterwards."""
     reverse("hooked-notes-list")
     hooked_resource_types()
     workflow_policy_resource_type()
     ResourceRegistration.register(dict(NOTE_POLICY), "workflow-policies")
+    isolate_code_families(monkeypatch)
+    families.type_family(FAMILY_PREFIX)
+    store_defined_type(FAMILY_TYPE.uri, FAMILY_TYPE.slug, FAMILY_SCHEMA, FAMILY_CONTEXT)
     yield
     hooked_resource_types()
 
@@ -252,7 +296,7 @@ def etag_header(resource):
 def drf_status(parity: ParityType, user, method, resource, *, body=None):
     """The DRF detail route's response for `method`, in a savepoint rolled
     back."""
-    url = reverse(f"{parity.slug}-detail", args=[resource.pk])
+    url = parity.detail_url(resource.pk)
     client = client_of(user)
     with transaction.atomic():
         if method == "GET":
@@ -358,7 +402,7 @@ def test_missing_item_read_parity(type_slug, user_name):
     parity = TYPES[type_slug]
     user = users_for(parity.uri)[user_name]
     missing = store(parity, "a").pk + 1000
-    url = reverse(f"{parity.slug}-detail", args=[missing])
+    url = parity.detail_url(missing)
     drf = drf_authz_status(client_of(user).get(url, HTTP_ACCEPT=JSON))
     facade = outcome_of(
         lambda: load_for_read(
@@ -416,7 +460,7 @@ def test_allow_parity(type_slug, user_name, stored_in):
 
 
 def list_response(parity, user):
-    return client_of(user).get(reverse(f"{parity.slug}-list"), HTTP_ACCEPT=JSON)
+    return client_of(user).get(parity.list_url(), HTTP_ACCEPT=JSON)
 
 
 def listed_pks(response):
@@ -475,9 +519,7 @@ def test_list_page_parity(type_slug, user_name):
     for where in STORED_IN * 2:
         store(parity, where)
     query = "page=2&page_size=2"
-    response = client_of(user).get(
-        f"{reverse(f'{parity.slug}-list')}?{query}", HTTP_ACCEPT=JSON
-    )
+    response = client_of(user).get(f"{parity.list_url()}?{query}", HTTP_ACCEPT=JSON)
     assert response.status_code == 200, response.content
     body = response.json()
     drf_pks = [entry["href"].rstrip("/").rsplit("/", 1)[1] for entry in body["content"]]
@@ -603,9 +645,7 @@ def test_create_parity(type_slug, user_name, body_context, request):
         facade = outcome_class(outcome_of(facade_post))
         transaction.set_rollback(True)
     with transaction.atomic():
-        response = client_of(user).post(
-            reverse(f"{parity.slug}-list"), body, format="json"
-        )
+        response = client_of(user).post(parity.list_url(), body, format="json")
         transaction.set_rollback(True)
     check_parity(
         request,
@@ -663,9 +703,7 @@ def test_non_object_body_parity(type_slug, user_name, method, request):
         transaction.set_rollback(True)
     if resource is None:
         with transaction.atomic():
-            response = client_of(user).post(
-                reverse(f"{parity.slug}-list"), body, format="json"
-            )
+            response = client_of(user).post(parity.list_url(), body, format="json")
             transaction.set_rollback(True)
     else:
         response = drf_status(parity, user, "PUT", resource, body=body)

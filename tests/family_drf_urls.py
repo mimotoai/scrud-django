@@ -3,9 +3,11 @@
 code-declared DRF type (``family-drf-parity``) that a family type defined
 alike is compared with, scrudful's HTTP Schema Resources; then, under
 ``/api/`` too and mounted after the family routes, a plain Django view
-(``plain/``) and a route named as the items of the family type
-``family-drf-thing`` would be (``foreign/<slug>/``), which is never that
-type's. Imports DRF: only DRF test modules may use it."""
+(``family-drf-plain/``: a slug of its own, as a slug any API in the
+process serves in code is refused to every definition) and a route named
+as the items of the family type ``family-drf-thing`` would be
+(``foreign/<slug>/``), which is never that type's. Imports DRF: only DRF
+test modules may use it."""
 
 import functools
 
@@ -55,6 +57,6 @@ urlpatterns = [
         ),
     ),
     path("api/", include(hsr_urls())),
-    path("api/plain/", plain),
+    path("api/family-drf-plain/", plain),
     path("api/foreign/<str:key>/", plain, name=f"{SLUG}-detail"),
 ]

@@ -4,6 +4,7 @@ code-declared DRF type does; every other path falls through to what the
 URLconf mounts after them."""
 
 import pytest
+from django.test import override_settings
 from django.urls import Resolver404, resolve, reverse
 
 from scrud_django import families as public
@@ -13,11 +14,13 @@ from .fixtures import (  # noqa: F401
     isolate_code_families,
     isolate_representations,
 )
+from .front_ends import split_links
 from .test_family_router import (
     answer,
     define,
     exchanges,
     logged_in,
+    put,
     store,
     store_bare,
 )
@@ -143,7 +146,7 @@ def test_other_paths_fall_through():
     assert client.get(f"/api/{SLUG}/").status_code == 200
     assert resolve(f"/api/{SLUG}/").url_name == "family-list"
     # The plain view mounted after them answers.
-    response = client.get("/api/plain/")
+    response = client.get("/api/family-drf-plain/")
     assert (response.status_code, response.json()) == (200, {"plain": "list"})
     # A slug that is no type is Django's 404: no pattern matches it.
     assert client.get("/api/nothing-here/").status_code == 404
@@ -204,7 +207,7 @@ def test_a_slug_shadowing_a_later_drf_route_is_refused():
         "/api/type-definitions/",
         dict(
             type_uri=THING,
-            slug="plain",
+            slug="family-drf-plain",
             schema={"type": "object"},
             context={"@context": {}},
         ),
@@ -213,9 +216,9 @@ def test_a_slug_shadowing_a_later_drf_route_is_refused():
     assert response.status_code == 400, response.content
     text = response.content.decode()
     assert "type-definition-invalid" in text, text
-    assert "/api/plain/" in text, text
+    assert "/api/family-drf-plain/" in text, text
     assert not ResourceType.objects.filter(type_uri=THING).exists()
-    assert client.get("/api/plain/").json() == {"plain": "list"}
+    assert client.get("/api/family-drf-plain/").json() == {"plain": "list"}
 
 
 # --- hooks -----------------------------------------------------------------
@@ -338,3 +341,198 @@ def test_a_fixed_route_mounted_after_the_family_routes_resolves_without_a_query(
         f"{PARITY_SLUG}-detail",
     )
     assert queries.captured_queries == []
+
+
+# --- refusals: fail closed as a code type does -----------------------------
+
+
+def refusals(client, list_url, item):
+    """The answers to every method on the type at `list_url` (its item
+    `item`), asked by `client`, who may not."""
+    return [
+        ("list", client.get(list_url)),
+        ("list head", client.head(list_url)),
+        ("create", client.post(list_url, {"name": "x"}, format="json")),
+        ("read", client.get(item)),
+        ("read head", client.head(item)),
+        ("replace", client.put(item, {"name": "x"}, format="json")),
+        ("destroy", client.delete(item)),
+    ]
+
+
+@pytest.mark.django_db
+@DRF_URLS
+def test_a_requester_without_grants_is_refused_as_on_a_code_type(parity):
+    """Fail closed: a user granted nothing on the type, and the anonymous
+    requester, are refused every method of a family type's routes (403,
+    401), as a code-declared DRF type's routes refuse them, alike."""
+    from .steps import PlainClient
+
+    writer = logged_in(THING, PARITY_URI)
+    defined(writer)
+    items = {}
+    for slug in (SLUG, PARITY_SLUG):
+        created = writer.post(f"/api/{slug}/", {"name": "first"}, format="json")
+        assert created.status_code == 201, created.content
+        items[slug] = created["Location"]
+    for requester, status in ((logged_in(), 403), (PlainClient(), 401)):
+        family_answers = refusals(requester, f"/api/{SLUG}/", items[SLUG])
+        code_answers = refusals(requester, f"/api/{PARITY_SLUG}/", items[PARITY_SLUG])
+        for (name, ours), (_, theirs) in zip(family_answers, code_answers, strict=True):
+            assert ours.status_code == status, (name, ours.status_code, ours.content)
+            assert answer(ours, SLUG, THING) == answer(
+                theirs, PARITY_SLUG, PARITY_URI
+            ), name
+    # Nothing was written.
+    assert writer.get(items[SLUG]).json() == {"name": "first"}
+
+
+# --- widening a definition -------------------------------------------------
+
+
+@pytest.mark.django_db
+@DRF_URLS
+def test_widening_served_may_not_shadow_a_later_drf_view():
+    """A definition DRF's (unversioned) API did not serve (``served`` names
+    ``fa1`` alone) may take the slug of the plain view mounted after DRF's
+    routes; widening its ``served`` to every API is refused (400, naming
+    the route), and the plain view keeps its path."""
+    client = logged_in()
+    created = defined(client, slug="family-drf-plain", served={"fa1": "latest"})
+    assert client.get("/api/family-drf-plain/").json() == {"plain": "list"}
+    response = put(client, created["Location"], served={"*": "latest"})
+    assert response.status_code == 400, response.content
+    text = response.content.decode()
+    assert "type-definition-invalid" in text and "/api/family-drf-plain/" in text, text
+    assert client.get(created["Location"]).json()["served"] == {"fa1": "latest"}
+    assert client.get("/api/family-drf-plain/").json() == {"plain": "list"}
+    # A change of served that shadows nothing is accepted.
+    response = put(
+        client, created["Location"], served={"fa1": "latest", "fa2": "latest"}
+    )
+    assert response.status_code == 200, response.content
+    assert client.get("/api/family-drf-plain/").json() == {"plain": "list"}
+
+
+# --- the services catalog --------------------------------------------------
+
+
+@pytest.mark.django_db
+@DRF_URLS
+def test_the_services_catalog_lists_family_types_on_drf(parity):
+    """DRF's ``services/`` lists a family type at its ``family-list`` route,
+    beside the code types it lists, and its ETag is the served catalog's
+    hash."""
+    from scrud_django import services
+
+    client = logged_in(THING)
+    defined(client)
+    response = client.get("/api/services/")
+    assert response.status_code == 200, response.content
+    catalog = response.json()
+    family_list = reverse("family-list", kwargs={"type_slug": SLUG})
+    assert catalog[THING] == f"http://testserver{family_list}", catalog
+    assert catalog[THING] == f"http://testserver/api/{SLUG}/"
+    assert catalog[PARITY_URI] == f"http://testserver/api/{PARITY_SLUG}/"
+    assert response["ETag"].strip('"') == services.etag_of(catalog)
+    assert client.get(catalog[THING]).status_code == 200
+
+
+# --- ASGI ------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@DRF_URLS
+def test_under_asgi_drf_paths_answer_as_without_families(monkeypatch, caplog):
+    """R11 on DRF's mount: under ASGI the family converter's database read
+    raises ``SynchronousOnlyOperation`` on the event loop, so it matches
+    nothing: an unknown path is Django's 404, a path the plain view after
+    DRF's routes owns reaches it, and a code type's route answers, as
+    without families; the converter logs a warning once per process."""
+    import logging
+
+    from asgiref.sync import async_to_sync
+    from django.test import AsyncClient
+
+    from scrud_django.core import families as core_families
+
+    monkeypatch.setattr(core_families, "_event_loop_warned", False)
+    client = AsyncClient(raise_request_exception=False)
+    with caplog.at_level(logging.WARNING, logger="scrud_django.urls"):
+        unknown = async_to_sync(client.get)("/api/no-such-drf-asgi/")
+        later = async_to_sync(client.get)("/api/family-drf-plain/")
+        foreign = async_to_sync(client.get)("/api/foreign/k2/")
+        again = async_to_sync(client.get)("/api/no-such-drf-asgi/1/")
+    assert unknown.status_code == 404, unknown.content
+    assert (later.status_code, later.json()) == (200, {"plain": "list"})
+    assert (foreign.status_code, foreign.json()) == (200, {"plain": "k2"})
+    assert again.status_code == 404, again.content
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "scrud_django.urls" and "event loop" in record.getMessage()
+    ]
+    assert len(warnings) == 1, warnings
+    assert warnings[0].levelno == logging.WARNING
+
+
+# --- both front ends in one project ----------------------------------------
+
+
+#: Each front end's mount in `tests.family_drf_and_ninja_urls`, and the
+#: namespace its routes resolve in.
+MIXED = {"/drf/": "", "/ninja/": "family-mixed"}
+
+
+def _link_targets(response):
+    return [link[1 : link.index(">")] for link in split_links(response.get("Link", ""))]
+
+
+def _assert_within(mount, urls):
+    """Every one of `urls` is under `mount` and resolves to a route of the
+    front end mounted there."""
+    base = f"http://testserver{mount}"
+    for url in urls:
+        assert url.startswith(base), (mount, url)
+        match = resolve(url.removeprefix("http://testserver").split("?")[0])
+        assert match.namespace == MIXED[mount], (mount, url, match.namespace)
+
+
+@pytest.mark.django_db
+@override_settings(ROOT_URLCONF="tests.family_drf_and_ninja_urls")
+@pytest.mark.parametrize("mount", sorted(MIXED))
+def test_each_front_end_links_within_itself(mount):
+    """DRF (un-namespaced, at ``/drf/``, its HTTP Schema Resources too) and
+    a ninja API (``family-mixed``, at ``/ninja/``) both serve a family
+    type: what a request through one links to (the definition's and the
+    created item's Location and Link, the list's hrefs and Link, the
+    item's Link, an OPTIONS' HSR) is under that front end's mount alone,
+    and resolves to its routes. ``override_settings`` (not the ``urls``
+    mark) sends ``setting_changed``, so scrudful forgets the HSRs built
+    here."""
+    (other,) = set(MIXED) - {mount}
+    client = logged_in(THING)
+    definition = define(client, base=mount, type_uri=THING, slug=SLUG)
+    created = client.post(f"{mount}{SLUG}/", {"name": "a"}, format="json")
+    assert created.status_code == 201, created.content
+    location = created["Location"]
+    assert location.startswith(f"http://testserver{mount}{SLUG}/"), location
+    listed = client.get(f"{mount}{SLUG}/")
+    assert listed.status_code == 200, listed.content
+    hrefs = [item["href"] for item in listed.json()["content"]]
+    assert hrefs == [location]
+    read = client.get(location)
+    assert read.status_code == 200, read.content
+    options = client.options(location)
+    links = [
+        target
+        for response in (definition, created, listed, read, options)
+        for target in _link_targets(response)
+    ]
+    assert links
+    _assert_within(mount, [definition["Location"], location, *hrefs, *links])
+    # The other front end serves the same item, and links under its own mount.
+    key = location.rstrip("/").rsplit("/", 1)[1]
+    there = client.get(f"{other}{SLUG}/{key}/")
+    assert there.status_code == 200, there.content
+    _assert_within(other, _link_targets(there))
