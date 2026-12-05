@@ -268,7 +268,7 @@ def render_collection(
     title = schema.get("title")
     context = {
         "children": children,
-        "count": envelope.get("count", len(children)),
+        "count": envelope.get("count", len(children)) if listed else None,
         "next": _pager_link(request, envelope.get("next")),
         "previous": _pager_link(request, envelope.get("previous")),
         "label": title if isinstance(title, str) else "",

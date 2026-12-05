@@ -534,7 +534,7 @@ def _read_list(request, resource_type, slug, pk, allow) -> _Answer:
     refusal = None
     try:
         resources.check_request(request, resource_type, requirement, list_route=True)
-    except Exception as exc:
+    except access.AccessDenied as exc:
         refusal = exc
     served = "GET" in resources.served_methods(resource_type, item=False)
     if refusal is not None or not served:
@@ -842,14 +842,15 @@ def _validators(etag, last_modified) -> dict:
 
 def _refused(exc, request, kind, allow) -> _Answer:
     """`exc` answered as the API answers it (`error_answer`: its status, its
-    problem as the notice's, its own headers; a 405 names the page's
-    methods in ``Allow``); any other exception is raised again."""
+    problem as the notice's, its own headers; a 405 that carries no ``Allow``
+    names the page's methods in it, one that does (the core's, from
+    `route_allow`) keeps it); any other exception is raised again."""
     answered = error_answer(exc, request)
     if answered is None:
         raise exc
     status, body, headers = answered
     headers = dict(headers)
-    if status == 405:
+    if status == 405 and "Allow" not in headers:
         headers["Allow"] = ", ".join(allow)
     return _Answer(status, body, kind, headers=headers)
 

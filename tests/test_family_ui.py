@@ -226,13 +226,16 @@ def test_a_stored_collection_wrapper_is_told_whether_the_page_lists(monkeypatch)
             )
         )
     )
-    make_component("intake-wrapper", "<p>listed={{ listed }}</p>{{ children|length }}")
+    make_component(
+        "intake-wrapper",
+        "<p>listed={{ listed }} count={{ count }}</p>{{ children|length }}",
+    )
     make_stylesheet("intake", [(collection_type_uri_for(THING), "intake-wrapper")])
     withheld = submitter.get(f"/{SLUG}/")
     assert withheld.status_code == 200, withheld.content
-    assert b"listed=False" in withheld.content
+    assert b"listed=False count=None" in withheld.content
     listed = lister.get(f"/{SLUG}/")
-    assert b"listed=True" in listed.content
+    assert b"listed=True count=1" in listed.content
 
 
 @pytest.mark.django_db
@@ -459,3 +462,134 @@ def test_the_pages_and_embeds_of_a_family_type_served_by_drf_render():
     assert api_url(SLUG, None) == f"/api/{SLUG}/"
     assert api_url(SLUG, pk) == f"/api/{SLUG}/{pk}/"
     assert logged_in().get(f"/{SLUG}/").status_code == 403
+
+
+def intake_family(prefix, slug, grants, options):
+    """As `intake`, for a family under `prefix` with `options`; answers a
+    client of a user holding `grants`, and the one that defined the type."""
+    from scrud_django.core.types import TypeOptions
+
+    public.type_family(prefix, options=TypeOptions(**options))
+    type_uri = prefix + "Thing"
+    client = logged_in(type_uri)
+    define(client, type_uri=type_uri, slug=slug)
+    created(client, slug=slug, name=MARKER)
+    spec = {
+        method: (
+            [type_uri, collection_type_uri_for(type_uri)]
+            if method == "http.GET"
+            else [type_uri]
+        )
+        for method in grants
+    }
+    other = PlainClient()
+    other.force_login(user_with((spec, "")))
+    return other, client
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_content_filter_query_never_reaches_the_withheld_page():
+    prefix = "https://family-t8-filtered.test/types/"
+    slug = "family-t8-filtered"
+    options = {"content_filter": True}
+    submitter, definer = intake_family(prefix, slug, ["http.POST"], options)
+    # The query a lister's page answers 400 (not a content key) ...
+    assert definer.get(f"/{slug}/?1=x").status_code == 400
+    # ... the withheld page does not read it.
+    bad = submitter.get(f"/{slug}/?1=x")
+    assert bad.status_code == 200, bad.content
+    assert MARKER.encode() not in bad.content
+    # A query that would filter the rows out (or in) changes nothing.
+    for query in ("?name=first", f"?name={MARKER}", "?nosuch=1"):
+        page = submitter.get(f"/{slug}/{query}")
+        assert page.status_code == 200, (query, page.content)
+        assert MARKER.encode() not in page.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_date_precondition_never_makes_the_withheld_page_a_304():
+    submitter = intake(logged_in(THING), ["http.POST"])
+    for date in ("Fri, 01 Jan 2100 00:00:00 GMT", "Mon, 01 Jan 1990 00:00:00 GMT"):
+        page = submitter.get(f"/{SLUG}/", HTTP_IF_MODIFIED_SINCE=date)
+        assert page.status_code == 200, (date, page.content)
+        assert MARKER.encode() not in page.content
+        assert "ETag" not in page.headers
+        assert "Last-Modified" not in page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_withheld_page_of_a_far_page_or_a_star_match_has_no_validators():
+    submitter = intake(logged_in(THING), ["http.POST"])
+    far = submitter.get(f"/{SLUG}/?page=99")
+    star = submitter.get(f"/{SLUG}/", HTTP_IF_NONE_MATCH="*")
+    for page in (far, star):
+        assert page.status_code == 200, page.content
+        assert "ETag" not in page.headers
+        assert "Last-Modified" not in page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_fault_of_the_list_check_is_not_a_withheld_page(monkeypatch):
+    """Only an access refusal withholds the rows: a requester who may list
+    and create, whose list check raises a database error, gets no 200 page
+    (the fault propagates as the page answers errors; an empty page would pass it off as no rows)."""
+    from django.db import DatabaseError
+
+    from scrud_django.core import resources
+
+    both = intake(logged_in(THING), ["http.GET", "http.POST"])
+    real = resources.check_request
+
+    def faulty(request, resource_type, requirement, **kwargs):
+        if kwargs.get("list_route") and request.method == "GET":
+            raise DatabaseError("boom")
+        return real(request, resource_type, requirement, **kwargs)
+
+    monkeypatch.setattr(resources, "check_request", faulty)
+    with pytest.raises(DatabaseError):
+        both.get(f"/{SLUG}/")
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405_of_a_list_page_keeps_the_cores_allow():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-put-allow.test/types/"
+    public.type_family(
+        prefix,
+        options=TypeOptions(methods=frozenset({"PUT", "DELETE", "OPTIONS"})),
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-put-allow")
+    api = client.get("/api/family-t8-put-allow/")
+    page = client.get("/family-t8-put-allow/")
+    assert api.status_code == page.status_code == 405
+    assert api.headers["Allow"] == "OPTIONS"
+    assert page.headers["Allow"] == "OPTIONS", page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405_of_an_item_page_that_serves_no_get_keeps_the_cores_allow():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-item-allow.test/types/"
+    slug = "family-t8-item-allow"
+    public.type_family(
+        prefix,
+        options=TypeOptions(methods=frozenset({"POST", "PUT", "DELETE", "OPTIONS"})),
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug=slug)
+    location = created(client, slug=slug)
+    pk = location.rstrip("/").rsplit("/", 1)[1]
+    api = client.get(f"/api/{slug}/{pk}/")
+    page = client.get(f"/{slug}/{pk}/")
+    assert api.status_code == page.status_code == 405, page.content
+    assert "GET" not in api.headers["Allow"]
+    assert page.headers["Allow"] == api.headers["Allow"], page.headers

@@ -52,6 +52,21 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     (`ui_resource_type_urls()`, `studio_computed_type_urls()`), then a call
     of `registration.register_role_services()`, leaving out
     `family_resource_type_urls()` and `family_urls()`.
+* **The UI's list page of every type, code types included, answers a
+  requester who may create but not list with a page of no rows (#59).** It
+  changes what three requesters get, for released types too:
+  * a requester who may create the type but not list it (POST in the list's
+    `Allow` for them) got 403 and now gets 200 with no rows, count, pager,
+    `ETag` or `Last-Modified`, so a type can work as an intake form;
+  * an anonymous visitor of a type that anonymous may create got 401 and now
+    gets 200 with no rows (an app that redirects a 401 to its sign-in page
+    no longer does for such types);
+  * a requester who may list but not create, on a type whose methods leave
+    out GET, got the rows the API refuses and now gets 405 (it is 200 with
+    no rows when they may create).
+  A stored `scrud:collection` wrapper's context gains `listed` (false on
+  that page) and its `count` is `None` there. Embeds of a list withhold the
+  rows the same way.
 * **`core.writes.refuse_unserved` (and `core.resources.refuse_unserved`)
   takes a required keyword `item`.** v0.18.0's
   `refuse_unserved(resource_type, method)` is now
