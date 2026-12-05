@@ -1730,6 +1730,18 @@ def code_claimed(type_iri: str) -> bool:
         )
 
 
+def claimed_iris() -> frozenset[str]:
+    """Every type IRI code has claimed (`code_claimed`)."""
+    with _REPRESENTATIONS_LOCK:
+        return frozenset(
+            {
+                *_BUILT_IN_SLUGS,
+                *_REPRESENTATIONS,
+                *(iri for _, iri in _ROUTER_DOCUMENTS),
+            }
+        )
+
+
 def _registrant(label: str | None, slug: str) -> str:
     if label is None:
         return f"an unversioned API (slug {slug!r})"

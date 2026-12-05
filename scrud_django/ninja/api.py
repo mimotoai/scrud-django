@@ -22,6 +22,7 @@ from scrud_django.core.versions import (
     ApiVersion,
     register_version,
 )
+from scrud_django.families import family_type_specs
 from scrud_django.ninja import computed, entry, errors, negotiation, routers, services
 from scrud_django.ninja import routers as router_kinds
 from scrud_django.ninja import versions as ninja_versions
@@ -444,6 +445,7 @@ def api(
     ninja_kwargs.setdefault("openapi_url", None)
     specs = [
         *built_in_type_specs(),
+        *family_type_specs(),
         *(ui_specs() if ui_types else ()),
         *declaration.types,
     ]

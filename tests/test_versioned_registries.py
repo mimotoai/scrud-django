@@ -67,6 +67,7 @@ from scrud_django.core.versions import (
     version_for_namespace,
     versions,
 )
+from scrud_django.families import TYPE_FAMILY_TYPE_URI
 from scrud_django.models import Resource, ResourceType
 from scrud_django.ninja.api import _reset_version
 from scrud_django.ninja.versions import ApiContext, representation_conflicts
@@ -809,11 +810,19 @@ def test_a_label_is_declared_once_until_reset(monkeypatch, governed):
             name: [key for key in getattr(types, name) if key[0] == label]
             for name in ("_VERSIONED_OPTIONS", "_VERSIONED_IRI_SLUGS")
         }
+        # The built-in TypeFamily type is served by every api(), with its
+        # hooks, beside the types declared.
+        family = (label, TYPE_FAMILY_TYPE_URI)
+        for name, found in keys.items():
+            assert family in found, name
+        keys = {name: [k for k in found if k != family] for name, found in keys.items()}
         assert keys == {
             "_VERSIONED_OPTIONS": [(label, FOLDER)],
             "_VERSIONED_IRI_SLUGS": [(label, FOLDER)],
         }, keys
-        assert [key for key in types._VERSIONED_SLUG_IRIS if key[0] == label] == [
+        slugs = [key for key in types._VERSIONED_SLUG_IRIS if key[0] == label]
+        assert (label, "type-families") in slugs
+        assert [key for key in slugs if key[1] != "type-families"] == [
             (label, "folders")
         ]
         assert TAG not in services.versioned[label]

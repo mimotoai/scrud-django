@@ -1,0 +1,14 @@
+{
+  "openteams": "http://api.openteams.com/json-ld/",
+  "@type": "http://api.openteams.com/json-ld/TypeFamily",
+  "rbac_context": {
+    "@id": "openteams:AccessControlContext"
+  },
+  "prefix": {
+    "@id": "openteams:TypeFamilyPrefix"
+  },
+  "versions": {
+    "@id": "openteams:TypeFamilyVersions",
+    "@container": "@set"
+  }
+}

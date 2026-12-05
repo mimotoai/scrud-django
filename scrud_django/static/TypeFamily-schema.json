@@ -1,0 +1,25 @@
+{
+  "$id": "http://api.openteams.com/json-schema/TypeFamily",
+  "$schema": "http://json-schema.org/draft-04/schema",
+  "title": "Type Family",
+  "description": "A family of resource types: the type IRIs under a prefix, whose definitions made through the API are served by the family router.",
+  "type": "object",
+  "properties": {
+    "rbac_context": {
+      "type": "string",
+      "description": "String identifier for an access control context for role-based access control."
+    },
+    "prefix": {
+      "type": "string",
+      "description": "An absolute IRI ending in '/' or '#': every type IRI that starts with it is in the family."
+    },
+    "versions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "uniqueItems": true,
+      "description": "The API version labels that serve the family; absent, every API serves it."
+    }
+  },
+  "required": ["prefix"],
+  "additionalProperties": false
+}
