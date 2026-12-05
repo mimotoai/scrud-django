@@ -91,14 +91,13 @@ class FamilyResourceViewSet(ResourceViewSet):
 
     - ``methods``: a method the type does not serve is refused 405 after the
       request check (`check_permissions`): on the item route before the
-      lookup (`core.resources.load_for_read`'s point), on the list's POST
-      once its preconditions are evaluated (`core.writes.validate_write`'s);
+      lookup (`core.resources.load_for_read`'s point), on the list's GET and
+      HEAD before it lists (`core.lists.readable_queryset`'s), on the list's
+      POST once its preconditions are evaluated (`core.writes.validate_write`'s);
       DRF's ``MethodNotAllowed``, as the core's ``MethodNotAllowedError`` is
       answered, with the route's ``Allow`` (`core.resources.route_allow`),
       not the view's. OPTIONS leaves it out of
-      ``Allow`` (`core.resources.served_methods`). The list's GET is served
-      whatever ``methods`` say, as on ninja's family router (follow-up
-      ``family-unserved-methods``);
+      ``Allow`` (`core.resources.served_methods`);
     - ``read_view``: an item's GET and HEAD answer, and their ETag, what it
       gives (`core.resources.item_read`), as do a list's envelopes and ETag
       (`core.lists.read_view`);
@@ -157,9 +156,10 @@ class FamilyResourceViewSet(ResourceViewSet):
         copy of an OPTIONS checking one method for ``Allow``
         (``access.checks_allow``), refused before anything is asked, so that
         ``Allow`` leaves it out; on the item route, refused 405 once the
-        request check passed (`refuse_unserved`), before the lookup. A method
-        the view does not route (PATCH) keeps DRF's own 405; the list's POST
-        is refused in `write_body`, once its preconditions are evaluated;
+        request check passed (`refuse_unserved`), before the lookup, as is the
+        list's GET or HEAD. A method the view does not route (PATCH) keeps
+        DRF's own 405; the list's POST is refused in `write_body`, once its
+        preconditions are evaluated;
         OPTIONS itself is always served."""
         if (
             request.method in self.allowed_methods
@@ -169,10 +169,10 @@ class FamilyResourceViewSet(ResourceViewSet):
             self.permission_denied(request)
         super().check_permissions(request)
         if (
-            self.is_item_route()
-            and request.method in self.allowed_methods
+            request.method in self.allowed_methods
             and request.method != "OPTIONS"
             and not access.checks_allow(request)
+            and (self.is_item_route() or request.method in ("GET", "HEAD"))
         ):
             # A HEAD is served where a GET is.
             self.refuse_unserved("GET" if request.method == "HEAD" else request.method)

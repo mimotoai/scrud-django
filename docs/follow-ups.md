@@ -88,30 +88,6 @@ the body as sent, answers a PUT 200 and lists PUT and DELETE in `Allow`,
 answers the stored content, and lists the rows `list_rows` hides,
 unfiltered.
 
-<a id="family-unserved-methods"></a>
-## family-unserved-methods: a family type's list GET is served whatever its `methods`, and its 405 has no `Allow`
-
-Both family routers (ninja's `type_operations(..., type_slug=True)`, which
-routes every method, and DRF's `FamilyResourceViewSet`, which answers as it
-does) refuse a method a code family's `TypeOptions.methods` leave out only
-where the core does: an item's GET, HEAD, PUT and DELETE in
-`core.resources.load_for_read`, a list's POST in `core.writes.validate_write`.
-Two gaps follow, alike on both front ends:
-
-- a list's GET (and HEAD) is never refused: a family whose `methods` are
-  `{"POST", "OPTIONS"}` lists its resources (200) while the list's OPTIONS
-  answers `Allow: POST, OPTIONS`; a code type's `type_router` routes no GET
-  then (405);
-- the 405 of an unserved method (`MethodNotAllowedError`, answered as DRF's
-  `MethodNotAllowed`) carries no `Allow`, which RFC 9110 (section 15.5.6)
-  requires of a 405; DRF's view drops its own (which would list the refused
-  method) to answer as ninja does.
-
-Test: a family whose `methods` are `{"POST", "OPTIONS"}`: its list's GET
-on either front end is 405 with `Allow: POST, OPTIONS`; and the hooked
-family's `hooked-delete` case (`tests/test_front_end_parity.py`) answers
-`Allow: GET, PUT, OPTIONS, HEAD` (the item route's served methods) on both.
-
 <a id="family-request-cost"></a>
 ## family-request-cost: family requests and pages make extra queries
 

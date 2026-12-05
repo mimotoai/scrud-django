@@ -3682,8 +3682,10 @@ def test_family_routes_answer_alike(case, status, family_type):
 
 HOOKED_PREFIX = "https://family-hooked.test/types/"
 READ_ONLY_PREFIX = "https://family-read-only.test/types/"
+UNSERVED_PREFIX = "https://family-unserved.test/types/"
 HOOKED_URI = HOOKED_PREFIX + "Thing"
 READ_ONLY_URI = READ_ONLY_PREFIX + "Thing"
+UNSERVED_URI = UNSERVED_PREFIX + "Thing"
 
 
 def _hooked_content(context, name="x"):
@@ -3702,6 +3704,12 @@ READ_ONLY = ItemType(
     _hooked_content,
     lambda context: {"name": "y", "secret": "t", "rbac_context": context},
 )
+UNSERVED = ItemType(
+    "family-unserved-thing",
+    UNSERVED_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
 
 
 def _grants(type_uri):
@@ -3714,6 +3722,7 @@ def _grants(type_uri):
 
 HOOKED_GRANTS = _grants(HOOKED_URI)
 READ_ONLY_GRANTS = _grants(READ_ONLY_URI)
+UNSERVED_GRANTS = _grants(UNSERVED_URI)
 
 
 def _refuses_forbidden(request, resource_type, body, context):
@@ -3793,7 +3802,7 @@ def test_the_hooked_families_set_every_field_a_family_may():
 
 @pytest.fixture
 def hooked_family_types(monkeypatch):
-    """`HOOKED`'s and `READ_ONLY`'s types, each under a code family whose
+    """`HOOKED`'s, `READ_ONLY`'s and `UNSERVED`'s types, each under a code family whose
     options set every field (`_hooked_options`), served by both front
     ends' family routes."""
     from scrud_django import families
@@ -3808,8 +3817,9 @@ def hooked_family_types(monkeypatch):
     families.type_family(
         READ_ONLY_PREFIX, options=_hooked_options({"GET", "HEAD", "OPTIONS"})
     )
+    families.type_family(UNSERVED_PREFIX, options=_hooked_options({"POST", "OPTIONS"}))
     serve_both()
-    for item_type in (HOOKED, READ_ONLY):
+    for item_type in (HOOKED, READ_ONLY, UNSERVED):
         store_defined_type(item_type.iri, item_type.slug, FAMILY_SCHEMA, FAMILY_CONTEXT)
 
 
@@ -4120,3 +4130,71 @@ def test_hooked_family_routes_answer_alike(case, status, hooked_family_types):
     if case.id in HOOKED_405_ALLOW:
         assert drf.headers.get("Allow") == HOOKED_405_ALLOW[case.id], drf
         assert ninja.headers.get("Allow") == HOOKED_405_ALLOW[case.id], ninja
+
+
+# A family whose ``methods`` are ``{"POST", "OPTIONS"}`` serves no list GET or
+# HEAD: the list's request check passes, then the method is refused 405 with
+# the route's ``Allow`` (`core.writes.refuse_unserved`), as the item route
+# refuses one, whatever the front end.
+
+UNSERVED_LIST = "{mount}" + f"{UNSERVED.slug}/"
+UNSERVED_LISTING = _hooked_listing(UNSERVED, UNSERVED_GRANTS)
+UNSERVED_ALLOW = "POST, OPTIONS"
+
+UNSERVED_CASES = [
+    (Case("unserved-list-get", "GET", UNSERVED_LIST, UNSERVED_LISTING), 405),
+    (Case("unserved-list-head", "HEAD", UNSERVED_LIST, UNSERVED_LISTING), 405),
+    (Case("unserved-list-options", "OPTIONS", UNSERVED_LIST, UNSERVED_LISTING), 204),
+    (
+        Case(
+            "unserved-list-create",
+            "POST",
+            UNSERVED_LIST,
+            _hooked_item(UNSERVED, UNSERVED_GRANTS),
+            body=_hooked_content("a", "c"),
+        ),
+        201,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [pytest.param(case, status, id=case.id) for case, status in UNSERVED_CASES],
+)
+def test_a_family_list_refuses_the_get_its_methods_leave_out(
+    case, status, hooked_family_types
+):
+    """A family whose ``methods`` are ``{"POST", "OPTIONS"}`` answers its
+    list's GET and HEAD 405 (``Allow: POST, OPTIONS``, a HEAD with no body),
+    its OPTIONS 204 with the same ``Allow``, and its POST 201, alike on both
+    front ends."""
+    drf, ninja = parity(case)
+
+    assert ninja.status == status, ninja
+    assert drf == ninja
+    if case.method != "POST":
+        assert drf.headers.get("Allow") == UNSERVED_ALLOW, drf
+        assert ninja.headers.get("Allow") == UNSERVED_ALLOW, ninja
+    if case.method == "HEAD":
+        assert not drf.body, drf
+        assert not ninja.body, ninja
+
+
+def test_a_family_list_get_without_the_list_grant_is_refused_as_on_a_serving_family(
+    hooked_family_types,
+):
+    """A requester with no roles gets the 403 a family serving GET gives
+    them (`HOOKED`'s list), not a 405: the request check precedes the
+    method's."""
+    served = parity(
+        Case("hooked-list-no-roles", "GET", HOOKED_LIST, _hooked_item(HOOKED))
+    )
+    unserved = parity(
+        Case("unserved-list-no-roles", "GET", UNSERVED_LIST, _hooked_item(UNSERVED))
+    )
+
+    for drf, ninja in (served, unserved):
+        assert drf == ninja
+    assert served[1].status == 403, served[1]
+    assert unserved[1].status == served[1].status, unserved[1]

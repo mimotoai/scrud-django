@@ -275,7 +275,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   DRF serves them too, through `scrud_django.drf.families.family_urls()` (the
   last route of `scrud_django.drf.urls`), applying a code family's
   `TypeOptions` hooks as ninja does (`ResourceViewMixin.write_body` is the
-  new step giving a create or update its body).
+  new step giving a create or update its body). A code family whose
+  `TypeOptions.methods` leave out GET refuses its list's GET and HEAD 405
+  (with the list's `Allow`) on both front ends, after the request check; the
+  UI's list page still serves them.
   `api(..., families=False)` leaves them out (`api(based_on=...)` carries
   the choice). New problem types: `type-definition-invalid`,
   `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).

@@ -61,6 +61,26 @@ def test_a_reader_without_grants_is_refused_by_the_core():
 
 @pytest.mark.django_db
 @FAMILY_URLS
+def test_the_list_page_of_a_family_that_serves_no_get_is_refused_by_the_page():
+    """The UI's list page serves GET and HEAD whatever the type's
+    ``methods`` (`ui.pages._allowed`), as before the API's list refused them:
+    a family whose ``methods`` are ``{"POST", "OPTIONS"}`` has its page, 200,
+    which sets no ``Allow``."""
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-post-only.test/types/"
+    public.type_family(
+        prefix, options=TypeOptions(methods=frozenset({"POST", "OPTIONS"}))
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-post-only")
+    page = client.get("/family-t8-post-only/")
+    assert page.status_code == 200, page.content
+    assert "Allow" not in page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
 def test_an_unknown_slug_is_no_ui_page():
     assert logged_in(THING).get("/family-t8-nothing/").status_code == 404
 
