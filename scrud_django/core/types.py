@@ -1447,13 +1447,14 @@ def _versioned_slug(type_iri: str, label: str | None) -> str | None:
     return _VERSIONED_IRI_SLUGS.get((label, type_iri))
 
 
-def slug_for(type_iri: str, *, label=SERVING) -> str:
+def slug_for(type_iri: str, *, label=SERVING, families: bool = True) -> str:
     """The slug of the type `type_iri` in `label` (by default the serving
     one): that version's when it registered the type; else its unversioned
     slug (of several, the first in sorted order that the version does not
-    register another type under); never another version's. Outside any
-    version, its unversioned slug alone. ``LookupError`` when none is
-    found."""
+    register another type under); never another version's; else, with
+    `families`, the slug of a stored type a family serves there
+    (`_family_slug`, which reads the database). Outside any version, its
+    unversioned slug alone. ``LookupError`` when none is found."""
     label = _label(label)
     slug = _versioned_slug(type_iri, label)
     if slug is not None:
@@ -1461,7 +1462,7 @@ def slug_for(type_iri: str, *, label=SERVING) -> str:
     for slug in sorted(_IRI_SLUGS.get(type_iri, ())):
         if label is None or _VERSIONED_SLUG_IRIS.get((label, slug)) is None:
             return slug
-    slug = _family_slug(type_iri, label)
+    slug = _family_slug(type_iri, label) if families else None
     if slug is not None:
         return slug
     where = (
@@ -1492,30 +1493,34 @@ def _family_slug(type_iri: str, label: str | None) -> str | None:
     return database_guarded(find, None)
 
 
-def route_name(resource_type, kind: str, *, label=SERVING) -> str:
+def route_name(
+    resource_type, kind: str, *, label=SERVING, families: bool = True
+) -> str:
     """The name of `resource_type`'s API route of `kind` (``"list"`` or
     ``"detail"``; ``ValueError`` for another) in `label` (by default the
     serving one): ``<slug>-<kind>``, with the slug the type is served under
     there (`served_slug`, which raises ``LookupError`` for a type the
-    version does not serve)."""
+    version does not serve; without `families`, for one only a family
+    serves there, whose routes are the family router's)."""
     if kind not in ROUTE_KINDS:
         raise ValueError(f"route_name: the kind {kind!r} is not one of {ROUTE_KINDS}.")
-    return f"{served_slug(resource_type, label=label)}-{kind}"
+    return f"{served_slug(resource_type, label=label, families=families)}-{kind}"
 
 
-def served_slug(resource_type, *, label=SERVING) -> str:
+def served_slug(resource_type, *, label=SERVING, families: bool = True) -> str:
     """The slug `resource_type` is served under in `label` (by default the
     serving one). In a version: its `slug_for` (the version's slug, else an
-    unversioned one), or a built-in type's own slug; ``LookupError`` when
-    the version serves the type under none (the row's slug, the first
-    registration's, may be another version's, or another type's in this
-    one). Outside any version, the row's own (``resource_type.slug``, as
-    before versions: nothing but the slug is read of it)."""
+    unversioned one, else, with `families`, a family's), or a built-in
+    type's own slug; ``LookupError`` when the version serves the type under
+    none (the row's slug, the first registration's, may be another
+    version's, or another type's in this one). Outside any version, the
+    row's own (``resource_type.slug``, as before versions: nothing but the
+    slug is read of it)."""
     label = _label(label)
     if label is None:
         return resource_type.slug
     try:
-        return slug_for(resource_type.type_uri, label=label)
+        return slug_for(resource_type.type_uri, label=label, families=families)
     except LookupError:
         if _built_in_slug(resource_type.type_uri) is not None:
             return resource_type.slug

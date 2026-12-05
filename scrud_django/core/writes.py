@@ -79,10 +79,9 @@ from scrud_django.core.types import (
     HookLeaf,
     TypeOptions,
     ensure_hooks_loaded,
-    route_name,
     type_options,
 )
-from scrud_django.core.urls import absolute_reverse
+from scrud_django.core.urls import type_reverse
 from scrud_django.core.workflow import (
     Create,
     Update,
@@ -1186,10 +1185,8 @@ def create_answer(
         content = answered_content(
             request, resource_type, obj, created=True, using=using
         )
-    # The serving version's detail route (`route_name`).
-    location = absolute_reverse(
-        route_name(resource_type, "detail"), args=[obj.pk], request=request
-    )
+    # The serving version's detail route (`type_reverse`).
+    location = type_reverse(resource_type, "detail", key=obj.pk, request=request)
     return WriteAnswer(
         201,
         content,

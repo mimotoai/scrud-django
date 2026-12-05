@@ -113,7 +113,6 @@ def store_thing(row, content):
     )
 
 
-@pytest.mark.xfail(strict=True, reason="the family router arrives in Task 6")
 @pytest.mark.django_db
 @pytest.mark.parametrize("front_end", ["ninja"], indirect=True)
 def test_a_definition_creates_a_type_served_at_once(front_end):

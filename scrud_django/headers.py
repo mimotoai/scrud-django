@@ -1,19 +1,20 @@
 from scrudful.utils import join_links, link_content
 
-from scrud_django.core.urls import absolute_reverse
+from scrud_django.core.urls import type_reverse
 
 
 def get_schema_uri_for(resource_type, request, namespace=None):
     """The URL of `resource_type`'s JSON Schema: its stored document's
-    detail route (`absolute_reverse`, within `namespace` first when there is
+    detail route (`type_reverse`, within `namespace` first when there is
     no request resolved under one), else the URI it names, else ``None``."""
     uri = None
     # prefer a local version to a remote version
     if resource_type.schema:
         schema = resource_type.schema
-        uri = absolute_reverse(
-            schema.resource_type.route_name_detail(),
-            args=[schema.id],
+        uri = type_reverse(
+            schema.resource_type,
+            "detail",
+            key=schema.id,
             request=request,
             namespace=namespace,
         )
@@ -24,15 +25,16 @@ def get_schema_uri_for(resource_type, request, namespace=None):
 
 def get_context_uri_for(resource_type, request, namespace=None):
     """The URL of `resource_type`'s JSON-LD context: its stored document's
-    detail route (`absolute_reverse`, within `namespace` first when there is
+    detail route (`type_reverse`, within `namespace` first when there is
     no request resolved under one), else the URI it names, else ``None``."""
     uri = None
     # prefer a local version to a remote version
     if resource_type.context:
         context = resource_type.context
-        uri = absolute_reverse(
-            context.resource_type.route_name_detail(),
-            args=[context.id],
+        uri = type_reverse(
+            context.resource_type,
+            "detail",
+            key=context.id,
             request=request,
             namespace=namespace,
         )

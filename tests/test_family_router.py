@@ -1,0 +1,425 @@
+"""The family router (ninja): a type defined through the API is served by
+every API that serves its family, at once, and answers as a code-declared
+type does; every other path falls through to what the URLconf mounts after
+the API."""
+
+import json
+import re
+
+import pytest
+from django.test import Client
+from django.urls import NoReverseMatch, Resolver404, resolve, reverse
+
+from scrud_django import collection_type_uri_for
+from scrud_django import families as public
+from scrud_django.registration import store_type, type_db
+
+from .factories import user_with
+from .fixtures import isolate_code_families  # noqa: F401
+
+# As `tests.family_urls` declares its code type (not imported here: its
+# import builds the API, which reads the database).
+PARITY_URI = "tests://FamilyT6Parity"
+PARITY_SLUG = "family-t6-parity"
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rbac_context": {"type": "string"},
+        "name": {"type": "string"},
+    },
+}
+CONTEXT = {"@context": {"name": "https://family-t6.test/terms/name"}}
+
+PREFIX = "https://family-t6.test/types/"
+THING = PREFIX + "Thing"
+SLUG = "family-t6-thing"
+FAMILY_URLS = pytest.mark.urls("tests.family_urls")
+VERSIONED_URLS = pytest.mark.urls("tests.family_versioned_urls")
+OFF_URLS = pytest.mark.urls("tests.family_off_urls")
+
+#: The operation ids of the family router (Global Constraints).
+FAMILY_OPERATIONS = {
+    "family_list",
+    "family_create",
+    "family_retrieve",
+    "family_replace",
+    "family_destroy",
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch):
+    isolate_code_families(monkeypatch)
+    public.type_family(PREFIX)
+
+
+@pytest.fixture
+def parity():
+    """`tests.family_urls`' code-declared type, its row stored: the first
+    test to import the URLconf stored it, and that test's rollback removed
+    it."""
+    from .family_urls import PARITY
+
+    PARITY.register()
+
+
+def user(*type_uris):
+    """A user who may read and write `type_uris` (their lists too),
+    definitions and families."""
+    granted = [
+        public.TYPE_DEFINITION_TYPE_URI,
+        public.TYPE_FAMILY_TYPE_URI,
+        *type_uris,
+        *(collection_type_uri_for(type_uri) for type_uri in type_uris),
+    ]
+    grants = {
+        method: granted
+        for method in ("http.GET", "http.POST", "http.PUT", "http.DELETE")
+    }
+    return user_with((grants, ""))
+
+
+class JsonClient(Client):
+    """A test client writing JSON bodies (``format="json"``, as DRF's
+    ``APIClient`` takes it): the module runs without DRF too."""
+
+    def _json(self, method, path, data, **extra):
+        extra.pop("format", None)
+        return getattr(super(), method)(
+            path, json.dumps(data), content_type="application/json", **extra
+        )
+
+    def post(self, path, data=None, **extra):
+        return self._json("post", path, data, **extra)
+
+    def put(self, path, data=None, **extra):
+        return self._json("put", path, data, **extra)
+
+    def patch(self, path, data=None, **extra):
+        return self._json("patch", path, data, **extra)
+
+
+def logged_in(*type_uris):
+    client = JsonClient()
+    client.force_login(user(*type_uris))
+    return client
+
+
+def define(client, base="/api/", type_uri=THING, slug=SLUG, **extra):
+    body = dict(type_uri=type_uri, slug=slug, schema=SCHEMA, context=CONTEXT)
+    body.update(extra)
+    response = client.post(f"{base}type-definitions/", body, format="json")
+    assert response.status_code == 201, response.content
+    return response
+
+
+def store(type_uri, slug):
+    """A type row stored under `type_uri` with no definition (served
+    everywhere its family is, R2)."""
+    return store_type(type_uri, slug, 1, SCHEMA, CONTEXT, using=type_db())
+
+
+def family(client, prefix, base="/api/", **extra):
+    response = client.post(
+        f"{base}type-families/", dict(prefix=prefix, **extra), format="json"
+    )
+    assert response.status_code == 201, response.content
+    return response
+
+
+# --- answers as a code-declared type's -------------------------------------
+
+
+def exchanges(client, list_url):
+    """The answers to one run of every method on the type at `list_url`."""
+    answers = []
+    created = client.post(list_url, {"name": "first"}, format="json")
+    assert created.status_code == 201, created.content
+    item = created["Location"]
+    answers.append(("create", created))
+    answers.append(("list", client.get(list_url)))
+    answers.append(("list head", client.head(list_url)))
+    answers.append(("list options", client.options(list_url)))
+    read = client.get(item)
+    answers.append(("read", read))
+    answers.append(("read head", client.head(item)))
+    answers.append(("item options", client.options(item)))
+    answers.append(("patch", client.patch(item, {"name": "x"}, format="json")))
+    replaced = client.put(
+        item, {"name": "second"}, format="json", HTTP_IF_MATCH=read["ETag"]
+    )
+    answers.append(("replace", replaced))
+    answers.append(("destroy", client.delete(item, HTTP_IF_MATCH=replaced["ETag"])))
+    answers.append(("gone", client.get(item)))
+    answers.append(("no such page", client.get(f"{list_url}?page=9")))
+    return answers
+
+
+# An item's ETag (a uuid's hex) or a list's (a SHA-256), quoted or not.
+ETAG = re.compile(r"\b[0-9a-f]{32}(?:[0-9a-f]{32})?\b")
+HTTP_DATE = re.compile(r"\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT")
+
+
+def normalized(text, slug, type_uri):
+    """`text` without what differs between two types answering alike:
+    their slug and IRI, keys, ETags, dates and the HTTP Schema Resource
+    route (a type router's, under its slug; the family router's, at the
+    API's root)."""
+    text = re.sub(r"/api/(?:[-\w]+/)?_hsr/[^>\"]*", "/api/_hsr/HSR", text)
+    text = text.replace(type_uri, "TYPE").replace(slug, "SLUG")
+    text = ETAG.sub("ETAG", text)
+    text = HTTP_DATE.sub("DATE", text)
+    return re.sub(r"/\d+/", "/N/", text)
+
+
+def answer(response, slug, type_uri):
+    headers = {
+        name: normalized(value, slug, type_uri)
+        for name, value in response.headers.items()
+        if name != "Content-Length"
+    }
+    body = response.content.decode()
+    if body and "json" in response.get("Content-Type", ""):
+        body = json.dumps(json.loads(body), sort_keys=True)
+    return response.status_code, headers, normalized(body, slug, type_uri)
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_family_type_is_listed_created_read_replaced_and_deleted(parity):
+    client = logged_in(THING, PARITY_URI)
+    define(client)
+    family_answers = exchanges(client, f"/api/{SLUG}/")
+    code_answers = exchanges(client, f"/api/{PARITY_SLUG}/")
+    assert [name for name, _ in family_answers] == [name for name, _ in code_answers]
+    for (name, ours), (_, theirs) in zip(family_answers, code_answers, strict=True):
+        assert answer(ours, SLUG, THING) == answer(theirs, PARITY_SLUG, PARITY_URI), (
+            name
+        )
+    statuses = [response.status_code for _, response in family_answers]
+    assert statuses == [201, 200, 200, 204, 200, 200, 204, 405, 200, 204, 404, 404]
+    # The links name the family type's own routes and documents.
+    created = family_answers[0][1]
+    assert created["Location"].startswith(f"http://testserver/api/{SLUG}/")
+    assert "/api/json-schema/" in created["Link"], created["Link"]
+    listed = family_answers[1][1].json()
+    assert listed["count"] == 1
+    assert listed["content"][0]["href"] == created["Location"]
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_conditional_requests_on_a_family_type():
+    client = logged_in(THING)
+    define(client)
+    created = client.post(f"/api/{SLUG}/", {"name": "first"}, format="json")
+    item = created["Location"]
+    etag = created["ETag"]
+    assert client.get(item, HTTP_IF_NONE_MATCH=etag).status_code == 304
+    stale = client.put(
+        item, {"name": "x"}, format="json", HTTP_IF_MATCH='"not-the-etag"'
+    )
+    assert stale.status_code == 412, stale.content
+    listed = client.get(f"/api/{SLUG}/")
+    again = client.get(f"/api/{SLUG}/", HTTP_IF_NONE_MATCH=listed["ETag"])
+    assert again.status_code == 304
+    assert client.get(item).json() == {"name": "first"}
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_family_routes_http_schema_resources_name_no_type():
+    """What scrudful's describe mode loses for family types: the family
+    router's HTTP Schema Resources are built without a request, so they
+    name no type's schema or context (a type router's name its own); each
+    response's Links still name its type's documents."""
+    client = logged_in(THING)
+    define(client)
+    for path, hsr in (
+        (f"/api/{SLUG}/", "/api/_hsr/type_slug"),
+        (f"/api/{SLUG}/1/", "/api/_hsr/type_slug.slug"),
+    ):
+        response = client.options(path)
+        assert f"<http://testserver{hsr}>" in response["Link"], response["Link"]
+    listed = client.get("/api/_hsr/type_slug")
+    assert listed.status_code == 200
+    document = listed.json()
+    assert "content" not in document["get"]["responses"]["200"]
+    assert "requestBody" not in document["post"]
+    created = client.post(f"/api/{SLUG}/", {"name": "a"}, format="json")
+    assert "/api/json-schema/" in created["Link"]
+    assert (
+        f"/api/collections-json-schema/{SLUG}/" in client.get(f"/api/{SLUG}/")["Link"]
+    )
+    for document in ("collections-json-schema", "collections-json-ld"):
+        response = client.get(f"/api/{document}/{SLUG}/")
+        assert response.status_code == 200, (document, response.content)
+
+
+# --- every other path falls through ------------------------------------------
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_paths_that_are_not_family_types_fall_through(parity):
+    client = logged_in(THING, PARITY_URI)
+    define(client)
+    # A family type is served, so the family router's patterns are tried.
+    assert client.get(f"/api/{SLUG}/").status_code == 200
+    # The own API and the plain view mounted after the scrud API answer.
+    response = client.get("/api/family-t6-own/")
+    assert (response.status_code, response.json()) == (200, {"own": "list"})
+    response = client.get("/api/family-t6-own/k1/")
+    assert (response.status_code, response.json()) == (200, {"own": "k1"})
+    response = client.get("/api/family-t6-plain/k2/")
+    assert (response.status_code, response.json()) == (200, {"plain": "k2"})
+    # A slug that is no type is Django's 404: no pattern matches it.
+    assert client.get("/api/no-such-t6/").status_code == 404
+    assert client.get("/api/no-such-t6/1/").status_code == 404
+    for path in ("/api/no-such-t6/", "/api/no-such-t6/1/"):
+        with pytest.raises(Resolver404):
+            resolve(path)
+    # The UI's page of a code type still renders.
+    page = client.get(f"/{PARITY_SLUG}/", HTTP_ACCEPT="text/html")
+    assert page.status_code == 200, page.content
+    assert resolve(f"/{PARITY_SLUG}/").url_name == "list"
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_type_outside_any_family_is_not_served():
+    store("https://nofamily-t6.test/types/Thing", "nofamily-t6-thing")
+    client = logged_in("https://nofamily-t6.test/types/Thing")
+    assert client.get("/api/nofamily-t6-thing/").status_code == 404
+    with pytest.raises(Resolver404):
+        resolve("/api/nofamily-t6-thing/")
+    # Under the family, a type stored alike is served.
+    store(PREFIX + "Stored", "family-t6-stored")
+    assert resolve("/api/family-t6-stored/").url_name == "family-list"
+
+
+@pytest.mark.django_db
+@OFF_URLS
+def test_families_false_serves_no_family_routes_and_no_family_types():
+    from .family_off_urls import API
+
+    store(PREFIX + "Off", "family-t6-off-thing")
+    client = logged_in(PREFIX + "Off")
+    assert client.get("/off/family-t6-off-thing/").status_code == 404
+    for slug in (public.TYPE_DEFINITION_SLUG, public.TYPE_FAMILY_SLUG):
+        assert client.get(f"/off/{slug}/").status_code == 404, slug
+    for name in ("family-list", "family-detail"):
+        with pytest.raises(NoReverseMatch):
+            reverse(f"family-t6-off:{name}", kwargs={"type_slug": "x", "slug": 1})
+    served = {spec.resource_type_uri for spec in API.scrud_specs}
+    assert public.TYPE_DEFINITION_TYPE_URI not in served
+    assert public.TYPE_FAMILY_TYPE_URI not in served
+
+
+# --- versions --------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@VERSIONED_URLS
+def test_versions():
+    limited = "https://family-t6-fa1.test/types/"
+    client = logged_in(limited + "A", PREFIX + "B")
+    # A family listing ["fa1"] is served by fa1 and not fa2.
+    family(client, limited, base="/fa1/", versions=["fa1"])
+    store(limited + "A", "family-t6-fa1-a")
+    assert client.get("/fa1/family-t6-fa1-a/").status_code == 200
+    assert client.get("/fx/fa2/family-t6-fa1-a/").status_code == 404
+    # A definition served {"fa2": "latest"} only by fa2.
+    define(
+        client,
+        base="/fa1/",
+        type_uri=PREFIX + "B",
+        slug="family-t6-fa2-b",
+        served={"fa2": "latest"},
+    )
+    assert client.get("/fx/fa2/family-t6-fa2-b/").status_code == 200
+    assert client.get("/fa1/family-t6-fa2-b/").status_code == 404
+    created = client.post("/fx/fa2/family-t6-fa2-b/", {"name": "b"}, format="json")
+    assert created.status_code == 201, created.content
+    # Its links stay in the serving version, under its outer namespace.
+    assert created["Location"].startswith(
+        "http://testserver/fx/fa2/family-t6-fa2-b/"
+    ), created["Location"]
+    listed = client.get("/fx/fa2/family-t6-fa2-b/").json()
+    assert listed["content"][0]["href"] == created["Location"]
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_family_listing_versions_is_not_served_by_an_unversioned_api():
+    limited = "https://family-t6-unv.test/types/"
+    client = logged_in(limited + "A")
+    family(client, limited, versions=["fa1"])
+    store(limited + "A", "family-t6-unv-a")
+    assert client.get("/api/family-t6-unv-a/").status_code == 404
+    with pytest.raises(Resolver404):
+        resolve("/api/family-t6-unv-a/")
+
+
+# --- OpenAPI ---------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_openapi_document_names_the_family_operations_once():
+    client = logged_in()
+    document = client.get("/api/openapi.json").json()
+    paths_of = {}
+    for path, item in document["paths"].items():
+        for method, operation in item.items():
+            if method != "head" and isinstance(operation, dict):
+                paths_of.setdefault(operation["operationId"], []).append(path)
+    assert FAMILY_OPERATIONS <= set(paths_of), sorted(paths_of)
+    assert {op: paths_of[op] for op in FAMILY_OPERATIONS} == {
+        "family_list": ["/api/{type_slug}/"],
+        "family_create": ["/api/{type_slug}/"],
+        "family_retrieve": ["/api/{type_slug}/{slug}/"],
+        "family_replace": ["/api/{type_slug}/{slug}/"],
+        "family_destroy": ["/api/{type_slug}/{slug}/"],
+    }
+    parameters = document["paths"]["/api/{type_slug}/{slug}/"]["get"]["parameters"]
+    assert {p["name"] for p in parameters if p["in"] == "path"} == {
+        "type_slug",
+        "slug",
+    }
+
+
+# --- links -----------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_type_reverse_gives_a_code_type_its_own_route_and_a_family_type_the_familys(
+    parity,
+):
+    from django.urls import get_resolver
+
+    from scrud_django.core.urls import absolute_reverse, type_reverse
+    from scrud_django.registration import get_resource_type_for
+
+    get_resolver().url_patterns  # noqa: B018
+    code = get_resource_type_for(PARITY_SLUG)
+    for kind, args in (("list", []), ("detail", [5])):
+        assert type_reverse(
+            code, kind, key=5, namespace="family-t6"
+        ) == absolute_reverse(f"{PARITY_SLUG}-{kind}", args=args, namespace="family-t6")
+    assert type_reverse(code, "detail", key=5, namespace="family-t6") == (
+        f"/api/{PARITY_SLUG}/5/"
+    )
+    family_type = store(THING, SLUG)
+    assert type_reverse(family_type, "list", namespace="family-t6") == f"/api/{SLUG}/"
+    assert (
+        type_reverse(family_type, "detail", key=5, namespace="family-t6")
+        == f"/api/{SLUG}/5/"
+    )
+    # Neither a route of its own nor a family's: as its own route's reverse.
+    stray = store("https://nofamily-t6.test/types/Stray", "nofamily-t6-stray")
+    with pytest.raises(NoReverseMatch):
+        type_reverse(stray, "detail", key=5, namespace="family-t6")
+    with pytest.raises(ValueError):
+        type_reverse(family_type, "item", namespace="family-t6")

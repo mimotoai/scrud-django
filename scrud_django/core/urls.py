@@ -527,3 +527,89 @@ def first_absolute_reverse(
         except NoReverseMatch as exc:
             error = exc
     raise error
+
+
+#: The route names of the family router (``scrud_django.ninja.families``),
+#: by kind: a family type's list (reversed with ``type_slug``) and its
+#: items' (with ``type_slug`` and the item's key, ``slug``).
+FAMILY_ROUTES = {"list": "family-list", "detail": "family-detail"}
+
+
+def type_reverse(
+    resource_type,
+    kind: Literal["list", "detail"],
+    *,
+    key=None,
+    request=None,
+    namespace=None,
+) -> str:
+    """The URL of `resource_type`'s API route of `kind` (absolute when given
+    a `request`; ``"detail"``: of its item `key`), as `absolute_reverse`
+    links: in the API serving `request` (else the one `namespace` names),
+    within an API version that version's alone.
+
+    The route is the type's own (``<slug>-<kind>``,
+    `scrud_django.core.types.route_name`: the slug the serving version
+    serves it under), as for every code-declared type, whose links are
+    exactly those its own route gives (its ``NoReverseMatch`` or
+    ``LookupError`` included). A type a family serves has none: its route
+    is the family router's (`FAMILY_ROUTES`, reversed with ``type_slug``
+    and, for an item, ``slug``), in the same API; ``NoReverseMatch``
+    (logged at ERROR on ``scrud_django.urls``) when that API routes none.
+    ``ValueError`` for another `kind`."""
+    from scrud_django.core.types import route_name
+
+    if kind not in ROUTE_KINDS:
+        raise ValueError(f"type_reverse: {kind!r} is not one of {ROUTE_KINDS}.")
+    args = [key] if kind == "detail" else []
+    try:
+        own = route_name(resource_type, kind, families=False)
+    except LookupError:
+        if not _family_type(resource_type, request):
+            raise
+    else:
+        try:
+            return absolute_reverse(
+                own, args=args, request=request, namespace=namespace
+            )
+        except NoReverseMatch:
+            if not _family_type(resource_type, request):
+                raise
+    kwargs = {"type_slug": resource_type.slug}
+    if kind == "detail":
+        kwargs["slug"] = key
+    try:
+        return absolute_reverse(
+            FAMILY_ROUTES[kind], kwargs=kwargs, request=request, namespace=namespace
+        )
+    except NoReverseMatch:
+        logger.error(
+            "The type %r (slug %r) has no route of its own and the API "
+            "serving the request routes no %r: its link cannot be reversed.",
+            resource_type.type_uri,
+            resource_type.slug,
+            FAMILY_ROUTES[kind],
+        )
+        raise
+
+
+def _family_type(resource_type, request) -> bool:
+    """Whether `resource_type` is a type a family serves: the type the
+    family route serving `request` resolved (its ``type_slug``, which
+    carries it), else one whose IRI falls under a family (code families
+    first: they read no database)."""
+    from scrud_django.core.families import (
+        code_family_for,
+        database_guarded,
+        family_for,
+    )
+
+    match = getattr(request, "resolver_match", None)
+    served = getattr(
+        getattr(match, "kwargs", {}).get("type_slug"), "resource_type", None
+    )
+    if served is not None and served.type_uri == resource_type.type_uri:
+        return True
+    if code_family_for(resource_type.type_uri) is not None:
+        return True
+    return database_guarded(family_for, None, resource_type.type_uri) is not None

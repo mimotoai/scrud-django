@@ -959,16 +959,20 @@ class StoredPolicyReference:
 
     def url(self, request=None):
         """The policy's detail URL (absolute given a `request`), on the API
-        serving `request`, as `core.urls.absolute_reverse` links: within the
+        serving `request`, as `core.urls.type_reverse` links: within the
         URL namespace it was resolved under (a ninja API's
         ``urls_namespace``) first, else by the route's global name (the DRF
         routes'); within an API version, that version's route alone.
         ``None`` when none reverses."""
-        from scrud_django.core.urls import absolute_reverse
+        from scrud_django.core.urls import type_reverse
 
-        name = self.resource.resource_type.route_name_detail()
         try:
-            return absolute_reverse(name, args=[self.resource.pk], request=request)
+            return type_reverse(
+                self.resource.resource_type,
+                "detail",
+                key=self.resource.pk,
+                request=request,
+            )
         except NoReverseMatch:
             return None
 
