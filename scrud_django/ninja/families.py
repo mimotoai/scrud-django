@@ -60,7 +60,13 @@ class FamilyTypeConverter:
     patterns are tried; so is every segment while a path is resolved
     ignoring the family routes
     (`scrud_django.core.families.ignoring_family_routes`). ``to_python``
-    gives a `FamilySlug`."""
+    gives a `FamilySlug`.
+
+    Under ASGI Django resolves a path on the event loop, where the database
+    cannot be read: every segment is then no match
+    (`scrud_django.core.families.database_guarded`), so the URLconf
+    answers as without families; family types are served only through the
+    sync (WSGI) handler."""
 
     regex = "[-a-zA-Z0-9_]+"
 

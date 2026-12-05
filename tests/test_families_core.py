@@ -234,3 +234,39 @@ def test_serving_family_type_reads_the_serving_versions_family_type(monkeypatch)
     monkeypatch.setattr(families, "served_family_type", broken)
     with serving_as("v1"):
         assert families.serving_family_type("fc-serving") is None
+
+
+@pytest.mark.django_db
+def test_a_lookup_on_the_event_loop_answers_as_without_families(monkeypatch, caplog):
+    """R11: on the event loop (where ASGI resolves a path) the database
+    cannot be read; a guarded family lookup answers its default and warns
+    once per process."""
+    import logging
+
+    from asgiref.sync import async_to_sync
+
+    public.type_family(PREFIX)
+    store_defined_type(
+        PREFIX + "fc-loop", "fc-loop", {"type": "object"}, {"@context": {}}
+    )
+    monkeypatch.setattr(families, "_event_loop_warned", False)
+
+    async def on_the_loop():
+        return [
+            families.database_guarded(
+                families.served_family_type, "default", "fc-loop", label=None
+            )
+            for _ in range(2)
+        ]
+
+    with caplog.at_level(logging.WARNING, logger="scrud_django.urls"):
+        assert async_to_sync(on_the_loop)() == ["default", "default"]
+    assert [r.levelno for r in caplog.records if r.name == "scrud_django.urls"] == [
+        logging.WARNING
+    ]
+    assert (
+        families.database_guarded(
+            families.served_family_type, "default", "fc-loop", label=None
+        ).slug
+        == "fc-loop"
+    )

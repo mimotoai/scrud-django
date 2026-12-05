@@ -8,12 +8,15 @@ The lookups here read the database uncached: stored families are few, and
 their prefixes are matched in Python."""
 
 import contextvars
+import logging
 import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from scrud_django.core.types import TypeOptions
+
+logger = logging.getLogger("scrud_django.urls")
 
 TYPE_DEFINITION_TYPE_URI = "http://api.openteams.com/json-ld/TypeDefinition"
 TYPE_FAMILY_TYPE_URI = "http://api.openteams.com/json-ld/TypeFamily"
@@ -126,7 +129,16 @@ def database_guarded(function, default, *args, **kwargs):
     """`function(*args, **kwargs)`, or `default` when the database cannot
     answer (unreachable, or without the tables yet: ``DatabaseError``). It
     runs in a savepoint, so a failed query leaves an open transaction
-    usable."""
+    usable.
+
+    `default` too on the event loop, where the database cannot be read
+    (``SynchronousOnlyOperation``, no ``DatabaseError``): under ASGI Django
+    resolves a path there (the family router's and the UI's path
+    converters ask these lookups), so family types are served only through
+    the sync (WSGI) handler, and on the event loop every lookup answers as
+    without families. The first such lookup in the process logs a warning
+    (logger ``scrud_django.urls``; follow-up ``family-asgi``)."""
+    from django.core.exceptions import SynchronousOnlyOperation
     from django.db import DatabaseError, transaction
 
     try:
@@ -134,6 +146,29 @@ def database_guarded(function, default, *args, **kwargs):
             return function(*args, **kwargs)
     except DatabaseError:
         return default
+    except SynchronousOnlyOperation:
+        _warn_event_loop_once()
+        return default
+
+
+# Whether `database_guarded` has warned that a family lookup ran on the
+# event loop (once per process).
+_event_loop_warned = False
+_event_loop_lock = threading.Lock()
+
+
+def _warn_event_loop_once() -> None:
+    global _event_loop_warned
+    with _event_loop_lock:
+        if _event_loop_warned:
+            return
+        _event_loop_warned = True
+    logger.warning(
+        "A type family lookup ran on the event loop (Django resolves a path "
+        "there under ASGI), where it cannot read the database: it answered "
+        "as without families. Family types are served only through the sync "
+        "(WSGI) handler."
+    )
 
 
 def all_families(*, using: str | None = None) -> tuple[Family, ...]:

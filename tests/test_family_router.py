@@ -614,3 +614,40 @@ def test_a_family_types_links_never_name_a_foreign_route_of_its_slug():
         == "/api/family-t6-legacy/7/"
     )
     assert reverse("family-t6-legacy-detail", args=[7]) == "/legacy/family-t6-legacy/7/"
+
+
+# --- ASGI ------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_under_asgi_paths_answer_as_without_families(monkeypatch, caplog):
+    """R11: Django resolves a path on the event loop under ASGI, where the
+    family converter's database read raises ``SynchronousOnlyOperation``:
+    the converter then matches nothing (family types are served only
+    through the sync handler), so an unknown path is Django's 404 and a
+    path a later view owns reaches it, as without families, and the
+    converter logs a warning once per process."""
+    import logging
+
+    from asgiref.sync import async_to_sync
+    from django.test import AsyncClient
+
+    from scrud_django.core import families as core_families
+
+    monkeypatch.setattr(core_families, "_event_loop_warned", False)
+    client = AsyncClient(raise_request_exception=False)
+    with caplog.at_level(logging.WARNING, logger="scrud_django.urls"):
+        unknown = async_to_sync(client.get)("/api/no-such-t6-asgi/")
+        later = async_to_sync(client.get)("/api/family-t6-plain/k2/")
+        again = async_to_sync(client.get)("/api/no-such-t6-asgi/1/")
+    assert unknown.status_code == 404, unknown.content
+    assert (later.status_code, later.json()) == (200, {"plain": "k2"})
+    assert again.status_code == 404, again.content
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "scrud_django.urls" and "event loop" in record.getMessage()
+    ]
+    assert len(warnings) == 1, warnings
+    assert warnings[0].levelno == logging.WARNING
