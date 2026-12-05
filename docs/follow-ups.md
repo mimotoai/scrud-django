@@ -16,15 +16,6 @@ without a request. Test: render the HSR document of the family routes of an
 API with a stored family type; it has no `schema` or `context` link, as the
 document of a code type has.
 
-<a id="family-drf-router"></a>
-## family-drf-router: the DRF family router is pending
-
-Only ninja serves family routes. DRF serves the two built-in types
-(`TypeFamily`, `TypeDefinition`) as ordinary types, so on DRF a definition
-can be written but its type is not served. The next merge request builds the
-DRF family router (`scrud_django.drf.families`) with answers identical to
-ninja's. Test: `tests/test_family_router.py`'s exchanges replayed on DRF.
-
 <a id="family-write-races"></a>
 ## family-write-races: concurrent family and definition writes can pass their checks together
 
@@ -45,10 +36,38 @@ Test: delete the definition between the converter's read and the POST's
 write (a patched `served_family_type` that deletes it after reading); the
 POST answers 500 today.
 
+The family's hooks can be lost the same way: the viewset (DRF) or router
+(ninja) uses the converter's row, but the hooks come from a later, separate
+read (`type_options_for_slug`, which reads `served_family_type` again,
+`core/types.py`), so if the definition is deleted or revised between the two
+reads the hooks resolve to the default `TypeOptions()`. The family's
+authorization hook leaves vanish and the request proceeds with grants alone,
+on ninja and DRF alike. Test: define a family type whose code family has a
+`checks` hook that refuses a write, patch `type_options_for_slug`'s read
+(`served_family_type`) to delete the definition after the converter's read,
+and POST; the hook does not run and the write is judged by the grants alone
+(it should be refused, or the request should fail as the definition is gone).
+
+<a id="drf-prepare-write"></a>
+## drf-prepare-write: a DRF code type served by plain `ResourceViewSet` never runs its `prepare_write`
+
+On ninja a code type's `TypeOptions.prepare_write` runs on every write
+(`core.writes.prepared_body`). On DRF only the viewsets that mix in
+`scrud_django.drf.ui.UIContentValidationMixin` apply it (the UI's types and
+the family viewset); a type registered with `registration.json_resource_type`
+and served by plain `ResourceViewSet` (`scrud_django/drf/views.py`, whose
+mixins read only the type's `checks` and `object_checks`, `type_hooks`)
+never calls it, so the same type answers differently on the two front ends.
+Pre-existing; not from the family router. Test: register a type with a
+`prepare_write` that adds a field (or refuses) through
+`json_resource_type`, POST to it on DRF and on ninja
+(`tests/test_front_end_parity.py`'s exchange); ninja applies the hook, DRF
+saves the body as sent.
+
 <a id="family-request-cost"></a>
 ## family-request-cost: family requests and pages make extra queries
 
-A family request reads its type, family and definition rows uncached, so a
+On ninja and DRF alike, a family request reads its type, family and definition rows uncached, so a
 family type's list page makes about 39 queries against about 19 for a code
 type's, and the services catalog's family listing is N+1 (one definition
 lookup per type). Every definition or family write loads every definition
@@ -61,7 +80,7 @@ definitions.
 <a id="family-asgi"></a>
 ## family-asgi: family types are served only through the sync (WSGI) handler
 
-Under ASGI Django resolves a path on the event loop, where the database
+Under ASGI (ninja and DRF alike) Django resolves a path on the event loop, where the database
 cannot be read (`SynchronousOnlyOperation`). The family lookups
 (`core.families.database_guarded`: the family router's path converter, the
 UI's slug converter, the family fallbacks of `slug_for` and
@@ -127,7 +146,7 @@ deleting the definition deletes both rows today.
 <a id="family-later-routes-shadowed"></a>
 ## family-later-routes-shadowed: a route added after a definition exists is shadowed by it
 
-A definition's slug is refused when its list path would shadow a later
+A definition's slug is refused (on ninja and DRF alike, DRF's routes included) when its list path would shadow a later
 route (ruling R7, `core.type_definitions.shadowed_route`), but only at the
 definition's write, and only the list path and the item path with the key
 `"1"` are sampled: a route added to the URLconf afterwards (a deploy adding a

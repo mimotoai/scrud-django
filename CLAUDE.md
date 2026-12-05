@@ -199,7 +199,9 @@ types go through `core.urls.type_reverse`, within the serving version, and
 `registration.code_claimed` / `claimed_iris` keep a definition off an IRI code
 claims (`scrud_django.W012` reports a family stored before the claim). The
 lookups read the database uncached (follow-ups `family-request-cost`,
-`family-write-races`); the DRF router is pending (`family-drf-router`).
+`family-write-races`); DRF has the same router
+(`scrud_django/drf/families.py`: `family_urls()`, the last route of
+`scrud_django.drf.urls`, served by `FamilyResourceViewSet`).
 
 `scrud_django/ui/` is the third front end of the core, the htmx UI: plain
 Django views (`scrud_django/ui/pages.py`), routed by `scrud_django.ui.urls`

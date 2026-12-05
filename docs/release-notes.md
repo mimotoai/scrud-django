@@ -13,8 +13,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Breaking changes
 
-* **Every ninja `api()` serves type families (#59), which costs queries and
-  claims two slugs.** Upgrading changes these for an app that does nothing
+* **Every ninja `api()` and `scrud_django.drf.urls` serve type families
+  (#59), which costs queries and claims two slugs.** Upgrading changes these for an app that does nothing
   new; `api(families=False)` turns them all off (and `api(based_on=...)`
   carries the choice):
   * every `api()` owns the slugs `type-families` and `type-definitions` (the
@@ -34,6 +34,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     the database, so they answer as without families (a family type's path
     is a 404 there) and log a warning once per process on the
     `scrud_django.urls` logger (follow-up `family-asgi`).
+  * on DRF, `scrud_django.drf.urls` now ends with the family routes: any
+    path under its include (or mounted after it) that no fixed route matches
+    costs a family lookup (a savepoint plus queries) before it falls
+    through; a DRF code type's slug is now a fixed slug, so a definition
+    cannot take it; and the route names `family-list` and `family-detail` are
+    now taken in the un-namespaced URL space. An app that wants none composes
+    its own URL list from the registration helpers.
 * **`ModelWorkflow.save_checked` raises `CheckedBodyMismatch` where it
   logged a warning.** When an own model's checked save wrote something other
   than it checked (a field of `values` holds another value in the saved
@@ -246,7 +253,7 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   version labels, declared in code with `scrud_django.families.type_family(
   prefix, *, options=...)` or stored as a `TypeFamily`; a `TypeDefinition`
   (`type_uri`, `slug`, `schema`, `context`, `served`) stores the type's
-  `ResourceType` row and documents, and every ninja API that serves its
+  `ResourceType` row and documents, and every API (ninja or DRF) that serves its
   family serves it at once, through one fall-through family router per API
   (route names `family-list` and `family-detail`). `type_uri` and `slug` are
   fixed once created; `revision` is assigned by the server (1, and one more
@@ -254,6 +261,8 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   history is the definition's reversion history; `served` accepts only
   `"latest"` until S9 (#65). A schema change that rejects a stored resource,
   and deleting a definition or a family while types are in use, are refused.
+  DRF serves them too, through `scrud_django.drf.families.family_urls()` (the
+  last route of `scrud_django.drf.urls`).
   `api(..., families=False)` leaves them out (`api(based_on=...)` carries
   the choice). New problem types: `type-definition-invalid`,
   `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).

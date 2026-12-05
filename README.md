@@ -844,8 +844,16 @@ routes; the collection documents its list links to
 (`collections-json-schema/<slug>/`, `collections-json-ld/<slug>/`) answer in
 every API that serves it, versions included. In a describe-mode hypermedia document a family route names no schema
 or context link, as no type is known without a request (`docs/follow-ups.md`,
-`family-describe-links`). The DRF family router is not built yet
-(`family-drf-router`): on DRF the two built-in types are ordinary types.
+`family-describe-links`).
+
+DRF serves families too: `scrud_django.drf.urls` ends with the same router
+(`scrud_django.drf.families.family_urls()`, route names `family-list` and
+`family-detail`, kwargs `type_slug` and `slug`, served by
+`FamilyResourceViewSet`), answering as ninja's does, a code family's write
+hooks included. An app that composes its own DRF URL list from the
+registration helpers instead of including `scrud_django.drf.urls` adds
+`family_urls()` last, or leaves it out to serve no family types. A DRF code
+type's slug is a fixed slug, so a definition cannot take it.
 
 Family types are served only through Django's sync (WSGI) handler. Under ASGI
 Django resolves a path on the event loop, where the family lookups cannot read
