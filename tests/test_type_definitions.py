@@ -315,6 +315,28 @@ def test_type_uri_refusals(front_end):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "type_uri",
+    [PREFIX + "A Thing", PREFIX + "Thing\n", PREFIX + "\tThing", PREFIX + "Thing "],
+)
+def test_a_type_uri_with_whitespace_is_refused(front_end, type_uri):
+    """A type's IRI is fixed once stored: one with whitespace in it is
+    refused."""
+    client = logged_in()
+    response = define(front_end, client, type_uri=type_uri)
+    refused(response, "invalid", "type_uri", "whitespace")
+    assert not ResourceType.objects.filter(slug=SLUG).exists()
+
+
+@pytest.mark.django_db
+def test_a_type_uri_equal_to_its_familys_prefix_is_refused(front_end):
+    client = logged_in()
+    response = define(front_end, client, type_uri=PREFIX)
+    refused(response, "invalid", "type_uri", "prefix")
+    assert not ResourceType.objects.filter(slug=SLUG).exists()
+
+
+@pytest.mark.django_db
 def test_type_uri_and_slug_are_fixed(front_end):
     client = logged_in()
     created = define(front_end, client)

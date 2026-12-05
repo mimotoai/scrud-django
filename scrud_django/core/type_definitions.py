@@ -7,8 +7,9 @@ field) unless its ``slug`` is one URL segment that no scrud route, UI route,
 code-declared route (`core.urls.fixed_slugs`) or other stored type takes,
 and whose list path, in each API that would serve it, no other route
 serves (a view mounted after the API under its prefix);
-its ``type_uri`` is at most 200 characters, not claimed by code, not
-another type's, and under a family; its ``schema`` compiles with its
+its ``type_uri`` is at most 200 characters, has no whitespace, is not
+claimed by code, not another type's, and under a family (not its prefix
+itself); its ``schema`` compiles with its
 ``$ref``s inside it and has ``rbac_context``, if anywhere, at its top as a
 string (as ``scrud_django.E018`` compares placements); its ``served`` serves
 the latest revision alone (pinned revisions: issue #65); and, on a PUT, its
@@ -92,10 +93,17 @@ def _check_type_uri(type_uri: str, using) -> None:
     from scrud_django.registration import code_claimed
 
     _refuse_longer_than_its_column("type_uri", type_uri)
+    if any(character.isspace() for character in type_uri):
+        _refuse(f"type_uri: {type_uri!r} has whitespace in it; an IRI has none.")
     if code_claimed(type_uri):
         _refuse(f"type_uri: code has claimed the type {type_uri!r}.")
-    if families.family_for(type_uri, using=using) is None:
+    family = families.family_for(type_uri, using=using)
+    if family is None:
         _refuse(f"type_uri: {type_uri!r} falls under no type family.")
+    if type_uri == family.prefix:
+        _refuse(
+            f"type_uri: {type_uri!r} is its family's prefix; a type's IRI extends it."
+        )
     if families.definition_for(type_uri, using=using) is not None:
         _refuse(f"type_uri: another type definition defines {type_uri!r}.")
     if _type_rows(type_uri, using).exists():
