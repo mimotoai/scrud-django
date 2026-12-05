@@ -283,8 +283,16 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `TypeOptions` hooks as ninja does (`ResourceViewMixin.write_body` is the
   new step giving a create or update its body). A code family whose
   `TypeOptions.methods` leave out GET refuses its list's GET and HEAD 405
-  (with the list's `Allow`) on both front ends, after the request check; the
-  UI's list page still serves them.
+  (with the list's `Allow`) on both front ends, after the request check. The
+  UI's list page (and an embed of a list) shows rows only to a requester who
+  may list them: the type serves GET and the list's request check passes.
+  A requester who may create but not list (POST in the list's `Allow` for
+  them) gets the page with no rows (200, no count, pager, `ETag` or
+  `Last-Modified`, whatever `?page=` or preconditions they send), so a type
+  works as an intake form; a stored collection wrapper's context gains
+  `listed` (false on that page, true on every other), and the built-in
+  `scrud:collection` leaves out its count and pager then. Anyone else gets
+  the request check's refusal, or 405 for a type that serves GET to nobody.
   `api(..., families=False)` leaves them out (`api(based_on=...)` carries
   the choice). New problem types: `type-definition-invalid`,
   `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).
