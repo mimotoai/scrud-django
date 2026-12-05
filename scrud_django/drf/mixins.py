@@ -46,6 +46,7 @@ from scrud_django.core.lists import (  # noqa: F401  (re-exported)
 )
 from scrud_django.core.lists import list_etag as core_list_etag
 from scrud_django.core.types import has_hooks, hook_leaf, type_options_for_slug
+from scrud_django.core.urls import type_reverse
 from scrud_django.core.workflow import (  # noqa: F401  (re-exported)
     authorizing_write,
     check_policy_is_unique,
@@ -274,7 +275,11 @@ class ScrudfulMeta:
             return view_instance.create_list_validators(request)[1]
         return view_instance.list_last_modified()
 
+    # A family route's view has no type without a request (describe mode):
+    # no link then, as of an item.
     def list_schema_link_or_func(view_instance, request, **kwargs):
+        if not view_instance.resource_type_name:
+            return None
         resource_type = view_instance.get_resource_type()
         return reverse(
             "collections-json-schema",
@@ -283,6 +288,8 @@ class ScrudfulMeta:
         )
 
     def list_context_link_or_func(view_instance, request, **kwargs):
+        if not view_instance.resource_type_name:
+            return None
         resource_type = view_instance.get_resource_type()
         return reverse(
             "collections-json-ld",
@@ -1437,9 +1444,10 @@ class ResourceViewMixin(
         serializer.is_valid(raise_exception=True)
         self.save_checked(lambda: self.perform_create(serializer))
         headers = {
-            'Location': reverse(
-                serializer.instance.resource_type.route_name_detail(),
-                args=[serializer.instance.id],
+            'Location': type_reverse(
+                serializer.instance.resource_type,
+                "detail",
+                key=serializer.instance.id,
                 request=request,
             )
         }

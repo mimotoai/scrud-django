@@ -10,10 +10,10 @@ from django.db.models import Manager
 from django.utils.http import quote_etag
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
-from rest_framework.reverse import reverse
 from rest_framework.settings import api_settings
 
 from scrud_django import models
+from scrud_django.core.urls import type_reverse
 from scrud_django.core.writes import JsonValidator
 from scrud_django.drf.validators import WorkflowValidator
 from scrud_django.headers import get_link_header_for
@@ -42,10 +42,10 @@ class GenericSerializerMixin:
         return get_resource_type_for(slug) if slug is not None else None
 
     def link_to_self(self, instance, request):
-        return reverse(
-            self.resource_type.route_name_detail(),
-            args=[instance.id],
-            request=request,
+        """The item's URL (`type_reverse`: a code type's own route, a
+        family type's the family route)."""
+        return type_reverse(
+            self.resource_type, "detail", key=instance.id, request=request
         )
 
     def to_content(self, instance, context=None):

@@ -237,6 +237,15 @@ def definition_for(type_uri: str, *, using: str | None = None):
     return min(exact, key=lambda candidate: candidate.pk, default=None)
 
 
+def _fixed(slug: str) -> bool:
+    """Whether a fixed route serves `slug` (`core.urls.fixed_slugs`,
+    `ui.reserved_slugs`): no family type has it."""
+    from scrud_django import ui
+    from scrud_django.core.urls import fixed_slugs
+
+    return slug in fixed_slugs() or slug in ui.reserved_slugs()
+
+
 def served_family_type(slug: str, *, label: str | None, using: str | None = None):
     """The latest ``ResourceType`` row for `slug`, if its IRI falls under a
     family that `serves` `label`, code has not claimed it
@@ -246,12 +255,10 @@ def served_family_type(slug: str, *, label: str | None, using: str | None = None
     (`core.urls.fixed_slugs`, `ui.reserved_slugs`) and its definition's
     ``served`` names `label` or ``"*"``; else ``None``. The slug matches
     exactly, whatever the column's collation. Uncached."""
-    from scrud_django import ui
-    from scrud_django.core.urls import fixed_slugs
     from scrud_django.models import ResourceType
     from scrud_django.registration import code_claimed, latest_revision_first
 
-    if slug in fixed_slugs() or slug in ui.reserved_slugs():
+    if _fixed(slug):
         return None
     rows = ResourceType.objects.using(_types_db(using))
     row = latest_revision_first(rows.filter(slug=slug)).first()
@@ -384,6 +391,11 @@ class FamilyTypeConverter:
     def to_python(self, value):
         if family_routes_ignored():
             raise ValueError("the family routes are ignored")
+        if _fixed(value):
+            # No database (nor savepoint) for the path of a fixed route,
+            # which a URLconf may mount after the family routes (DRF's
+            # types after ``scrud_django.drf.urls``).
+            raise ValueError(f"a fixed route serves {value!r}")
         found = database_guarded(served_family_type, None, value, label=self.label)
         if found is None:
             raise ValueError(f"no family serves a type {value!r} here")

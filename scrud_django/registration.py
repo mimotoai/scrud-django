@@ -499,8 +499,10 @@ def drf_only_authorization_of(viewset_class) -> str | None:
     types' ``JsonSchemaViewSet`` and ``JsonLdViewSet`` (only their media
     type differs), ``ResourceViewSetGenericFilter`` (its filters list, they
     do not authorize), ``ComputedResourceViewSet`` (an authenticated user,
-    as `scrud_django.core.computed` asks, and the type's ``compute``), and
-    the subclass `content_filtered_viewset` builds of one of them.
+    as `scrud_django.core.computed` asks, and the type's ``compute``),
+    ``FamilyResourceViewSet`` (a ``ResourceViewSet`` running its type's
+    ``prepare_write``, a hook the core runs too), and the subclass
+    `content_filtered_viewset` builds of one of them.
 
     Any other class is a custom ``viewset_class``: it may hold
     ``IsAuthorized`` subclasses (or their ``&``, ``|`` and ``~``
@@ -508,6 +510,7 @@ def drf_only_authorization_of(viewset_class) -> str | None:
     which only DRF applies."""
     from scrud_django.drf import views
     from scrud_django.drf.computed import ComputedResourceViewSet
+    from scrud_django.drf.families import FamilyResourceViewSet
 
     own = (
         views.ResourceViewSet,
@@ -515,6 +518,7 @@ def drf_only_authorization_of(viewset_class) -> str | None:
         views.JsonSchemaViewSet,
         views.JsonLdViewSet,
         ComputedResourceViewSet,
+        FamilyResourceViewSet,
     )
     built_from = vars(viewset_class).get(_CONTENT_FILTERED_FROM, viewset_class)
     if built_from in own:
