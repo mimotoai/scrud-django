@@ -145,9 +145,11 @@ def route_allow(resource_type, *, item: bool) -> tuple[str, ...]:
     """The methods ``Allow`` lists for the route of `resource_type` (`item`:
     its detail route, else its list), as the 405 of a method the route does
     not serve carries it (RFC 9110, section 15.5.6): `served_methods`, with
-    ``HEAD`` where ``GET`` is served and ``OPTIONS`` always, in
+    ``HEAD`` if and only if ``GET`` is served (HEAD is answered as GET, so a
+    ``methods`` naming ``HEAD`` alone lists none) and ``OPTIONS`` always, in
     `ALLOW_ORDER`."""
-    methods = set(served_methods(resource_type, item=item)) | {"OPTIONS"}
+    methods = set(served_methods(resource_type, item=item)) - {"HEAD"}
+    methods.add("OPTIONS")
     if "GET" in methods:
         methods.add("HEAD")
     return tuple(method for method in ALLOW_ORDER if method in methods)

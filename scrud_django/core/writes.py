@@ -342,10 +342,10 @@ def refuse_unserved(resource_type, method: str, *, item: bool) -> None:
     type's ``TypeOptions.methods`` (`write_hooks`) are set and do not name
     it. The refusal's ``Allow`` lists the methods of the route `method` was
     sent to (`item`: its detail route, else its list), as
-    `scrud_django.core.resources.route_allow` gives them. The core asks it after the request check, while DRF's view, and the
-    ninja routes, answer such a method 405 before any authorization
-    (scoped-rbac's request check leaves it to the 405): follow-up
-    ``core-unserved-order``."""
+    `scrud_django.core.resources.route_allow` gives them. The core asks it
+    after the request check, while DRF's view, and the ninja routes, answer
+    such a method 405 before any authorization (scoped-rbac's request check
+    leaves it to the 405): follow-up ``core-unserved-order``."""
     methods = write_hooks(resource_type).methods
     if methods is not None and method not in methods:
         from scrud_django.core.resources import route_allow

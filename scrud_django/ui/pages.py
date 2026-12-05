@@ -527,7 +527,12 @@ def _read_list(request, resource_type, slug, pk, allow) -> _Answer:
     _entered(request)
     # (`list_queryset` asks the list's request check again: as it passed.)
     queryset = lists.list_queryset(
-        request, resource_type, request.GET, requirement=requirement, html=True
+        request,
+        resource_type,
+        request.GET,
+        requirement=requirement,
+        html=True,
+        refusing_unserved=False,
     )
     page = _requested(lambda: lists.requested_page(queryset, request.GET))
     etag, last_modified = lists.list_validators(

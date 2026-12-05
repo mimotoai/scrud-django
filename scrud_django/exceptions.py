@@ -793,8 +793,8 @@ class MethodNotAllowedError(ScrudException):
     as `scrud_django.core.writes` refuses it): 405, answered as the DRF
     route answers the method (DRF's ``MethodNotAllowed``, through
     scoped-rbac's handler), with an ``Allow`` of the methods the route serves
-    (`allow`, when given: ``answer_headers``). While uniform errors are on, scoped-rbac's
-    problem (`response_data`: ``error_problem`` of a 405, whose ``detail`` is
+    (`allow`, when given: ``answer_headers``). While uniform errors are on,
+    scoped-rbac's problem (`response_data`: ``error_problem`` of a 405, whose ``detail`` is
     the reason phrase) with its problem-details Links; off, DRF's native
     body (`native_response_data`: ``Method "PUT" not allowed.``) as
     ``application/json``. The message (``detail``) is DRF's."""

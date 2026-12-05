@@ -188,7 +188,9 @@ class FamilyResourceViewSet(ResourceViewSet):
                 self.get_resource_type(), method, item=self.is_item_route()
             )
         except MethodNotAllowedError as exc:
-            self._scrud_unserved_allow = exc.answer_headers["Allow"]
+            allow = exc.answer_headers.get("Allow")
+            if allow is not None:
+                self._scrud_unserved_allow = allow
             raise exceptions.MethodNotAllowed(exc.method) from exc
 
     def finalize_response(self, request, response, *args, **kwargs):

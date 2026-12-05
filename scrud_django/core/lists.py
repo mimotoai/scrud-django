@@ -242,9 +242,9 @@ def readable_queryset(
     ``access.AccessDenied`` (a 403). Then, a type whose ``methods`` leave
     out GET refuses it (`scrud_django.core.writes.refuse_unserved`, a 405
     with the list route's ``Allow``), after the request check as an item's
-    is, unless `refusing_unserved` is false (the UI's list page, which
-    serves GET and HEAD whatever the type's ``methods``, `listed_rows`'
-    ``html``; follow-up ``ui-unserved-list``). A request of another method (a write's
+    is, unless `refusing_unserved` is false (only the UI's list page passes
+    it: it serves GET and HEAD whatever the type's ``methods``; follow-up
+    ``ui-unserved-list``). A request of another method (a write's
     list validators, a conditional create's) is not checked here: the
     write's own request check governs it (`validate_write`'s), as DRF
     evaluates a conditional create's list validators without the list
@@ -320,10 +320,12 @@ def list_queryset(
     ignored: frozenset[str] | None = None,
     using: str | None = None,
     html: bool = False,
+    refusing_unserved: bool = True,
 ) -> QuerySet[Resource]:
     """The list of `resource_type` `request`'s user gets, as the DRF list
     route lists it: `readable_queryset` (its request check, its refusals,
-    `requirement` and `using` as it takes them), then the rows the type's
+    `requirement`, `using` and `refusing_unserved` as it takes them: false
+    only for the UI's list page, follow-up ``ui-unserved-list``), then the rows the type's
     ``TypeOptions.list_rows`` shows of them, when it has one (`html`: the
     list is asked for as HTML), then, when the type's
     ``TypeOptions.content_filter`` is set (`scrud_django.core.types.type_options`
@@ -341,7 +343,14 @@ def list_queryset(
         raise ValueError(
             f"list_queryset lists for a GET or HEAD, not a {request.method}"
         )
-    queryset = listed_rows(request, resource_type, requirement, using=using, html=html)
+    queryset = listed_rows(
+        request,
+        resource_type,
+        requirement,
+        using=using,
+        html=html,
+        refusing_unserved=refusing_unserved,
+    )
     return _listed(queryset, resource_type, params, ignored)
 
 
@@ -352,13 +361,15 @@ def listed_rows(
     *,
     using: str | None = None,
     html: bool = False,
+    refusing_unserved: bool = True,
 ) -> QuerySet[Resource]:
     """The rows of `resource_type`'s list `request`'s user gets, before its
-    content filter and order: `readable_queryset` (`requirement` and
-    `using` as it takes them), then the rows the type's
+    content filter and order: `readable_queryset` (`requirement`, `using`
+    and `refusing_unserved` as it takes them: false only for the UI's list
+    page, which serves a GET the type's ``methods`` leave out; follow-up
+    ``ui-unserved-list``), then the rows the type's
     ``TypeOptions.list_rows`` shows of them, when it has one (`html`: the
-    list is asked for as HTML, which refuses no GET the type's ``methods``
-    leave out: the UI's page serves it). `list_queryset` (a GET's) and
+    list is asked for as HTML). `list_queryset` (a GET's) and
     `create_list_validators` (a POST's, never as HTML) read the list
     through it."""
     queryset = readable_queryset(
@@ -366,7 +377,7 @@ def listed_rows(
         resource_type,
         requirement,
         using=using,
-        refusing_unserved=not html,
+        refusing_unserved=refusing_unserved,
     )
     return shown_rows(request, resource_type, queryset, html=html)
 
