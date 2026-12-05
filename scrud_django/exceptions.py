@@ -281,6 +281,61 @@ class WorkflowPolicyInvalidError(ScrudException):
         self.title = "Invalid workflow policy"
 
 
+class TypeDefinitionInvalidError(ScrudException):
+    """A write of a runtime type definition that is refused, with the reason as
+    ``detail``."""
+
+    status_code = 400
+    default_detail = "Bad Request"
+    default_code = "type_definition_invalid"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-definition-invalid"
+        self.title = "Invalid type definition"
+
+
+class TypeFamilyInvalidError(ScrudException):
+    """A write of a type family that is refused, with the reason as ``detail``."""
+
+    status_code = 400
+    default_detail = "Bad Request"
+    default_code = "type_family_invalid"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-family-invalid"
+        self.title = "Invalid type family"
+
+
+class TypeInUseError(ScrudException):
+    """A change to a type that resources or families still use: 409 Conflict, with
+    the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "type_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-in-use"
+        self.title = "Type in use"
+
+
+class TypeFamilyInUseError(ScrudException):
+    """A change to a type family that types or resources still use: 409 Conflict,
+    with the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "type_family_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-family-in-use"
+        self.title = "Type family in use"
+
+
 class UIComponentNameTakenError(ScrudException):
     """A UI component whose ``name`` another component already has: names are
     unique site-wide."""
