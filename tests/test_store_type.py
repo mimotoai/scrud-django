@@ -82,3 +82,11 @@ def test_fixed_slugs_include_own_model_prefixes_of_unversioned_apis():
     slugs = core_urls.fixed_slugs()
     assert "articles" in slugs
     assert "services" in slugs
+
+
+@pytest.mark.django_db
+@test_context
+def test_store_type_refuses_a_database_other_than_the_write_database():
+    with pytest.raises(ValueError):
+        store_type(IRI, "t-a", 1, SCHEMA, CONTEXT, using="elsewhere")
+    assert not ResourceType.objects.filter(type_uri=IRI).exists()

@@ -281,7 +281,18 @@ def store_type(
     schema and context resources, or update the existing row in place
     (revision, ETag, modification time, and the documents, which
     `register_json_file` keeps when unchanged), whatever ``DEBUG`` is. It
-    registers no service, builds no URLs and notes no slug."""
+    registers no service, builds no URLs and notes no slug.
+
+    `using` must be the database `ResourceType` and `Resource` rows are
+    written to (`type_db`, `write_db`: the ``scrud_django.E004`` check keeps
+    them one alias), since the documents are written through
+    `ResourceRegistration`, which writes there: another is a ``ValueError``,
+    so that a row and its documents never land in different databases."""
+    if using != type_db() or using != write_db():
+        raise ValueError(
+            f"store_type(using={using!r}): types and resources are written to "
+            f"{type_db()!r} and {write_db()!r}."
+        )
     revision = str(revision)
     with transaction.atomic(using=using):
         stored = latest_revision_first(
