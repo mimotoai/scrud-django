@@ -443,12 +443,14 @@ def test_the_services_catalog_lists_family_types_on_drf(parity):
 
 @pytest.mark.django_db
 @DRF_URLS
-def test_under_asgi_drf_paths_answer_as_without_families(monkeypatch, caplog):
-    """R11 on DRF's mount: under ASGI the family converter's database read
-    raises ``SynchronousOnlyOperation`` on the event loop, so it matches
-    nothing: an unknown path is Django's 404, a path the plain view after
-    DRF's routes owns reaches it, and a code type's route answers, as
-    without families; the converter logs a warning once per process."""
+def test_under_asgi_drf_paths_answer_as_without_families(parity, monkeypatch, caplog):
+    """R11 on DRF's mount (follow-up ``family-asgi``): under ASGI the family
+    converter's database read raises ``SynchronousOnlyOperation`` on the
+    event loop, so it matches nothing. A defined family type's paths, which
+    answer through the sync handler, are Django's 404 there, as an unknown
+    path is; the plain view after DRF's routes, the foreign route and a
+    code type's routes answer as without families; the converter logs a
+    warning once per process."""
     import logging
 
     from asgiref.sync import async_to_sync
@@ -456,17 +458,37 @@ def test_under_asgi_drf_paths_answer_as_without_families(monkeypatch, caplog):
 
     from scrud_django.core import families as core_families
 
+    sync = logged_in(THING, PARITY_URI)
+    defined(sync)
+    created = sync.post(f"/api/{SLUG}/", {"name": "a"}, format="json")
+    assert created.status_code == 201, created.content
+    item = created["Location"].removeprefix("http://testserver")
+    code = sync.post(f"/api/{PARITY_SLUG}/", {"name": "b"}, format="json")
+    assert code.status_code == 201, code.content
+    code_item = code["Location"].removeprefix("http://testserver")
+    for path in (f"/api/{SLUG}/", item, f"/api/{PARITY_SLUG}/", code_item):
+        assert sync.get(path).status_code == 200, path
+
     monkeypatch.setattr(core_families, "_event_loop_warned", False)
     client = AsyncClient(raise_request_exception=False)
+    client.cookies = sync.cookies  # the same session: the same user
     with caplog.at_level(logging.WARNING, logger="scrud_django.urls"):
+        family_list = async_to_sync(client.get)(f"/api/{SLUG}/")
+        family_item = async_to_sync(client.get)(item)
         unknown = async_to_sync(client.get)("/api/no-such-drf-asgi/")
         later = async_to_sync(client.get)("/api/family-drf-plain/")
         foreign = async_to_sync(client.get)("/api/foreign/k2/")
-        again = async_to_sync(client.get)("/api/no-such-drf-asgi/1/")
-    assert unknown.status_code == 404, unknown.content
+        code_list = async_to_sync(client.get)(f"/api/{PARITY_SLUG}/")
+        code_read = async_to_sync(client.get)(code_item)
+    for response in (family_list, family_item, unknown):
+        assert response.status_code == 404, (response, response.content)
     assert (later.status_code, later.json()) == (200, {"plain": "list"})
     assert (foreign.status_code, foreign.json()) == (200, {"plain": "k2"})
-    assert again.status_code == 404, again.content
+    assert code_list.status_code == 200, code_list.content
+    assert [entry["href"] for entry in code_list.json()["content"]] == [
+        code["Location"]
+    ]
+    assert (code_read.status_code, code_read.json()) == (200, {"name": "b"})
     warnings = [
         record
         for record in caplog.records

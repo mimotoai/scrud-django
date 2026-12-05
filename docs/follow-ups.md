@@ -88,6 +88,28 @@ namespace no longer routed). Test: build a version with a type `x`,
 `_reset_version` it, build it again without `x`; a definition with slug `x`
 is refused today.
 
+<a id="fixed-slugs-of-unrouted-apis"></a>
+## fixed-slugs-of-unrouted-apis: a slug any API ever built fixes is refused to every definition
+
+`core.urls.note_fixed_slugs` keeps the first path segments a code-declared
+route serves by API (its namespace), but `fixed_slugs()`, which
+`core.type_definitions._check_slug` reads, answers their union over every
+API built in the process, routed by the URLconf in use or not, and nothing
+forgets them. So a definition is refused ("a route declared in code serves
+'x'") for a slug only an API that serves no request fixes: one an
+application built but did not include, or a test's. In the suite,
+`tests/test_versioned_api.py::test_a_router_instance_needs_an_unversioned_api`
+builds an unrouted API with a router at `plain/`; any later test defining a
+type with slug `plain` was refused, on DRF and on ninja (it broke
+`tests/test_family_router_drf.py` under `--reverse` until its later view
+moved to `family-drf-plain/`). Fix: count only the fixed slugs of the APIs
+the URLconf in use routes (`scrud_django.ui.conf.routed_apis` finds which).
+Test: build
+`scrud_django.ninja.api(routers={"plain/": Router()}, urls_namespace="unrouted", ui_types=False)`
+without routing it, then post a definition with slug `plain` through
+`tests.family_drf_urls`' `/api/type-definitions/`; it is refused today, and
+should be a 201.
+
 <a id="family-type-uri-collation"></a>
 ## family-type-uri-collation: the type row a definition deletes is found by a collation-loose `type_uri` match
 
