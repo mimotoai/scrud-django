@@ -75,13 +75,24 @@ def test_code_claimed(monkeypatch):
 @pytest.mark.urls("tests.own_model_urls")
 @pytest.mark.django_db
 @test_context
-def test_fixed_slugs_include_own_model_prefixes_of_unversioned_apis():
+def test_fixed_slugs_include_own_model_prefixes_of_unversioned_apis(monkeypatch):
     from django.urls import get_resolver
 
     get_resolver().url_patterns  # noqa: B018
     slugs = core_urls.fixed_slugs()
     assert "articles" in slugs
     assert "services" in slugs
+    # R1: a router mounted at "" (a family router's) is never noted, or
+    # every definition's slug would be refused.
+    assert "" not in slugs
+    monkeypatch.setattr(
+        core_urls,
+        "_fixed_slugs",
+        {key: set(noted) for key, noted in core_urls._fixed_slugs.items()},
+    )
+    core_urls.note_fixed_slugs("store-type-r1", ["", "store-type-r1"])
+    assert "" not in core_urls.fixed_slugs()
+    assert "store-type-r1" in core_urls.fixed_slugs()
 
 
 @pytest.mark.django_db
