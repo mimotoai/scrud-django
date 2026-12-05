@@ -215,6 +215,30 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Added
 
+* **Types defined through the API, served by family (#59).** The built-in
+  types `TypeFamily` (`http://api.openteams.com/json-ld/TypeFamily`, slug
+  `type-families`) and `TypeDefinition`
+  (`http://api.openteams.com/json-ld/TypeDefinition`, slug
+  `type-definitions`) create and revise resource types at runtime. A family
+  is a prefix of type IRIs (an absolute IRI ending in `/` or `#`; no nesting
+  or overlap; none covering an IRI code claims), optionally limited to API
+  version labels, declared in code with `scrud_django.families.type_family(
+  prefix, *, options=...)` or stored as a `TypeFamily`; a `TypeDefinition`
+  (`type_uri`, `slug`, `schema`, `context`, `served`) stores the type's
+  `ResourceType` row and documents, and every ninja API that serves its
+  family serves it at once, through one fall-through family router per API
+  (route names `family-list` and `family-detail`). `type_uri` and `slug` are
+  fixed once created; `revision` is assigned by the server (1, and one more
+  when the schema or context changes), the row is updated in place and the
+  history is the definition's reversion history; `served` accepts only
+  `"latest"` until S9 (#65). A schema change that rejects a stored resource,
+  and deleting a definition or a family while types are in use, are refused.
+  `api(..., families=False)` leaves them out (`api(based_on=...)` carries
+  the choice). New problem types: `type-definition-invalid`,
+  `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).
+  The Warning `scrud_django.W012` reports a code-claimed IRI under a stored
+  family. See the README's "Types defined through the API".
+
 * **Versioned APIs.** `scrud_django.ninja.api()` takes `label` (a version,
   identified by its label: a plain `str` (not a subclass) matching
   `^[a-z0-9][a-z0-9._-]*\Z` whole (no trailing newline), of at most
@@ -461,6 +485,15 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   reports a version's namespace included twice in one full namespace.
 
 ### Changed
+
+* **Every ninja API serves two more built-in types, and its services catalog
+  lists family types.** `api()` serves `TypeFamily` and `TypeDefinition` (so
+  `type-families` and `type-definitions` are reserved slugs and appear in the
+  services catalog and the studio's type browser) unless `families=False`,
+  and the services catalog lists, per request, the stored types the
+  requesting API serves through its families. A `ResourceType` row for a
+  family type has no code registration: tools that listed only registered
+  types now see these too.
 
 * **`govern` refuses a non-model.** `core.transitions.govern` refuses a
   `model` that is not a Django model class with a `TypeError`, before it

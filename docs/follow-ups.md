@@ -6,6 +6,54 @@ kept by a decision, each saying what was decided and why, and those under
 issue or deferred bug here, above `# Decided`, as a section with an anchor
 (`<a id="short-slug"></a>` then `## short-slug: title`).
 
+<a id="family-describe-links"></a>
+## family-describe-links: describe-mode hypermedia documents of family routes name no schema or context links
+
+A describe-mode (no request) hypermedia document of a family route
+(`family-list`, `family-detail`) cannot name the type's schema and context
+links: the route carries a `type_slug` path parameter and there is no type
+without a request. Test: render the HSR document of the family routes of an
+API with a stored family type; it has no `schema` or `context` link, as the
+document of a code type has.
+
+<a id="family-drf-router"></a>
+## family-drf-router: the DRF family router is pending
+
+Only ninja serves family routes. DRF serves the two built-in types
+(`TypeFamily`, `TypeDefinition`) as ordinary types, so on DRF a definition
+can be written but its type is not served. The next merge request builds the
+DRF family router (`scrud_django.drf.families`) with answers identical to
+ninja's. Test: `tests/test_family_router.py`'s exchanges replayed on DRF.
+
+<a id="family-write-races"></a>
+## family-write-races: concurrent family and definition writes can pass their checks together
+
+The overlap and uniqueness checks of `TypeFamily` and `TypeDefinition` writes
+(prefix overlap, slug and `type_uri` uniqueness, shadowing) read the stored
+rows without a lock on the whole set, so two concurrent writes can each pass
+and both land. The stored-resource scan of a new revision can likewise miss a
+resource written concurrently, which the new schema then rejects. Test: two
+threads POSTing definitions with one slug on PostgreSQL; both can answer 201
+today.
+
+<a id="family-request-cost"></a>
+## family-request-cost: family requests and pages make extra queries
+
+A family request reads its type, family and definition rows uncached, so a
+family type's list page makes about 39 queries against about 19 for a code
+type's, and the services catalog's family listing is N+1 (one definition
+lookup per type). To be measured in the checklist app (S8) before caching.
+Test: `assertNumQueries` on a family list page and on the catalog with N
+family types.
+
+<a id="type-registration-alone"></a>
+## type-registration-alone: a type-registration test fails when run alone
+
+Not from this branch (it fails on `develop` too):
+`tests/test_type_registration.py::test_a_type_not_registered_at_import_is_served_once_the_database_is_back`
+fails when run alone and passes in the full suite. Test: run that test by
+itself.
+
 <a id="studio-push-list-delete"></a>
 ## studio-push-list-delete: an HTML list of pushes shows an applied push with a Delete button
 
