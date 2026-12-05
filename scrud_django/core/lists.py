@@ -244,7 +244,7 @@ def readable_queryset(
     with the list route's ``Allow``), after the request check as an item's
     is, unless `refusing_unserved` is false (the UI's list page, which
     serves GET and HEAD whatever the type's ``methods``, `listed_rows`'
-    ``html``). A request of another method (a write's
+    ``html``; follow-up ``ui-unserved-list``). A request of another method (a write's
     list validators, a conditional create's) is not checked here: the
     write's own request check governs it (`validate_write`'s), as DRF
     evaluates a conditional create's list validators without the list

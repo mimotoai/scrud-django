@@ -88,6 +88,22 @@ the body as sent, answers a PUT 200 and lists PUT and DELETE in `Allow`,
 answers the stored content, and lists the rows `list_rows` hides,
 unfiltered.
 
+<a id="ui-unserved-list"></a>
+## ui-unserved-list: the UI's list page lists rows of a type whose `methods` leave out GET
+
+The UI's list page (`scrud_django/ui/pages.py`, `_allowed`) always serves
+GET and HEAD, so that the page can offer its create form. It therefore lists
+the rows of a type whose `TypeOptions.methods` leave out GET, code types and
+families alike, while both API front ends refuse that list's GET (405, with
+the list route's `Allow`). The `refusing_unserved` opt-out of
+`core.lists.readable_queryset` exists only for this page. Whether the page
+keeps its create form without rows is an owner decision.
+
+Test: the UI list page of a family whose `methods` are `{"POST", "OPTIONS"}`,
+as a requester granted the list, shows no rows (or is refused), matching the
+API's 405; today it answers 200 with the rows
+(`tests/test_family_ui.py`, which pins the current answer).
+
 <a id="family-request-cost"></a>
 ## family-request-cost: family requests and pages make extra queries
 
