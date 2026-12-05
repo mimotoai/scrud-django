@@ -16,7 +16,7 @@ from scrud_django import services as service_catalog
 from scrud_django.core import documents, transitions
 from scrud_django.core import types as core_types
 from scrud_django.core import versions as core_versions
-from scrud_django.core.urls import note_api_routes
+from scrud_django.core.urls import note_api_routes, note_fixed_slugs
 from scrud_django.core.versions import (
     DEFAULT_NAMESPACE,
     ApiVersion,
@@ -669,6 +669,9 @@ def _build(
     # types' routes noted in the API's namespace (where the UI finds them).
     router_kinds.mark_core_routes(scrud_api, route_slugs)
     note_api_routes(route_slugs.values(), namespace=urls_namespace)
+    # Every first segment the API's code mounts (add_router noted the
+    # routers'): its types' slugs and scrud's own routes.
+    note_fixed_slugs(urls_namespace, [*route_slugs.values(), *RESERVED_SLUGS])
     if api_version is not None:
         note_built(scrud_api)
     return scrud_api

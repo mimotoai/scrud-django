@@ -311,6 +311,16 @@ class ScrudNinjaAPI(ninja.NinjaAPI):
     scrud_specs: tuple[TypeSpec, ...] = ()
     scrud_routers: Mapping[str, ninja.Router] = MappingProxyType({})
 
+    def add_router(self, prefix, router, **kwargs):
+        """ninja's, noting the first path segment `prefix` serves
+        (`scrud_django.core.urls.note_fixed_slugs`): a router added by
+        code, an own-model router's included."""
+        result = super().add_router(prefix, router, **kwargs)
+        core_urls.note_fixed_slugs(
+            self._scrud_urls_namespace, [router_slug(prefix).split("/")[0]]
+        )
+        return result
+
     @property
     def urls_namespace(self) -> str:
         short = self._scrud_urls_namespace

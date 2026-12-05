@@ -260,6 +260,70 @@ def get_locked_resource(resource_type, slug, using):
     return resource
 
 
+def _save_type_row(resource_type, comment, using=None):
+    """Save `resource_type`'s row (on `using`, else where the router says)
+    in a reversion revision commented `comment`."""
+    with reversion.create_revision(using=using):
+        resource_type.save(using=using)
+        reversion.set_comment(comment)
+
+
+def store_type(
+    type_uri: str,
+    slug: str,
+    revision: int,
+    schema: dict,
+    context: dict,
+    *,
+    using: str,
+) -> ResourceType:
+    """Store the type `type_uri` from its documents: create its row and its
+    schema and context resources, or update the existing row in place
+    (revision, ETag, modification time, and the documents, which
+    `register_json_file` keeps when unchanged), whatever ``DEBUG`` is. It
+    registers no service, builds no URLs and notes no slug."""
+    revision = str(revision)
+    with transaction.atomic(using=using):
+        stored = latest_revision_first(
+            ResourceType.objects.using(using)
+            .select_related(*TYPE_DOCUMENTS)
+            .filter(type_uri=type_uri)
+        ).first()
+        resource_type = stored or ResourceType(
+            type_uri=type_uri, slug=slug, uses_reversion=True
+        )
+        resource_type.slug = slug
+        resource_type.revision = revision
+        resource_type.schema = register_json_schema(
+            lambda: schema, resource_type.schema
+        )
+        resource_type.context = register_json_ld_context(
+            lambda: context, resource_type.context
+        )
+        resource_type.etag = uuid4().hex
+        resource_type.modified_at = timezone.now()
+        _save_type_row(
+            resource_type,
+            'Update resourcetype' if stored else 'Add resourcetype',
+            using=using,
+        )
+    return resource_type
+
+
+def delete_stored_type(resource_type: ResourceType, *, using: str) -> None:
+    """Delete `resource_type`'s row, then its schema and context resources
+    (their foreign keys are ``PROTECT``, so the row goes first)."""
+    documents = [
+        document
+        for document in (resource_type.schema, resource_type.context)
+        if document
+    ]
+    with transaction.atomic(using=using):
+        resource_type.delete(using=using)
+        for document in documents:
+            document.delete(using=using)
+
+
 class ResourceTypeRegistration:
     def __init__(
         self,
@@ -381,11 +445,10 @@ class ResourceTypeRegistration:
             if before is not None and settings.DEBUG:
                 self.resource_type.etag = uuid4().hex
                 self.resource_type.modified_at = timezone.now()
-            with reversion.create_revision():
-                self.resource_type.save()
-                reversion.set_comment(
-                    'Update resourcetype' if search else 'Add resourcetype'
-                )
+            _save_type_row(
+                self.resource_type,
+                'Update resourcetype' if search else 'Add resourcetype',
+            )
 
         # Register with service catalog
         if register_service:
@@ -1642,6 +1705,18 @@ _REPRESENTATIONS_LOCK = threading.Lock()
 # register (`claim_router_documents`), as (label, IRI) pairs: no type spec
 # of the version may serve them. Guarded by `_REPRESENTATIONS_LOCK`.
 _ROUTER_DOCUMENTS: set[tuple[str, str]] = set()
+
+
+def code_claimed(type_iri: str) -> bool:
+    """Whether code has claimed the type `type_iri`: a representation or
+    kind registered for it, a built-in type, or a router factory's
+    documents for it."""
+    if built_in_slug(type_iri) is not None:
+        return True
+    with _REPRESENTATIONS_LOCK:
+        return type_iri in _REPRESENTATIONS or any(
+            iri == type_iri for _, iri in _ROUTER_DOCUMENTS
+        )
 
 
 def _registrant(label: str | None, slug: str) -> str:

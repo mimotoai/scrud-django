@@ -29,6 +29,11 @@ logger = logging.getLogger("scrud_django.urls")
 _api_routes: dict[str | None, dict[str, None]] = {}
 _api_routes_lock = threading.Lock()
 
+# The first path segments code-declared routes serve (type slugs, own-model
+# router prefixes, scrud's own routes), by API (its URL namespace, ``None``
+# when it has none).
+_fixed_slugs: dict[str | None, set[str]] = {}
+
 #: The kinds of a type's API routes: its list (``<slug>-list``) and its
 #: items' (``<slug>-detail``).
 ROUTE_KINDS = ("list", "detail")
@@ -46,6 +51,23 @@ def note_api_routes(slugs: Iterable[str], *, namespace: str | None) -> None:
         noted = _api_routes.setdefault(namespace, {})
         for slug in slugs:
             noted[slug] = None
+
+
+def note_fixed_slugs(api_key: str | None, slugs: Iterable[str]) -> None:
+    """Note the first path segments (`slugs`) a code-declared route of the
+    API `api_key` (its URL namespace) serves: a type's slug, an own-model
+    router's prefix, one of scrud's own routes. A route that serves any
+    first segment (a family router mounted at ``""``) is not noted."""
+    slugs = [slug for slug in slugs if slug]
+    with _api_routes_lock:
+        _fixed_slugs.setdefault(api_key, set()).update(slugs)
+
+
+def fixed_slugs() -> frozenset[str]:
+    """The first path segments code-declared routes serve, of every API
+    (`note_fixed_slugs`)."""
+    with _api_routes_lock:
+        return frozenset(slug for noted in _fixed_slugs.values() for slug in noted)
 
 
 def api_namespaces() -> tuple[str | None, ...]:
