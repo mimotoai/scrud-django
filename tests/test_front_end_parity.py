@@ -3683,9 +3683,13 @@ def test_family_routes_answer_alike(case, status, family_type):
 HOOKED_PREFIX = "https://family-hooked.test/types/"
 READ_ONLY_PREFIX = "https://family-read-only.test/types/"
 UNSERVED_PREFIX = "https://family-unserved.test/types/"
+GET_ONLY_PREFIX = "https://family-get-only.test/types/"
+HEAD_POST_PREFIX = "https://family-head-post.test/types/"
 HOOKED_URI = HOOKED_PREFIX + "Thing"
 READ_ONLY_URI = READ_ONLY_PREFIX + "Thing"
 UNSERVED_URI = UNSERVED_PREFIX + "Thing"
+GET_ONLY_URI = GET_ONLY_PREFIX + "Thing"
+HEAD_POST_URI = HEAD_POST_PREFIX + "Thing"
 
 
 def _hooked_content(context, name="x"):
@@ -3710,6 +3714,18 @@ UNSERVED = ItemType(
     _hooked_content,
     lambda context: {"name": "y", "secret": "t", "rbac_context": context},
 )
+GET_ONLY = ItemType(
+    "family-get-only-thing",
+    GET_ONLY_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
+HEAD_POST = ItemType(
+    "family-head-post-thing",
+    HEAD_POST_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
 
 
 def _grants(type_uri):
@@ -3723,6 +3739,8 @@ def _grants(type_uri):
 HOOKED_GRANTS = _grants(HOOKED_URI)
 READ_ONLY_GRANTS = _grants(READ_ONLY_URI)
 UNSERVED_GRANTS = _grants(UNSERVED_URI)
+GET_ONLY_GRANTS = _grants(GET_ONLY_URI)
+HEAD_POST_GRANTS = _grants(HEAD_POST_URI)
 
 
 def _refuses_forbidden(request, resource_type, body, context):
@@ -3802,9 +3820,9 @@ def test_the_hooked_families_set_every_field_a_family_may():
 
 @pytest.fixture
 def hooked_family_types(monkeypatch):
-    """`HOOKED`'s, `READ_ONLY`'s and `UNSERVED`'s types, each under a code family whose
-    options set every field (`_hooked_options`), served by both front
-    ends' family routes."""
+    """The types of `HOOKED`, `READ_ONLY`, `UNSERVED`, `GET_ONLY` and
+    `HEAD_POST`, each under a code family whose options set every field
+    (`_hooked_options`), served by both front ends' family routes."""
     from scrud_django import families
 
     from .fixtures import isolate_code_families, store_defined_type
@@ -3818,8 +3836,12 @@ def hooked_family_types(monkeypatch):
         READ_ONLY_PREFIX, options=_hooked_options({"GET", "HEAD", "OPTIONS"})
     )
     families.type_family(UNSERVED_PREFIX, options=_hooked_options({"POST", "OPTIONS"}))
+    families.type_family(GET_ONLY_PREFIX, options=_hooked_options({"GET"}))
+    families.type_family(
+        HEAD_POST_PREFIX, options=_hooked_options({"HEAD", "POST", "OPTIONS"})
+    )
     serve_both()
-    for item_type in (HOOKED, READ_ONLY, UNSERVED):
+    for item_type in (HOOKED, READ_ONLY, UNSERVED, GET_ONLY, HEAD_POST):
         store_defined_type(item_type.iri, item_type.slug, FAMILY_SCHEMA, FAMILY_CONTEXT)
 
 
@@ -3864,6 +3886,7 @@ HOOKED_LIST = "{mount}" + f"{HOOKED.slug}/"
 READ_ONLY_LIST = "{mount}" + f"{READ_ONLY.slug}/"
 HOOKED_SETUP = _hooked_item(HOOKED, HOOKED_GRANTS)
 READ_ONLY_SETUP = _hooked_item(READ_ONLY, READ_ONLY_GRANTS)
+GET_ONLY_SETUP = _hooked_item(GET_ONLY, GET_ONLY_GRANTS)
 
 HOOKED_CASES = [
     (
@@ -4100,6 +4123,19 @@ HOOKED_CASES = [
         ),
         405,
     ),
+    (
+        Case(
+            "get-only-put",
+            "PUT",
+            GET_ONLY.path(),
+            GET_ONLY_SETUP,
+            body=GET_ONLY.body("a"),
+            headers=_etag("item"),
+        ),
+        405,
+    ),
+    (Case("get-only-head", "HEAD", GET_ONLY.path(), GET_ONLY_SETUP), 200),
+    (Case("get-only-options", "OPTIONS", GET_ONLY.path(), GET_ONLY_SETUP), 204),
 ]
 
 
@@ -4108,6 +4144,10 @@ HOOKED_CASES = [
 HOOKED_405_ALLOW = {
     "hooked-delete": "GET, PUT, OPTIONS, HEAD",
     "read-only-put": "GET, OPTIONS, HEAD",
+    "read-only-create": "GET, OPTIONS, HEAD",
+    "read-only-delete": "GET, OPTIONS, HEAD",
+    "get-only-put": "GET, OPTIONS, HEAD",
+    "get-only-options": "GET, OPTIONS, HEAD",
 }
 
 
@@ -4141,6 +4181,8 @@ UNSERVED_LIST = "{mount}" + f"{UNSERVED.slug}/"
 UNSERVED_LISTING = _hooked_listing(UNSERVED, UNSERVED_GRANTS)
 UNSERVED_ALLOW = "POST, OPTIONS"
 
+HEAD_POST_LIST = "{mount}" + f"{HEAD_POST.slug}/"
+
 UNSERVED_CASES = [
     (Case("unserved-list-get", "GET", UNSERVED_LIST, UNSERVED_LISTING), 405),
     (Case("unserved-list-head", "HEAD", UNSERVED_LIST, UNSERVED_LISTING), 405),
@@ -4155,6 +4197,17 @@ UNSERVED_CASES = [
         ),
         201,
     ),
+    # A ``methods`` naming HEAD without GET serves neither: ``Allow`` does
+    # not list the HEAD it refuses (HEAD is answered as GET).
+    (
+        Case(
+            "head-post-list-head",
+            "HEAD",
+            HEAD_POST_LIST,
+            _hooked_listing(HEAD_POST, HEAD_POST_GRANTS),
+        ),
+        405,
+    ),
 ]
 
 
@@ -4168,7 +4221,8 @@ def test_a_family_list_refuses_the_get_its_methods_leave_out(
     """A family whose ``methods`` are ``{"POST", "OPTIONS"}`` answers its
     list's GET and HEAD 405 (``Allow: POST, OPTIONS``, a HEAD with no body),
     its OPTIONS 204 with the same ``Allow``, and its POST 201, alike on both
-    front ends."""
+    front ends; so does one whose ``methods`` are ``{"HEAD", "POST",
+    "OPTIONS"}`` (HEAD without GET), its ``Allow`` not listing HEAD."""
     drf, ninja = parity(case)
 
     assert ninja.status == status, ninja

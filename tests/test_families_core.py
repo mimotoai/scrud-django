@@ -300,13 +300,16 @@ def test_converter_is_importable_from_the_core():
         ({"POST", "OPTIONS"}, False, ("POST", "OPTIONS")),
         ({"POST", "OPTIONS"}, True, ("OPTIONS",)),
         ({"GET"}, True, ("GET", "OPTIONS", "HEAD")),
+        ({"HEAD", "POST", "OPTIONS"}, False, ("POST", "OPTIONS")),
+        ({"HEAD", "POST", "OPTIONS"}, True, ("OPTIONS",)),
         (None, True, ("GET", "PUT", "DELETE", "OPTIONS", "HEAD")),
         (None, False, ("GET", "POST", "OPTIONS", "HEAD")),
     ],
 )
 def test_route_allow_lists_the_served_methods_in_allow_order(methods, item, allow):
     """The ``Allow`` of a 405: the route's served methods, ``OPTIONS``
-    always and ``HEAD`` with ``GET``, in ``ALLOW_ORDER`` (RFC 9110, section
+    always and ``HEAD`` if and only if ``GET`` is served (a ``methods`` naming
+    ``HEAD`` without ``GET`` does not list it), in ``ALLOW_ORDER`` (RFC 9110, section
     15.5.6)."""
     from scrud_django.core.resources import route_allow
 

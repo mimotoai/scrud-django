@@ -91,8 +91,9 @@ unfiltered.
 <a id="ui-unserved-list"></a>
 ## ui-unserved-list: the UI's list page lists rows of a type whose `methods` leave out GET
 
-The UI's list page (`scrud_django/ui/pages.py`, `_allowed`) always serves
-GET and HEAD, so that the page can offer its create form. It therefore lists
+The UI's list page (`scrud_django/ui/pages.py`, `_allowed`, and the embeds'
+`render_list`, through the same `_read_list`) always serves GET and HEAD, so
+that the page can offer its create form. It therefore lists
 the rows of a type whose `TypeOptions.methods` leave out GET, code types and
 families alike, while both API front ends refuse that list's GET (405, with
 the list route's `Allow`). The `refusing_unserved` opt-out of
@@ -101,8 +102,9 @@ keeps its create form without rows is an owner decision.
 
 Test: the UI list page of a family whose `methods` are `{"POST", "OPTIONS"}`,
 as a requester granted the list, shows no rows (or is refused), matching the
-API's 405; today it answers 200 with the rows
-(`tests/test_family_ui.py`, which pins the current answer).
+API's 405, and so does an embed of that list; today both answer 200 with the
+rows (`tests/test_family_ui.py::test_the_list_page_of_a_family_that_serves_no_get_is_served_by_the_page`
+pins the page's 200 with the rows).
 
 <a id="family-request-cost"></a>
 ## family-request-cost: family requests and pages make extra queries
@@ -3860,12 +3862,15 @@ A type whose `TypeOptions.methods` leave a method out (a UI branch
 version's: GET, HEAD and OPTIONS) is refused that method by the core
 (`core.writes.refuse_unserved`, 405) only after the request check:
 `core.resources.load_for_read` and `core.writes.check_write_request` (so
-`create`, `update`, `create_answer`, `item_write_answer`, `write_item`) ask
-`check_request` first, so the anonymous get 401 and a requester without the
-grant 403. Both API front ends answer it 405 first, for anyone: DRF's view
+`create`, `update`, `create_answer`, `item_write_answer`, `write_item`) and
+`core.lists.readable_queryset` (a list's GET and HEAD) ask `check_request`
+first, so the anonymous get 401 and a requester without the grant 403. For
+a code type both API front ends answer it 405 first, for anyone: DRF's view
 because scoped-rbac's request check leaves a method the view does not serve
 (`http_method_names`) to its 405, the ninja routes because `type_router`
-routes no operation for it (scrudful's 405, after authentication). The UI's
+routes no operation for it (scrudful's 405, after authentication). Both
+family routers (they serve the method, as the type's `methods` are data of
+the request) answer after the request check, as the core does. The UI's
 pages refuse it first too (`pages._allowed`). Who still meets the core's
 order: a direct caller of the facade, the studio's writes
 (`scrud_django/ui/studio/answers.py`: `load_for_read`, `create_answer`,

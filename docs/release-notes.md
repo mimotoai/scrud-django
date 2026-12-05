@@ -52,6 +52,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     (`ui_resource_type_urls()`, `studio_computed_type_urls()`), then a call
     of `registration.register_role_services()`, leaving out
     `family_resource_type_urls()` and `family_urls()`.
+* **`core.writes.refuse_unserved` (and `core.resources.refuse_unserved`)
+  takes a required keyword `item`.** v0.18.0's
+  `refuse_unserved(resource_type, method)` is now
+  `refuse_unserved(resource_type, method, *, item)` (`item`: the method was
+  sent to the type's detail route, else its list), so that the 405's
+  `Allow` lists that route's methods.
 * **`ModelWorkflow.save_checked` raises `CheckedBodyMismatch` where it
   logged a warning.** When an own model's checked save wrote something other
   than it checked (a field of `values` holds another value in the saved
