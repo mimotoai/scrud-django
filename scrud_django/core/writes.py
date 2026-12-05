@@ -337,16 +337,20 @@ def prepared_copy(
     )
 
 
-def refuse_unserved(resource_type, method: str) -> None:
+def refuse_unserved(resource_type, method: str, *, item: bool) -> None:
     """Refuse (`MethodNotAllowedError`, 405) a write by `method` when the
     type's ``TypeOptions.methods`` (`write_hooks`) are set and do not name
-    it. The core asks it after the request check, while DRF's view, and the
+    it. The refusal's ``Allow`` lists the methods of the route `method` was
+    sent to (`item`: its detail route, else its list), as
+    `scrud_django.core.resources.route_allow` gives them. The core asks it after the request check, while DRF's view, and the
     ninja routes, answer such a method 405 before any authorization
     (scoped-rbac's request check leaves it to the 405): follow-up
     ``core-unserved-order``."""
     methods = write_hooks(resource_type).methods
     if methods is not None and method not in methods:
-        raise MethodNotAllowedError(method)
+        from scrud_django.core.resources import route_allow
+
+        raise MethodNotAllowedError(method, allow=route_allow(resource_type, item=item))
 
 
 def written_answer(saved) -> Mapping | None:
@@ -460,7 +464,10 @@ def validate_write(
     check_request(
         request, resource_type, requirement, list_route=stored is None, body=body
     )
-    refuse_unserved(resource_type, "POST" if stored is None else "PUT")
+    # POST is served on the list route only, PUT on the item route only.
+    refuse_unserved(
+        resource_type, "POST" if stored is None else "PUT", item=stored is not None
+    )
     if stored is not None:
         # DRF's get_object() asks the object check of the stored resource:
         # a caller that looked it up itself must not skip it. With the body,
@@ -1034,7 +1041,7 @@ def destroy(
     view's own check.)"""
     if check is None:
         requirement = Requirement.of(requirement, caller="destroy")
-    refuse_unserved(resource_type, "DELETE")
+    refuse_unserved(resource_type, "DELETE", item=True)
     hooks = write_hooks(resource_type)
     if hooks.before_destroy is not None:
         hooks.before_destroy(request, resource_type, instance, using=using)

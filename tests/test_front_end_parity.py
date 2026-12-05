@@ -4038,6 +4038,7 @@ HOOKED_CASES = [
         204,
     ),
     (Case("read-only-options", "OPTIONS", READ_ONLY.path(), READ_ONLY_SETUP), 204),
+    (Case("read-only-head", "HEAD", READ_ONLY.path(), READ_ONLY_SETUP), 200),
     (
         Case(
             "read-only-create",
@@ -4092,6 +4093,14 @@ HOOKED_CASES = [
 ]
 
 
+# The ``Allow`` of the 405s above (RFC 9110, section 15.5.6): the methods the
+# route serves (`core.resources.route_allow`), not the method refused.
+HOOKED_405_ALLOW = {
+    "hooked-delete": "GET, PUT, OPTIONS, HEAD",
+    "read-only-put": "GET, OPTIONS, HEAD",
+}
+
+
 @pytest.mark.parametrize(
     "case, status",
     [pytest.param(case, status, id=case.id) for case, status in HOOKED_CASES],
@@ -4108,3 +4117,6 @@ def test_hooked_family_routes_answer_alike(case, status, hooked_family_types):
 
     assert ninja.status == status, ninja
     assert drf == ninja
+    if case.id in HOOKED_405_ALLOW:
+        assert drf.headers.get("Allow") == HOOKED_405_ALLOW[case.id], drf
+        assert ninja.headers.get("Allow") == HOOKED_405_ALLOW[case.id], ninja

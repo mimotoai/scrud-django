@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 
 from django.urls import NoReverseMatch
 
@@ -791,7 +792,8 @@ class MethodNotAllowedError(ScrudException):
     """A write by a method its type does not serve (``TypeOptions.methods``,
     as `scrud_django.core.writes` refuses it): 405, answered as the DRF
     route answers the method (DRF's ``MethodNotAllowed``, through
-    scoped-rbac's handler). While uniform errors are on, scoped-rbac's
+    scoped-rbac's handler), with an ``Allow`` of the methods the route serves
+    (`allow`, when given: ``answer_headers``). While uniform errors are on, scoped-rbac's
     problem (`response_data`: ``error_problem`` of a 405, whose ``detail`` is
     the reason phrase) with its problem-details Links; off, DRF's native
     body (`native_response_data`: ``Method "PUT" not allowed.``) as
@@ -802,9 +804,13 @@ class MethodNotAllowedError(ScrudException):
     default_code = "method_not_allowed"
     problem_links = True
 
-    def __init__(self, method):
+    def __init__(self, method, allow: Sequence[str] = ()):
         super().__init__(f'Method "{method}" not allowed.')
         self.method = method
+        if allow:
+            # RFC 9110 (section 15.5.6): a 405 lists the methods the route
+            # serves. On the instance: the class's dict is shared.
+            self.answer_headers = {"Allow": ", ".join(allow)}
 
     def response_data(self, context):
         from scoped_rbac.problems import error_problem

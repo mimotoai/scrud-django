@@ -291,3 +291,53 @@ def test_converter_is_importable_from_the_core():
     assert ninja_families.FamilyTypeConverter is FamilyTypeConverter
     assert ninja_families.FamilySlug is FamilySlug
     assert ninja_families.register_family_converter is register_family_converter
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "methods, item, allow",
+    [
+        ({"POST", "OPTIONS"}, False, ("POST", "OPTIONS")),
+        ({"POST", "OPTIONS"}, True, ("OPTIONS",)),
+        ({"GET"}, True, ("GET", "OPTIONS", "HEAD")),
+        (None, True, ("GET", "PUT", "DELETE", "OPTIONS", "HEAD")),
+        (None, False, ("GET", "POST", "OPTIONS", "HEAD")),
+    ],
+)
+def test_route_allow_lists_the_served_methods_in_allow_order(methods, item, allow):
+    """The ``Allow`` of a 405: the route's served methods, ``OPTIONS``
+    always and ``HEAD`` with ``GET``, in ``ALLOW_ORDER`` (RFC 9110, section
+    15.5.6)."""
+    from scrud_django.core.resources import route_allow
+
+    options = TypeOptions() if methods is None else TypeOptions(methods=methods)
+    public.type_family(PREFIX, options=options)
+    store_defined_type(
+        PREFIX + "allow-thing", "allow-thing", {"type": "object"}, {"@context": {}}
+    )
+    resource_type = families.served_family_type("allow-thing", label=None)
+    assert route_allow(resource_type, item=item) == allow
+
+
+@pytest.mark.parametrize("item", [True, False])
+def test_route_allow_of_a_computed_type_is_read_only(item, monkeypatch):
+    from types import SimpleNamespace
+
+    from scrud_django.core import types
+    from scrud_django.core.resources import route_allow
+
+    iri = OTHER + "computed"
+    monkeypatch.setitem(
+        types._OPTIONS, iri, TypeOptions(compute=lambda request, key: {})
+    )
+    resource_type = SimpleNamespace(type_uri=iri)
+    assert route_allow(resource_type, item=item) == ("GET", "OPTIONS", "HEAD")
+
+
+def test_a_method_not_allowed_error_keeps_the_class_answer_headers_unshared():
+    from scrud_django.exceptions import MethodNotAllowedError, ScrudException
+
+    refused = MethodNotAllowedError("PUT", allow=("GET", "OPTIONS", "HEAD"))
+    assert refused.answer_headers == {"Allow": "GET, OPTIONS, HEAD"}
+    assert ScrudException.answer_headers == {}
+    assert MethodNotAllowedError("PUT").answer_headers == {}

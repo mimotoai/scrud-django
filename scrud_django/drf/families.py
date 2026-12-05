@@ -94,7 +94,8 @@ class FamilyResourceViewSet(ResourceViewSet):
       lookup (`core.resources.load_for_read`'s point), on the list's POST
       once its preconditions are evaluated (`core.writes.validate_write`'s);
       DRF's ``MethodNotAllowed``, as the core's ``MethodNotAllowedError`` is
-      answered, without the view's ``Allow``. OPTIONS leaves it out of
+      answered, with the route's ``Allow`` (`core.resources.route_allow`),
+      not the view's. OPTIONS leaves it out of
       ``Allow`` (`core.resources.served_methods`). The list's GET is served
       whatever ``methods`` say, as on ninja's family router (follow-up
       ``family-unserved-methods``);
@@ -180,21 +181,24 @@ class FamilyResourceViewSet(ResourceViewSet):
         """Refuse `method` (405) when the type does not serve it
         (`core.writes.refuse_unserved`), as ninja answers the core's
         ``MethodNotAllowedError``: DRF's ``MethodNotAllowed``, through
-        scoped-rbac's handler, without the view's ``Allow``
-        (`finalize_response`)."""
+        scoped-rbac's handler, with the core's ``Allow`` (the route's,
+        `finalize_response`) instead of the view's."""
         try:
-            core_writes.refuse_unserved(self.get_resource_type(), method)
+            core_writes.refuse_unserved(
+                self.get_resource_type(), method, item=self.is_item_route()
+            )
         except MethodNotAllowedError as exc:
-            self._scrud_unserved = True
+            self._scrud_unserved_allow = exc.answer_headers["Allow"]
             raise exceptions.MethodNotAllowed(exc.method) from exc
 
     def finalize_response(self, request, response, *args, **kwargs):
         """DRF's, except that a refusal of a method the type does not serve
-        (`refuse_unserved`) has no ``Allow``, as ninja answers it (the
+        (`refuse_unserved`) answers the core's ``Allow``, as ninja does (the
         view's would list the method refused)."""
         response = super().finalize_response(request, response, *args, **kwargs)
-        if self.__dict__.get("_scrud_unserved") and response.has_header("Allow"):
-            del response["Allow"]
+        allow = self.__dict__.get("_scrud_unserved_allow")
+        if allow is not None:
+            response["Allow"] = allow
         return response
 
     # --- reads ---------------------------------------------------------------
