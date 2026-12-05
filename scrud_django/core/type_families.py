@@ -18,7 +18,8 @@ def prepare_family_write(request, resource_type, body, *, instance, using):
     absolute IRI ending in ``/`` or ``#``, overlaps another family's (a
     stored family's own prefix, on an update, is no other; a code family of
     the very same prefix is the same family) or covers a claimed type IRI.
-    Returns `body`."""
+    A change of prefix is refused (``TypeFamilyInUseError``) while a type
+    is stored under the old one. Returns `body`."""
     from scrud_django.registration import claimed_iris
 
     prefix = body.get("prefix")
@@ -29,6 +30,8 @@ def prepare_family_write(request, resource_type, body, *, instance, using):
     own = None
     if instance is not None and isinstance(instance.content, dict):
         own = instance.content.get("prefix")
+    if own is not None and own != prefix:
+        _refuse_when_in_use(own, using)
     stored = [p for p in families._stored_families(using) if p != own]
     code = [f.prefix for f in families.code_families() if f.prefix != prefix]
     for other in (*stored, *code):
@@ -46,15 +49,18 @@ def prepare_family_write(request, resource_type, body, *, instance, using):
     return body
 
 
-def before_family_destroy(request, resource_type, instance, *, using) -> None:
-    """Refuse (``TypeFamilyInUseError``) to delete a family while a type
-    is stored under its prefix (each definition has such a row)."""
+def _refuse_when_in_use(prefix, using) -> None:
     from scrud_django.models import ResourceType
 
-    prefix = instance.content.get("prefix")
     rows = ResourceType.objects.using(families._types_db(using))
     if isinstance(prefix, str) and rows.filter(type_uri__startswith=prefix).exists():
         raise TypeFamilyInUseError(
             f"Types are stored under the type family {prefix!r}; delete their "
             "definitions first."
         )
+
+
+def before_family_destroy(request, resource_type, instance, *, using) -> None:
+    """Refuse (``TypeFamilyInUseError``) to delete a family while a type
+    is stored under its prefix (each definition has such a row)."""
+    _refuse_when_in_use(instance.content.get("prefix"), using)

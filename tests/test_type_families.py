@@ -156,3 +156,40 @@ def test_without_grants_a_family_cannot_be_written(front_end):
     client = APIClient()
     client.force_login(user_with())
     assert make(front_end, client, PREFIX).status_code == 403
+
+
+def change_prefix(client, created, prefix):
+    read = client.get(created["Location"])
+    return client.put(
+        created["Location"],
+        {"prefix": prefix},
+        format="json",
+        HTTP_IF_MATCH=read["ETag"],
+    )
+
+
+@pytest.mark.django_db
+def test_a_family_prefix_cannot_change_while_a_type_is_under_the_old_one(front_end):
+    client = logged_in()
+    created = make(front_end, client, PREFIX)
+    registration.store_type(
+        PREFIX + "Moved",
+        "fam-t4-moved",
+        1,
+        {"type": "object"},
+        {"@context": {}},
+        using=registration.type_db(),
+    )
+    refused(change_prefix(client, created, "https://fam-t4.test/new/"), "in-use")
+    assert client.get(created["Location"]).json()["prefix"] == PREFIX
+
+
+@pytest.mark.django_db
+def test_a_family_prefix_can_change_when_nothing_is_under_the_old_one(front_end):
+    client = logged_in()
+    created = make(front_end, client, PREFIX)
+    response = change_prefix(client, created, "https://fam-t4.test/new/")
+    assert response.status_code == 200, response.content
+    assert (
+        client.get(created["Location"]).json()["prefix"] == "https://fam-t4.test/new/"
+    )
