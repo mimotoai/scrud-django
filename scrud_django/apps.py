@@ -15,6 +15,7 @@ class ScrudConfig(AppConfig):
             check_api_namespaces,
             check_api_versions,
             check_base_url_for_ninja,
+            check_code_claims_under_families,
             check_context_drift,
             check_default_policy_conditions,
             check_default_workflow_policies,
@@ -58,5 +59,6 @@ class ScrudConfig(AppConfig):
         checks.register(check_base_url_for_ninja, checks.Tags.urls)
         checks.register(check_workflow_actions)
         checks.register(check_workflow_action_types, checks.Tags.database)
+        checks.register(check_code_claims_under_families, checks.Tags.database)
 
         self.processor = ScrudSignalProcessor()

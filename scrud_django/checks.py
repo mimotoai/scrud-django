@@ -1824,3 +1824,56 @@ def check_workflow_action_types(app_configs, databases=None, **kwargs):
         for type_uri in type_uris
         if type_uri not in registered
     ]
+
+
+def check_code_claims_under_families(app_configs, databases=None, **kwargs):
+    """A database check (``manage.py check --database <alias>``, and
+    ``migrate``): a Warning (``scrud_django.W012``) for each type IRI that
+    code claims (`scrud_django.registration.claimed_iris`) and that falls
+    under the prefix of a stored ``TypeFamily``, naming both, on each
+    migrated database of `databases` (`not_checked` skips the others). A
+    family may not cover a code-claimed IRI when it is written, so this
+    reports a family stored before the code began to claim the IRI: the
+    code's type is served by its own routes, and the family router never
+    serves that IRI. A URLconf that cannot be imported is
+    `check_workflow_action_types`'s to report (``scrud_django.W006``); a
+    database error reading a migrated database is reported
+    (`could_not_run`, ``scrud_django.W007``)."""
+    from django.db import DatabaseError
+    from django.urls import get_resolver
+
+    from scrud_django.core.families import _stored_families
+    from scrud_django.registration import claimed_iris
+
+    try:
+        get_resolver().url_patterns  # noqa: B018 (registers the types)
+    except Exception:  # noqa: BLE001
+        pass
+    found = []
+    for alias in databases or ():
+        if not_checked(alias):
+            continue
+        try:
+            prefixes = sorted(_stored_families(alias))
+        except DatabaseError as error:
+            found.append(could_not_run("scrud_django.W012", alias, error_text(error)))
+            continue
+        for iri in sorted(claimed_iris()):
+            for prefix in prefixes:
+                if iri.startswith(prefix):
+                    found.append(
+                        checks.Warning(
+                            f"The type IRI {iri!r}, claimed by code, falls under "
+                            f"the stored type family {prefix!r} on database "
+                            f"{alias!r}: the family router never serves it (the "
+                            "code's own routes do).",
+                            hint=(
+                                "Delete the family or give it a prefix that does "
+                                "not cover the IRI, or move the code's type to "
+                                "another IRI."
+                            ),
+                            obj=iri,
+                            id="scrud_django.W012",
+                        )
+                    )
+    return found
