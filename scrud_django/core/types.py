@@ -1410,7 +1410,10 @@ def type_options_for_slug(slug: str, *, label=SERVING) -> TypeOptions:
     registered one; else the unversioned slug's (unless the version serves
     that type under another slug, `unversioned_type_iri`); never another
     version's, which may have registered another type under the slug.
-    Outside any version, the unversioned slug's alone. `TypeOptions()`
+    Outside any version, the unversioned slug's alone. Else the options of
+    the code family of a type a family serves under `slug` there, read
+    only when an API serving `label` mounts a family router
+    (`core.urls.mounts_family_router`, by `label` alone). `TypeOptions()`
     when none is found."""
     label = _label(label)
     if label is not None:
@@ -1425,7 +1428,10 @@ def type_options_for_slug(slug: str, *, label=SERVING) -> TypeOptions:
         database_guarded,
         served_family_type,
     )
+    from scrud_django.core.urls import mounts_family_router
 
+    if not mounts_family_router(label=label):
+        return TypeOptions()
     row = database_guarded(served_family_type, None, slug, label=label)
     family = None if row is None else code_family_for(row.type_uri)
     return TypeOptions() if family is None else family.options
@@ -1474,10 +1480,16 @@ def slug_for(type_iri: str, *, label=SERVING, families: bool = True) -> str:
 def _family_slug(type_iri: str, label: str | None) -> str | None:
     """The slug of the stored type `type_iri` when a family the version
     `label` is served serves it (`core.families.served_family_type`), else
-    ``None``."""
+    ``None``: with no database read when no API serving `label` mounts a
+    family router (`core.urls.mounts_family_router`, by `label` alone: two
+    unversioned APIs are not told apart)."""
     from scrud_django.core.families import database_guarded, served_family_type
+    from scrud_django.core.urls import mounts_family_router
     from scrud_django.models import ResourceType
     from scrud_django.registration import latest_revision_first, type_db
+
+    if not mounts_family_router(label=label):
+        return None
 
     def find():
         row = latest_revision_first(

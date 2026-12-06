@@ -32,6 +32,19 @@ def isolated(monkeypatch):
     isolate_code_families(monkeypatch)
 
 
+def note_family_apis(monkeypatch, *labels):
+    """Note an API serving each of the version `labels` (``None``:
+    unversioned) as mounting a family router (`core.urls.note_family_api`),
+    forgotten after the test: a lookup without a request looks a family
+    type up only for a label some such API serves."""
+    from scrud_django.core import urls as core_urls
+
+    for label in labels:
+        monkeypatch.setitem(
+            core_urls._family_apis, f"fam-core-{label or 'unversioned'}", label
+        )
+
+
 @pytest.mark.parametrize(
     "prefix",
     ["relative/", "/types/", "https://fam-core.test/types", "", "no-scheme/x/"],
@@ -88,7 +101,8 @@ def test_type_options_falls_back_to_the_family_in_a_version_and_unversioned():
 
 
 @pytest.mark.django_db
-def test_slug_lookups_fall_back_to_the_stored_row_under_a_family():
+def test_slug_lookups_fall_back_to_the_stored_row_under_a_family(monkeypatch):
+    note_family_apis(monkeypatch, "v1", None)
     options = TypeOptions(content_filter=True)
     public.type_family(PREFIX, options=options)
     iri = PREFIX + "fam-core-thing"
@@ -221,6 +235,14 @@ def test_serving_family_type_reads_the_serving_versions_family_type(monkeypatch)
     store_defined_type(
         iri, "fc-serving", {"type": "object"}, {"@context": {}}, served={"v1": "latest"}
     )
+    from scrud_django.core import urls as core_urls
+
+    # No API mounts a family router (the process's noted ones set aside):
+    # nothing is looked up.
+    monkeypatch.setattr(core_urls, "_family_apis", {})
+    with serving_as("v1"):
+        assert families.serving_family_type("fc-serving") is None
+    note_family_apis(monkeypatch, "v1", "v2", None)
     assert families.serving_family_type("fc-serving") is None
     with serving_as("v1"):
         assert families.serving_family_type("fc-serving").type_uri == iri
@@ -234,6 +256,35 @@ def test_serving_family_type_reads_the_serving_versions_family_type(monkeypatch)
     monkeypatch.setattr(families, "served_family_type", broken)
     with serving_as("v1"):
         assert families.serving_family_type("fc-serving") is None
+
+
+@pytest.mark.django_db
+def test_mounts_family_router_by_request_and_label(django_assert_num_queries):
+    """Whether the API serving a request mounts a family router: by the API
+    a request was resolved in, else by the version label alone; it reads
+    no database."""
+    from django.test import RequestFactory
+    from django.urls import resolve
+
+    from scrud_django.core.urls import mounts_family_router
+
+    from . import family_off_urls, family_urls  # noqa: F401 (note both APIs)
+
+    def resolved(path, urlconf):
+        request = RequestFactory().get(path)
+        request.resolver_match = resolve(path, urlconf=urlconf)
+        return request
+
+    off = resolved("/off/services/", "tests.family_off_urls")
+    on = resolved("/api/services/", "tests.family_urls")
+    unresolved = RequestFactory().get("/elsewhere/")
+    with django_assert_num_queries(0):
+        assert mounts_family_router(off, label=None) is False
+        assert mounts_family_router(on, label=None) is True
+        # No API serves it: by label, as without a request.
+        assert mounts_family_router(unresolved, label=None) is True
+        assert mounts_family_router(label=None) is True
+        assert mounts_family_router(label="fam-core-no-such-label") is False
 
 
 @pytest.mark.django_db

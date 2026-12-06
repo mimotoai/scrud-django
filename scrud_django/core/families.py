@@ -276,15 +276,52 @@ def served_family_type(slug: str, *, label: str | None, using: str | None = None
     return None
 
 
-def serving_family_type(slug: str):
+def serving_family_type(slug: str, *, request=None):
     """The type a family serves under `slug` in the API version being served
     (`core.versions.serving_label`; `served_family_type`), ``None`` for
     none or when the database cannot answer (`database_guarded`): what a
     lookup by slug falls back to in a version that registered no type
-    under `slug` (a collection document's, say)."""
+    under `slug` (a collection document's, say). ``None``, with no
+    database read, when the API serving `request` (else any API serving
+    that version) mounts no family router
+    (`core.urls.mounts_family_router`)."""
+    from scrud_django.core.urls import mounts_family_router
     from scrud_django.core.versions import serving_label
 
-    return database_guarded(served_family_type, None, slug, label=serving_label())
+    label = serving_label()
+    if not mounts_family_router(request, label=label):
+        return None
+    return database_guarded(served_family_type, None, slug, label=label)
+
+
+def collection_type_for_slug(slug: str, *, request):
+    """The type a collection document of `slug` describes in the API serving
+    `request`, ``None`` for none: the row `registration.get_resource_type_for`
+    finds when code declared it (`core.urls._code_declared`) or it falls
+    under no family (`family_for`, code families first); a row under a
+    family only when that API serves it there (`serving_family_type`: never
+    in an API that mounts no family router, nor in a version the family or
+    the type's definition does not serve). Without such a row (a version
+    that registered no type under `slug`), the type a family serves under
+    `slug` there."""
+    from django.http import Http404
+
+    from scrud_django.core.urls import _code_declared
+    from scrud_django.registration import get_resource_type_for
+
+    try:
+        row = get_resource_type_for(slug)
+    except Http404:
+        row = None
+    if row is not None and (
+        _code_declared(row)
+        or (
+            code_family_for(row.type_uri) is None
+            and database_guarded(family_for, None, row.type_uri) is None
+        )
+    ):
+        return row
+    return serving_family_type(slug, request=request)
 
 
 def served_family_types(*, label: str | None, using: str | None = None) -> list:

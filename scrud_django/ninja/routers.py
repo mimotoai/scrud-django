@@ -25,7 +25,7 @@ from scrud_django.core import urls as core_urls
 from scrud_django.core.bodies import check_body
 from scrud_django.core.collections import collection_context, collection_schema
 from scrud_django.core.errors import precondition_answer
-from scrud_django.core.families import serving_family_type
+from scrud_django.core.families import collection_type_for_slug
 from scrud_django.core.types import (
     SAFE_METHODS,
     mark_route,
@@ -561,7 +561,7 @@ def _type_document_operation(label, kind, media_type):
 def _document_operation(document, media_type):
     def collection_document(request, slug: str, response: HttpResponse):
         try:
-            resource_type = _resource_type_of_slug(slug)
+            resource_type = _resource_type_of_slug(slug, request)
         except Http404 as exc:
             # DRF answers a Http404 with its message.
             raise HttpError(404, str(exc)) from exc
@@ -891,22 +891,19 @@ def _read_type(spec, using):
     return _type_or_404(get_resource_type_for_iri(spec.resource_type_uri, using))
 
 
-def _resource_type_of_slug(slug):
-    """The resource type of the slug `slug` (a collection document's):
-    `get_resource_type_for`, which reads a slug the serving API version
+def _resource_type_of_slug(slug, request):
+    """The resource type of the slug `slug` (a collection document's) in the
+    API serving `request` (`core.families.collection_type_for_slug`):
+    `get_resource_type_for`'s, which reads a slug the serving API version
     registered by its type's IRI (`get_resource_type_for_iri`), and any
     other only when an unversioned registration names it (a built-in
-    type's, say); else the type a family serves under `slug` in the
-    serving version (`core.families.serving_family_type`). ``Http404``
-    when none is: never the type another version serves under the slug,
-    or stores with it."""
-    try:
-        return get_resource_type_for(slug)
-    except Http404:
-        found = serving_family_type(slug)
-        if found is None:
-            raise
-        return found
+    type's, say), unless it is a type only a family serves; else the type
+    a family serves under `slug` in that API (`core.families
+    .serving_family_type`: none in an API that mounts no family router).
+    ``Http404`` when none is: never the type another version serves under
+    the slug, or stores with it, nor a family type the API does not
+    serve."""
+    return _type_or_404(collection_type_for_slug(slug, request=request))
 
 
 def _type_or_404(resource_type):

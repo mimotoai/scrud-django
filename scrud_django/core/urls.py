@@ -103,6 +103,23 @@ def family_apis() -> tuple[tuple[str | None, str | None], ...]:
         return tuple(_family_apis.items())
 
 
+def mounts_family_router(request=None, *, label: str | None) -> bool:
+    """Whether the API serving `request` mounts a family router: given a
+    request resolved in a noted API (`serving_api_namespace`), whether that
+    API (its URL namespace, ``None`` for DRF's) is among `family_apis`'.
+    Otherwise (no request, or one no API serves), whether any API noted
+    there serves the API version `label` (``None``: an unversioned one), so
+    that a lookup without a request cannot tell two unversioned APIs apart.
+    A lookup of a family type in an API that mounts no family router
+    (``api(families=False)``) is never made: that API serves, lists and
+    links no family type. Reads no database."""
+    noted = family_apis()
+    serving = serving_api_namespace(request)
+    if serving is not _NO_API:
+        return any(namespace == serving for namespace, _ in noted)
+    return any(noted_label == label for _, noted_label in noted)
+
+
 def fixed_slugs() -> frozenset[str]:
     """The first path segments code-declared routes serve, of every API
     (`note_fixed_slugs`)."""

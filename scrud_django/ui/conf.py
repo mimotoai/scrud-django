@@ -32,6 +32,8 @@ from scrud_django.core.urls import (
     api_reverse,
     api_route_name,
     api_slugs,
+    family_apis,
+    mounts_family_router,
     serving_api_namespace,
     type_reverse,
 )
@@ -246,12 +248,33 @@ def ui_family_type(slug: str, using: str | None = None):
     """The type a family serves under `slug` in the API version the UI
     binds to (`scrud_django.core.families.served_family_type`, read
     uncached); ``None`` when none does there (never another version's), or
-    the database cannot answer."""
+    the database cannot answer. ``None`` with no database read when the API
+    the UI binds to mounts no family router (`_ui_mounts_family_router`),
+    or the UI binds to none (`UNBOUND`)."""
     from scrud_django.core.families import database_guarded, served_family_type
 
+    if not _ui_mounts_family_router():
+        return None
     return database_guarded(
         served_family_type, None, slug, label=ui_label(), using=using
     )
+
+
+def _ui_mounts_family_router() -> bool:
+    """Whether the API the UI binds to (`ui_api`) mounts a family router
+    (`scrud_django.core.urls.family_apis`): decided, whether its namespace
+    (its last segment; ``None`` for DRF's) is noted there; undecided
+    (``None``), whether any API serving `ui_label` is
+    (`scrud_django.core.urls.mounts_family_router`); `UNBOUND`, never.
+    Reads no database."""
+    bound = ui_api()
+    if bound is UNBOUND:
+        return False
+    if bound is None:
+        return mounts_family_router(label=ui_label())
+    full = bound[0]
+    short = None if full is None else full.rpartition(":")[2]
+    return any(namespace == short for namespace, _ in family_apis())
 
 
 def ui_label() -> str | None:

@@ -2,8 +2,12 @@
 the API version the UI binds to, authorized by the core; an embed of a family
 route renders that resource; a version that does not serve the type is a 404."""
 
+import logging
+
 import pytest
+from django.db import connection
 from django.test import RequestFactory, override_settings
+from django.test.utils import CaptureQueriesContext
 
 from scrud_django import collection_type_uri_for
 from scrud_django import families as public
@@ -16,12 +20,15 @@ from .test_family_router import (
     PREFIX,
     THING,
     define,
+    errors_logged,
+    family_reads,
     logged_in,
 )
 
 SLUG = "family-t8-thing"
 FAMILY_URLS = pytest.mark.urls("tests.family_urls")
 VERSIONED_UI = pytest.mark.urls("tests.family_ui_versioned_urls")
+OFF_UI = pytest.mark.urls("tests.family_ui_off_urls")
 
 
 @pytest.fixture(autouse=True)
@@ -278,6 +285,27 @@ def test_the_bound_version_serves_the_type_page_and_links_within_it():
     pk = item.rstrip("/").rsplit("/", 1)[1]
     assert f"/{SLUG}/{pk}/".encode() in page.content
     assert b"/fui1/" not in page.content
+
+
+@pytest.mark.django_db
+@OFF_UI
+def test_the_ui_bound_to_an_api_without_families_reads_no_family(caplog):
+    """The UI bound to a version built with ``families=False`` (``fuo1``)
+    looks no family type up: the page of a type a family serves everywhere
+    is a 404, with no ERROR logged for a link it cannot reverse and no
+    family read; bound to the version beside it (``fuo2``), it renders."""
+    client = logged_in(THING)
+    define(client, base="/fuo2/", slug=SLUG)
+    with override_settings(SCRUD_UI={"API_VERSION": "fuo1"}):
+        with caplog.at_level(logging.ERROR, logger="scrud_django.urls"):
+            with CaptureQueriesContext(connection) as queries:
+                page = client.get(f"/{SLUG}/")
+    assert page.status_code == 404, page.content
+    assert errors_logged(caplog) == []
+    assert family_reads(queries.captured_queries) == []
+    with override_settings(SCRUD_UI={"API_VERSION": "fuo2"}):
+        page = client.get(f"/{SLUG}/")
+    assert page.status_code == 200, page.content
 
 
 @pytest.mark.django_db

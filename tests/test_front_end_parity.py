@@ -3657,6 +3657,19 @@ FAMILY_CASES = [
         ),
         406,
     ),
+    # The collection documents of a family type each front end's API serves.
+    *(
+        (
+            Case(
+                f"family-{document}",
+                "GET",
+                "{mount}" + f"{document}/{FAMILY.slug}/",
+                FAMILY.setup(),
+            ),
+            200,
+        )
+        for document in ("collections-json-schema", "collections-json-ld")
+    ),
 ]
 
 

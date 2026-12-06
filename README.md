@@ -761,8 +761,10 @@ defines one type: its `type_uri`, `slug`, `schema` (JSON Schema) and `context`
 resources (grants, conditional requests, search, the UI and the outbox apply),
 and every ninja `api()` serves them, as it serves `WorkflowPolicy`.
 `api(..., families=False)` leaves out the two built-in types and the family
-router; `families=True` is the default, and `api(based_on=...)` carries the
-base's choice.
+router, and that API serves, lists and looks up no family type: its services
+catalog lists none, its collection documents answer 404 for one, and the UI
+bound to it serves none of their pages; `families=True` is the default, and
+`api(based_on=...)` carries the base's choice.
 
 ```python
 from scrud_django.core.types import TypeOptions
@@ -842,7 +844,8 @@ catalog lists the family types the requesting API serves. The UI serves a
 family type's pages in the version it is bound to, and embeds work on family
 routes; the collection documents its list links to
 (`collections-json-schema/<slug>/`, `collections-json-ld/<slug>/`) answer in
-every API that serves it, versions included. In a describe-mode hypermedia document a family route names no schema
+every API that serves it, versions included, and 404 in any other (one built
+with `families=False`, or a version that does not serve it). In a describe-mode hypermedia document a family route names no schema
 or context link, as no type is known without a request (`docs/follow-ups.md`,
 `family-describe-links`).
 

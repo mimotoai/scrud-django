@@ -16,8 +16,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 * **Every ninja `api()` and `scrud_django.drf.urls` serve type families
   (#59), which costs queries and claims two slugs.** Upgrading changes
   these for an app that does nothing new. On ninja, `api(families=False)`
-  turns them all off (and `api(based_on=...)` carries the choice). The
-  flag is ninja's: `scrud_django.drf.urls` has none, so a DRF app opts out
+  turns them all off (and `api(based_on=...)` carries the choice): that
+  API serves, lists and looks up no family type, so its services catalog
+  lists none and reads no family, and its collection documents
+  (`collections-json-schema/<slug>/`, `collections-json-ld/<slug>/`)
+  answer 404 for a family type, as every API's do for a family type it
+  does not serve; the UI bound to such an API serves no family type's
+  pages. The flag is ninja's: `scrud_django.drf.urls` has none, so a DRF app opts out
   by composing its own URL list in place of including it (below).
   * every `api()` owns the slugs `type-families` and `type-definitions` (the
     built-in `TypeFamily` and `TypeDefinition` types): an app type of
@@ -29,8 +34,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     to what the URLconf mounts after the API (or to Django's 404);
   * lookups that read no database before may read it now: `slug_for` and
     `type_options` of a type a version did not register (they fall back to
-    the type a family serves there), and `ui_reverse` (and the UI's pages
-    and embeds) for a slug no route names;
+    the type a family serves there, when an API serving that version mounts
+    a family router), and `ui_reverse` (and the UI's pages and embeds) for
+    a slug no route names, when the API the UI binds to mounts one;
   * family types are served only through Django's sync (WSGI) handler: under
     ASGI the family lookups run on the event loop, where they cannot read
     the database, so they answer as without families (a family type's path
