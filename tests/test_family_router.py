@@ -488,6 +488,45 @@ def test_a_family_listing_versions_is_not_served_by_an_unversioned_api():
         resolve("/api/family-t6-unv-a/")
 
 
+COLLECTION_DOCUMENTS = ("collections-json-schema", "collections-json-ld")
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_collection_documents_of_a_family_type_the_api_does_not_serve_are_404():
+    """In an API that mounts a family router, a collection document answers
+    only for a family type that API serves: not for one whose family names
+    versions only (an unversioned API serves it not), nor for one whose
+    definition's ``served`` names another version alone."""
+    limited = "https://family-t6-unv-docs.test/types/"
+    client = logged_in(limited + "A", PREFIX + "Elsewhere")
+    family(client, limited, versions=["fa1"])
+    store(limited + "A", "family-t6-unv-docs-a")
+    define(
+        client,
+        type_uri=PREFIX + "Elsewhere",
+        slug="family-t6-elsewhere",
+        served={"fa1": "latest"},
+    )
+    for slug in ("family-t6-unv-docs-a", "family-t6-elsewhere"):
+        for document in COLLECTION_DOCUMENTS:
+            response = client.get(f"/api/{document}/{slug}/")
+            assert response.status_code == 404, (slug, document, response.content)
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_collection_documents_of_a_type_row_with_no_definition_are_404():
+    """A type row stored under a family's prefix with no ``TypeDefinition``
+    is served by no family router (R10, `served_family_type`), so the family
+    API describes no collection of it either."""
+    store_bare(PREFIX + "BareDocs", "family-t6-bare-docs")
+    client = logged_in(PREFIX + "BareDocs")
+    for document in COLLECTION_DOCUMENTS:
+        response = client.get(f"/api/{document}/family-t6-bare-docs/")
+        assert response.status_code == 404, (document, response.content)
+
+
 # --- OpenAPI ---------------------------------------------------------------
 
 
