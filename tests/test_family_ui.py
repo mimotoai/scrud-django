@@ -621,3 +621,73 @@ def test_the_405_of_an_item_page_that_serves_no_get_keeps_the_cores_allow():
     assert api.status_code == page.status_code == 405, page.content
     assert "GET" not in api.headers["Allow"]
     assert page.headers["Allow"] == api.headers["Allow"], page.headers
+
+
+STORED_PREFIX = "https://family-t8-stored.test/types/"
+
+
+def _rows(client, count, slug):
+    for number in range(count):
+        created(client, slug=slug, name=f"row {number}")
+
+
+def _queries_of(action) -> int:
+    with CaptureQueriesContext(connection) as queries:
+        action()
+    return len(queries.captured_queries)
+
+
+def _ui_list_cost(client, slug, rows) -> int:
+    _rows(client, rows, slug)
+    client.get(f"/{slug}/")  # warm the process caches
+    return _queries_of(lambda: assert_ok(client.get(f"/{slug}/")))
+
+
+def assert_ok(response):
+    assert response.status_code == 200, response.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_ui_list_page_of_a_stored_familys_type_costs_the_same_for_2_and_12_rows():
+    """The page decides once whether its type is a family's, not once per
+    row (`family_type_memo`): the queries do not grow with the rows."""
+    type_uri = STORED_PREFIX + "Thing"
+    client = logged_in(type_uri)
+    response = client.post(
+        "/api/type-families/", dict(prefix=STORED_PREFIX), format="json"
+    )
+    assert response.status_code == 201, response.content
+    define(client, type_uri=type_uri, slug="family-t8-stored")
+    few = _ui_list_cost(client, "family-t8-stored", 2)
+    many = _ui_list_cost(client, "family-t8-stored", 10)
+    assert few == many
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_ui_list_page_of_a_code_familys_type_costs_the_same_for_2_and_12_rows():
+    client = logged_in(THING)
+    define(client, slug=SLUG)
+    few = _ui_list_cost(client, SLUG, 2)
+    many = _ui_list_cost(client, SLUG, 10)
+    assert few == many
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_an_embed_of_a_stored_familys_list_costs_the_same_for_2_and_12_rows():
+    type_uri = STORED_PREFIX + "Thing"
+    client = logged_in(type_uri)
+    client.post("/api/type-families/", dict(prefix=STORED_PREFIX), format="json")
+    slug = "family-t8-stored"
+    define(client, type_uri=type_uri, slug=slug)
+    request = RequestFactory().get("/x/")
+    request.user = _user_of(client)
+
+    def embed_cost(rows):
+        _rows(client, rows, slug)
+        str(embed_for(request)(f"/api/{slug}/"))  # warm the process caches
+        return _queries_of(lambda: str(embed_for(request)(f"/api/{slug}/")))
+
+    assert embed_cost(2) == embed_cost(10)

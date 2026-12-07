@@ -395,3 +395,40 @@ def test_a_method_not_allowed_error_keeps_the_class_answer_headers_unshared():
     assert refused.answer_headers == {"Allow": "GET, OPTIONS, HEAD"}
     assert ScrudException.answer_headers == {}
     assert MethodNotAllowedError("PUT").answer_headers == {}
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.family_urls")
+def test_family_type_memo_decides_a_type_once():
+    """Inside `family_type_memo`, a stored family's type is decided once:
+    two links cost the queries of one; outside it each link decides."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from scrud_django.core.urls import family_type_memo, note_family_api, type_reverse
+    from scrud_django.registration import get_resource_type_for_iri
+
+    from .test_family_router import family, logged_in
+
+    note_family_api(None, None)
+    iri = "https://fam-core-memo.test/types/Thing"
+    client = logged_in(iri)
+    family(client, "https://fam-core-memo.test/types/")
+    store_defined_type(iri, "fc-memo", {"type": "object"}, {"@context": {}})
+    resource_type = get_resource_type_for_iri(iri)
+
+    def cost(calls, scoped):
+        def run():
+            for _ in range(calls):
+                type_reverse(resource_type, "detail", key="1")
+
+        with CaptureQueriesContext(connection) as queries:
+            if scoped:
+                with family_type_memo():
+                    run()
+            else:
+                run()
+        return len(queries.captured_queries)
+
+    assert cost(2, scoped=True) == cost(1, scoped=True)
+    assert cost(2, scoped=False) > cost(1, scoped=False)

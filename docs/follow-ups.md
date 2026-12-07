@@ -93,7 +93,8 @@ unfiltered.
 
 On ninja and DRF alike, a family request reads its type, family and definition rows uncached, so a
 family type's list page makes about 39 queries against about 19 for a code
-type's, and the services catalog's family listing is N+1 (one definition
+type's (the per-row family lookup of a UI list page or embed is fixed:
+`family_type_memo` decides once per list), and the services catalog's family listing is N+1 (one definition
 lookup per type). Every definition or family write loads every definition
 under the family (`definitions_under`) to check it, so a write costs in
 proportion to the family's size. To be measured in the checklist app (S8)

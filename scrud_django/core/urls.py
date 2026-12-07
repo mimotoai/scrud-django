@@ -6,7 +6,9 @@ A link of an API version is reversed within that version alone
 import logging
 import sys
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Literal
 
 from django.core.exceptions import ImproperlyConfigured
@@ -643,11 +645,45 @@ def _code_declared(resource_type) -> bool:
     )
 
 
+_family_memo: ContextVar[dict[str, bool] | None] = ContextVar(
+    "scrud_family_type_memo", default=None
+)
+
+
+@contextmanager
+def family_type_memo() -> Iterator[dict[str, bool]]:
+    """Inside this scope `_family_type`'s answer for a type (a bool per type
+    IRI) is computed once, so a list of many rows reads the family tables
+    once, not once per row. Nested scopes share the outermost one; outside
+    any, `_family_type` is not cached. Per context (thread or task), reset
+    when the outermost scope exits."""
+    memo = _family_memo.get()
+    if memo is not None:
+        yield memo
+        return
+    token = _family_memo.set({})
+    try:
+        yield _family_memo.get()
+    finally:
+        _family_memo.reset(token)
+
+
 def _family_type(resource_type, request) -> bool:
     """Whether `resource_type` is a type a family serves: the type the
     family route serving `request` resolved (its ``type_slug``, which
     carries it), else one whose IRI falls under a family (code families
-    first: they read no database)."""
+    first: they read no database). The answer is memoized per type IRI
+    inside `family_type_memo`."""
+    memo = _family_memo.get()
+    if memo is None:
+        return _decide_family_type(resource_type, request)
+    iri = resource_type.type_uri
+    if iri not in memo:
+        memo[iri] = _decide_family_type(resource_type, request)
+    return memo[iri]
+
+
+def _decide_family_type(resource_type, request) -> bool:
     from scrud_django.core.families import (
         code_family_for,
         database_guarded,
