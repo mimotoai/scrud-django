@@ -14,6 +14,7 @@ from scrud_django.core.authz import (
     may_act_in_context,
     may_read_in_context,
 )
+from scrud_django.core.facts import outside_the_write
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 
 ALLOWED = "allowed"
@@ -30,19 +31,24 @@ def decisions_for(request, type_uri: str, content: dict) -> dict[str, str]:
 
     A PUT the policy refuses outside a write's checks, but allows inside them,
     is ``"possibly"``: a ``scrud_workflow`` condition allows there, as the
-    workflow check decides on submit whether the transition is authorized."""
+    workflow check decides on submit whether the transition is authorized.
+
+    Each is a check of what the request would be allowed, not of its write
+    (`outside_the_write`): a grant condition reads `content` as stored, as a
+    GET of the page reads it, even on the page answering a write."""
     contexts = rbac_contexts_of(content)
     decisions = {}
-    for method in METHODS:
-        permission = Permission(f"http.{method}", type_uri)
-        if may_act_in_context(request, permission, content, contexts):
-            decisions[method] = ALLOWED
-            continue
-        decisions[method] = DENIED
-        if method == "PUT":
-            with _checking_write():
-                if may_act_in_context(request, permission, content, contexts):
-                    decisions[method] = POSSIBLY
+    with outside_the_write():
+        for method in METHODS:
+            permission = Permission(f"http.{method}", type_uri)
+            if may_act_in_context(request, permission, content, contexts):
+                decisions[method] = ALLOWED
+                continue
+            decisions[method] = DENIED
+            if method == "PUT":
+                with _checking_write():
+                    if may_act_in_context(request, permission, content, contexts):
+                        decisions[method] = POSSIBLY
     return decisions
 
 
@@ -53,13 +59,15 @@ def may_send(request, method: str, type_uri: str, body, contexts=None) -> bool:
     `rbac_contexts_of`), reading `body` there, outright or inside a write's
     checks (a ``scrud_workflow`` condition allows there, as for a
     ``"possibly"`` PUT in `decisions_for`). Offering a control is a
-    convenience: the write's own checks decide."""
+    convenience: the write's own checks decide. It is a check of what the
+    request would be allowed, not of its write (`outside_the_write`)."""
     contexts = rbac_contexts_of(body) if contexts is None else contexts
     permission = Permission(f"http.{method}", type_uri)
-    if may_act_in_context(request, permission, body, contexts):
-        return True
-    with _checking_write():
-        return may_act_in_context(request, permission, body, contexts)
+    with outside_the_write():
+        if may_act_in_context(request, permission, body, contexts):
+            return True
+        with _checking_write():
+            return may_act_in_context(request, permission, body, contexts)
 
 
 def may_post(request, type_uri: str, body) -> bool:

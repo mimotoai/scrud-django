@@ -14,8 +14,10 @@ from django.conf import settings
 from django.core import checks
 from django.test import Client, RequestFactory, override_settings
 from django.utils.http import quote_etag
-from scoped_rbac import iris
+from scoped_rbac import access, iris
+from scoped_rbac.policy import Permission, RequestResource
 
+from scrud_django import collection_type_uri_for
 from scrud_django.core import facts
 from scrud_django.models import Resource
 from scrud_django.registration import ResourceRegistration
@@ -290,6 +292,7 @@ def test_each_context_of_a_multi_context_resource(front_end):
 
 
 TODO = "tests://ToDo"
+TODO_LIST_OF = collection_type_uri_for(TODO)
 A_TODO = {
     "title": "Buy milk",
     "priority": "medium",
@@ -471,3 +474,168 @@ def test_own_model_reads_facts():
     response = client_for(owner).put(url, body, content_type="application/json")
     assert response.status_code == 200, response.content
     assert Article.objects.get(pk=article.pk).title == "renamed"
+
+
+@pytest.mark.django_db
+def test_a_record_reaches_only_its_own_writes_checks(front_end, settings):
+    """A write's record applies to the checks of that write alone: the same
+    action, on its type, of its item. A check made during it of another
+    type, of another item of its type (a model instance of another pk), or
+    of what the request would be allowed (`facts.outside_the_write`) reads
+    the resource it checks as a read does: ``stored`` its content,
+    ``proposed`` null. Its own checks read the record."""
+    other = {"name": "another", "rbac_context": "q"}
+    seen = {}
+
+    def fields_of(request, permission, resource):
+        return facts.request_fields(
+            request, permission=permission, context="q", resource=resource
+        )
+
+    def spying(request, *, permission, context, resource):
+        record = facts.recorded_write(request)
+        if record is not None and record.stored is not None and not seen:
+            another_row = Resource.objects.exclude(pk=record.pk).first()
+            assert another_row is not None
+            same = Permission("http.PUT", PP)
+            seen["another type"] = fields_of(
+                request, Permission("http.PUT", TODO), other
+            )
+            seen["another item"] = fields_of(
+                request, same, RequestResource(another_row, other)
+            )
+            with facts.outside_the_write():
+                seen["outside the write"] = fields_of(request, same, other)
+            seen["its own"] = fields_of(request, same, other)
+        return facts.request_fields(
+            request, permission=permission, context=context, resource=resource
+        )
+
+    spying.extends = True
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": spying}
+    me = user_with(({"http.GET": [PP], "http.PUT": {PP: cel(OWNS_OR_UNLOOKED)}}, "q"))
+    profile(front_end, {"name": "theirs", "owner": "someone", "rbac_context": "q"})
+    mine = profile(
+        front_end, {"name": "mine", "owner": iri_of(me), "rbac_context": "q"}
+    )
+    body = dict(mine.content, display_name="changed")
+    response = put(client_for(me), front_end, mine, body)
+    assert response.status_code == 200, response.content
+    assert set(seen) == {"another type", "another item", "outside the write", "its own"}
+    for name in ("another type", "another item", "outside the write"):
+        assert seen[name]["stored"] == other, name
+        assert seen[name]["proposed"] is None, name
+    assert seen["its own"]["stored"] == mine.content
+    assert seen["its own"]["proposed"] == body
+
+
+@pytest.mark.django_db
+def test_facts_name_no_context_as_given(rf):
+    """Ledger ruling R1: a check naming no context (``SOME_CONTEXT``, or a
+    placeholder for a value that is not a ``str``) reads ``stored`` and
+    ``proposed`` as recorded, and no ``prior_states``."""
+    from scoped_rbac.rbac_contexts import SOME_CONTEXT
+
+    user = user_with(({"http.PUT": {TODO: cel('"done" in prior_states')}}, "q"))
+    request = rf.put("/")
+    request.user = user
+    stored = dict(A_TODO, status="done")
+    proposed = dict(A_TODO, status="done", rbac_context=["q", "r"])
+    facts.record_write(request, proposed=proposed, stored=stored)
+    permission = Permission("http.PUT", TODO)
+    for context in (SOME_CONTEXT, access.context_name(5)):
+        fields = facts.request_fields(
+            request, permission=permission, context=context, resource=proposed
+        )
+        assert fields["stored"] == stored
+        assert fields["proposed"] == proposed
+        assert fields["prior_states"] == []
+    # Named, the same record is read in the context, with its states.
+    fields = facts.request_fields(
+        request, permission=permission, context="q", resource=proposed
+    )
+    assert fields["stored"] == stored
+    assert fields["proposed"] == dict(proposed, rbac_context="q")
+    assert fields["prior_states"] == ["done"]
+
+
+@pytest.mark.django_db
+def test_a_workflow_policy_is_looked_up_once_per_context_of_a_request(
+    front_end, monkeypatch
+):
+    """``prior_states`` reads the context's workflow policy once in a
+    request, however many rows a list checks there."""
+    from scrud_django import workflow
+
+    looked_up = []
+    lookup = workflow.workflow_policy_for
+
+    def counting(resource_type, context):
+        looked_up.append((resource_type, context))
+        return lookup(resource_type, context)
+
+    monkeypatch.setattr(workflow, "workflow_policy_for", counting)
+    api_url(front_end, "todos-list")
+    for title in ("a", "b", "c", "d"):
+        ResourceRegistration.register(dict(A_TODO, title=title, status="done"), "todos")
+    reader = user_with(
+        ({"http.GET": {TODO: cel('"done" in prior_states')}}, "q"),
+        ({"http.GET": [TODO_LIST_OF]}, "q"),
+    )
+    response = client_for(reader).get(api_url(front_end, "todos-list"))
+    assert response.status_code == 200, response.content
+    assert len(response.json()["content"]) == 4
+    assert looked_up.count((TODO, "q")) == 1, looked_up
+
+
+@pytest.mark.django_db
+def test_the_ui_answer_to_a_put_offers_the_form_its_page_offers(settings):
+    """The page answering a successful UI PUT decides what it offers on the
+    resource as written, read as a GET of the page reads it: not on the
+    write's facts, nor as a write scrud does not record."""
+    from .fixtures import TYPE_URI_TODO_LIST, UI_TYPE_URIS, register_test_types
+    from .ui import UI_URLCONF, ui_url
+
+    settings.ROOT_URLCONF = UI_URLCONF
+    register_test_types()
+    condition = "(stored == null && proposed != null) || " + OWNS
+    owner = user_with(
+        (
+            {
+                "http.GET": [
+                    TYPE_URI_TODO_LIST,
+                    collection_type_uri_for(TYPE_URI_TODO_LIST),
+                    *UI_TYPE_URIS,
+                ],
+                "http.PUT": {TYPE_URI_TODO_LIST: cel(condition)},
+            },
+            "project-a",
+        )
+    )
+    stored = ResourceRegistration.register(
+        {
+            "title": "Groceries",
+            "rbac_context": "project-a",
+            "owner": iri_of(owner),
+            "items": [],
+        },
+        "todo-lists",
+    )
+    from django.urls import reverse
+
+    url = ui_url(reverse("todo-lists-detail", args=[stored.pk]))
+    client = client_for(owner)
+    response = client.get(url, HTTP_HX_REQUEST="true")
+    assert response.status_code == 200, response.content
+    assert "hx-put" in response.content.decode()
+    response = client.put(
+        url,
+        json.dumps({**stored.content, "title": "Renamed"}),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(stored.etag),
+        HTTP_HX_REQUEST="true",
+    )
+    assert response.status_code == 200, response.content
+    output = response.content.decode()
+    assert "Renamed" in output
+    assert "hx-put" in output

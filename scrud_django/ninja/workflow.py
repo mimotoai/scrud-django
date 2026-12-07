@@ -482,7 +482,7 @@ class ModelWorkflow:
         model = self.model
         try:
             # What it writes, for every check it makes (`core.facts`).
-            record_write(request, proposed=dict(values))
+            record_write(request, proposed=dict(values), type_iris=(self.iri,))
             if check_stored is not None and instance is None:
                 raise TypeError(
                     f"save_checked of {self.model._meta.label}: check_stored is "
@@ -508,6 +508,7 @@ class ModelWorkflow:
                         request,
                         stored=state_of(current),
                         stored_contexts=contexts_of(contexts_for, current),
+                        pk=current.pk,
                     )
                     if check_stored is not None:
                         check_stored(current)
@@ -1154,7 +1155,7 @@ class ModelWorkflow:
         checked = copy.copy(request)
         checked.method = COVERED_ITEM_METHOD if item else COVERED_LIST_METHOD
         # What it writes, before its first check.
-        record_write(checked, proposed=dict(values))
+        record_write(checked, proposed=dict(values), type_iris=(self.iri,))
         with labelled:
             resolve_user(checked)
             with self.covering(checked, item=item):

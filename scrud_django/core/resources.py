@@ -455,7 +455,12 @@ def load_for_read(
     if body is not None and method == request.method and _writes_a_body(request):
         # The content before the write, for its object check and every
         # check after it (`core.facts`).
-        record_write(request, stored=content_of(obj))
+        record_write(
+            request,
+            stored=content_of(obj),
+            type_iris=(resource_type.type_uri,),
+            pk=obj.pk,
+        )
     check_object(
         _as_method(request, method),
         resource_type,
@@ -679,8 +684,19 @@ def check_request(
             allowed = _request_checks_pass(read, _as_list_requirement(requirement))
     else:
         if body is not None and _writes_a_body(request):
-            # The write's facts, before its first check (`core.facts`).
-            record_write(request, proposed=body)
+            # The write's facts, before its first check (`core.facts`), and
+            # the types its checks name.
+            record_write(
+                request,
+                proposed=body,
+                type_iris=(
+                    resource_type.type_uri,
+                    *(
+                        getattr(leaf, "type_iri", None)
+                        for leaf in requirement_leaves(requirement)
+                    ),
+                ),
+            )
         covered = COVERED_LIST_METHOD if list_route else COVERED_ITEM_METHOD
         with authorizing_write(request, covered=request.method == covered):
             allowed = _request_checks_pass(request, requirement, body)

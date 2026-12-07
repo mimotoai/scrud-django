@@ -482,7 +482,12 @@ def validate_write(
     if stored is not None:
         # The content before the write, for every check after this one
         # (`scrud_django.core.facts`): check_request recorded the body.
-        record_write(request, stored=content_of(stored))
+        record_write(
+            request,
+            stored=content_of(stored),
+            type_iris=(resource_type.type_uri, type_iri),
+            pk=stored.pk,
+        )
     # POST is served on the list route only, PUT on the item route only.
     refuse_unserved(
         resource_type, "POST" if stored is None else "PUT", item=stored is not None

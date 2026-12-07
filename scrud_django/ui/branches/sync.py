@@ -13,6 +13,7 @@ from scrud_django.core.authz import (
     may_act_in_context,
     resource_contexts,
 )
+from scrud_django.core.facts import outside_the_write
 from scrud_django.exceptions import (
     UIBranchInvalidError,
     UIPushConflictError,
@@ -169,16 +170,19 @@ class _Write:
         this write directly: `method` on the item's type in its authorizing
         context on the target, for what is written, and, for a PUT or DELETE,
         on the target's stored row in its stored contexts, as a direct write's
-        object check (``get_object()``) reads it."""
+        object check (``get_object()``) reads it. Neither is a check of the
+        request's own write (`outside_the_write`): each reads what it checks,
+        not the push's body."""
         item = self.content if self.content is not None else self.row.content
         context = authorizing_context(self.kind, item, self.target)
         permission = Permission(self.method, self.type_uri)
-        allowed = may_act_in_context(request, permission, item, [context])
-        if allowed and self.row is not None:
-            stored = self.row.content
-            allowed = may_act_in_context(
-                request, permission, stored, resource_contexts(stored)
-            )
+        with outside_the_write():
+            allowed = may_act_in_context(request, permission, item, [context])
+            if allowed and self.row is not None:
+                stored = self.row.content
+                allowed = may_act_in_context(
+                    request, permission, stored, resource_contexts(stored)
+                )
         if not allowed:
             raise UIPushForbiddenError(self.kind, self.key)
 
@@ -345,14 +349,17 @@ def _once(compute):
 def _may_on_branch(request, method, branch: Branch, stored: Resource | None):
     """Refuse (``access.AccessDenied``, 403) unless `request` may `method`
     branch `branch` (stored as `stored`, ``None`` for a virtual main) in
-    its context."""
+    its context: a check of the branch, not of the request's own write
+    (`outside_the_write`)."""
     content = (
         stored.content
         if stored is not None
         else {"name": branch.name, "rbac_context": branch.context}
     )
     permission = Permission(method, UI_BRANCH_TYPE_URI)
-    if not may_act_in_context(request, permission, content, [branch.context]):
+    with outside_the_write():
+        allowed = may_act_in_context(request, permission, content, [branch.context])
+    if not allowed:
         raise access.AccessDenied(
             f"A push from branch {branch.name!r} needs {method} on it: it reads "
             "and empties its overrides."

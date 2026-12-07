@@ -1196,6 +1196,12 @@ class ResourceViewMixin(
             read[using] = get_resource_type_for(self.resource_type_name, using=using)
         return read[using]
 
+    def write_type_iris(self, request) -> tuple[str, ...]:
+        """The types a write's checks name (`scrud_django.core.facts`): the
+        view's (``resource_type_iri_for``: its permissions' and post-save
+        check's) and its resource type's (the workflow check's)."""
+        return (self.resource_type_iri_for(request), self.get_resource_type().type_uri)
+
     def get_queryset(self):
         """The type's resources. Inside a locked write (`dispatch`) they are
         read on the write database with their rows locked
@@ -1242,7 +1248,12 @@ class ResourceViewMixin(
         if self.request.method == "PUT" and not access.checks_allow(self.request):
             # The content before the write, for its object check and every
             # check after it (`core.facts`).
-            record_write(self.request, stored=content_of(obj))
+            record_write(
+                self.request,
+                stored=content_of(obj),
+                type_iris=self.write_type_iris(self.request),
+                pk=obj.pk,
+            )
         with checks_read_content(self):
             self.check_object_permissions(self.request, self.object_for_checks(obj))
         return obj
@@ -1565,7 +1576,11 @@ class ResourceViewMixin(
                 if request.method in WRITE_FACT_METHODS:
                     # The write's facts, before its first check
                     # (`core.facts`).
-                    record_write(request, proposed=request.data)
+                    record_write(
+                        request,
+                        proposed=request.data,
+                        type_iris=self.write_type_iris(request),
+                    )
             with self.write_checks(request):
                 super().check_permissions(request)
             self.check_request_hooks(request)
