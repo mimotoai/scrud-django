@@ -23,6 +23,7 @@ from django.utils.translation import gettext
 from scoped_rbac import access, problems
 from scrudful.conditional import ConditionalResult
 
+from scrud_django.core import refusals
 from scrud_django.exceptions import ScrudException
 
 PROBLEM_JSON = problems.PROBLEM_JSON
@@ -177,26 +178,48 @@ def access_error_answer(
     authenticating by the session; they differ for a route without
     session authentication (a session user DRF's authenticators do not
     read gets DRF's 401, a 403 here) and for one with no authenticators at
-    all (DRF answers 403 even to the anonymous, a 401 here)."""
+    all (DRF answers 403 even to the anonymous, a 401 here).
+
+    A refusal's 401 or 403 carries its ``reasons`` (the messages of the
+    requester's conditions that refused it, spec 2026-12-06 §4) as its
+    ``reasons`` member, the problem's or the native body's, when it has any
+    (`refusal_reasons`); without any it is answered as before. Whether the
+    requester may be told them is decided where the refusal is raised
+    (`scrud_django.core.resources.item_refusal`)."""
     if isinstance(exc, access.AccessDenied) and _anonymous(request):
+        reasons = refusal_reasons(exc, request)
         if uniform:
-            body = problems.error_problem(401)
+            body = problems.error_problem(401, reasons=reasons)
         else:
-            body = {"detail": not_authenticated_detail()}
+            body = {
+                "detail": not_authenticated_detail(),
+                **problems.reasons_member(reasons),
+            }
         headers = dict(PROBLEM_HEADERS if uniform else NATIVE_HEADERS)
         if challenge:
             headers["WWW-Authenticate"] = challenge
         return 401, body, headers
     status, problem = problems.from_access_error(exc)
+    reasons = ()
+    if isinstance(exc, access.AccessDenied) and status == 403:
+        reasons = refusal_reasons(exc, request)
     if uniform:
+        problem = {**problem, **problems.reasons_member(reasons)}
         return status, problem, dict(PROBLEM_HEADERS)
     if isinstance(exc, access.InvalidContext):
         native = {exc.field: [exc.message]}
     elif isinstance(exc, access.ReservedContext | access.PrimaryKeyChanged):
         native = [exc.message]
     else:
-        native = {"detail": exc.message}
+        native = {"detail": exc.message, **problems.reasons_member(reasons)}
     return status, native, dict(NATIVE_HEADERS)
+
+
+def refusal_reasons(exc, request=None) -> tuple[str, ...]:
+    """The reasons of the refusal `exc` (`scrud_django.core.refusals
+    .reasons_of`): its own ``reasons`` whenever it has the attribute, else
+    those a check recorded on `request` (ledger ruling R4)."""
+    return refusals.reasons_of(exc, request)
 
 
 def _anonymous(request) -> bool:

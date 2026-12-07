@@ -785,15 +785,17 @@ def _item_write(request, source, obj, body):
     """The write of the item `obj` of `source`'s type by `request`'s method
     (`scrud_django.core.writes.write_item`), on the write database."""
     rtype = _resource_type(request, source)
-    return writes.write_item(
-        request,
-        rtype,
-        obj,
-        request.method,
-        body,
-        requirement=requirement_for(rtype),
-        using=write_db(),
-    )
+    requirement = requirement_for(rtype)
+    with resources.item_refusal(request, rtype, obj.pk, requirement):
+        return writes.write_item(
+            request,
+            rtype,
+            obj,
+            request.method,
+            body,
+            requirement=requirement,
+            using=write_db(),
+        )
 
 
 def _item_operation_options(source, ctx):
@@ -806,13 +808,18 @@ def _item_operation_options(source, ctx):
         if request.method == "PUT" and not access.checks_allow(request):
             body = request_json(request)
             check_body(body, present=_body_present(request))
+        requirement = requirement_for(rtype)
         # scrudful's load (`load_for_read`, below) asks the object check
         # next: what this check cannot decide yet, it defers to it.
-        with _options_denials(request), resources.checking_item_request():
+        with (
+            _options_denials(request),
+            resources.item_refusal(request, rtype, path_params["slug"], requirement),
+            resources.checking_item_request(),
+        ):
             resources.check_request(
                 request,
                 rtype,
-                requirement_for(rtype),
+                requirement,
                 list_route=False,
                 body=body,
             )
@@ -827,12 +834,16 @@ def _item_operation_options(source, ctx):
         if request.method == "PUT" and not allow_copy:
             body = request_json(request)
         lock = request.method in LOCKED_METHODS and not allow_copy
-        with _options_denials(request):
+        requirement = requirement_for(rtype)
+        with (
+            _options_denials(request),
+            resources.item_refusal(request, rtype, slug, requirement),
+        ):
             obj = resources.load_for_read(
                 request,
                 rtype,
                 slug,
-                requirement=requirement_for(rtype),
+                requirement=requirement,
                 method=request.method,
                 body=body,
                 lock_using=write_db() if lock else None,

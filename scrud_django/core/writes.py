@@ -63,6 +63,7 @@ from scrud_django.core.authz import (
     _workflow_decision,
     content_of,
     may_act_in_context,
+    refusal_reasons_in_context,
     request_actor,
 )
 from scrud_django.core.bodies import check_body
@@ -587,20 +588,32 @@ def check_post_save(
     permission = Permission(access.action_iri_for(request.method), type_iri)
     for leaf in requirement_leaves(requirement):
         contexts = access.usable_contexts(leaf.contexts_for(check))
+        access.record_reasons(request, ())
         allowed = leaf.has_object_permission(request, check) and all(
             leaf.has_context_permission(request, check, context) for context in contexts
         )
-        if allowed and not (asks_grants_itself(leaf) or is_hook(leaf)):
+        if not allowed:
+            # The reasons its refusal recorded, read now: in the post-save
+            # check's block (`authorizing_write`), whose facts it read.
+            reasons = access.recorded_reasons(request)
+            access.record_reasons(request, ())
+            raise access.AccessDenied(reasons=reasons)
+        if not (asks_grants_itself(leaf) or is_hook(leaf)):
             # Its own has_context_permission (and its super() call) read
             # the content as stored, or its class is not trusted to ask
             # the grants: they are asked too, each context as the resource
             # is there. Object checks only narrow.
-            allowed = all(
-                may_act_in_context(request, permission, check, [context])
+            refused = [
+                context
                 for context in contexts
-            )
-        if not allowed:
-            raise access.AccessDenied()
+                if not may_act_in_context(request, permission, check, [context])
+            ]
+            if refused:
+                raise access.AccessDenied(
+                    reasons=refusal_reasons_in_context(
+                        request, permission, check, refused
+                    )
+                )
 
 
 def check_every_context_of_policy(

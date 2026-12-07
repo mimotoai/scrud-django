@@ -412,12 +412,23 @@ def _refused_put(
     type_uri = resource_type.type_uri
     messages = []
     if status == 403 and body is not None:
-        messages = refusal_messages(request, type_uri, body, stored.content)
+        # Those the problem's reasons do not already tell.
+        told = _reasons(problem)
+        messages = [
+            message
+            for message in refusal_messages(request, type_uri, body, stored.content)
+            if message not in told
+        ]
     decisions = decisions_for(request, type_uri, stored.content)
     if body is None or decisions["GET"] != ALLOWED or decisions["PUT"] == DENIED:
         return _notices(_problem_messages(problem, status) + messages)
     errors = _field_errors(problem)
-    errors[""] = [_problem_message(problem, status), *errors.get("", []), *messages]
+    errors[""] = [
+        _problem_message(problem, status),
+        *_reasons(problem),
+        *errors.get("", []),
+        *messages,
+    ]
     # Only the body's values come from the request: what the user may do
     # (the Delete button), the stylesheets' contexts and the ETag the form
     # writes at (never an If-Match of "*") are the stored resource's.
@@ -647,11 +658,22 @@ def _problem_message(problem, status) -> str:
 
 
 def _problem_messages(problem, status) -> list[str]:
-    """The problem's message, then each of its field errors."""
-    messages = [_problem_message(problem, status)]
+    """The problem's message, then its reasons (`_reasons`), then each of
+    its field errors."""
+    messages = [_problem_message(problem, status), *_reasons(problem)]
     for pointer, found in _field_errors(problem).items():
         messages.extend(f"{pointer}: {m}" if pointer else m for m in found)
     return messages
+
+
+def _reasons(problem) -> list[str]:
+    """The problem's ``reasons`` (a refusal's: the messages of the
+    requester's conditions that refused it, spec 2026-12-06 §4), each once,
+    in order; the strings among them only."""
+    reasons = problem.get("reasons")
+    if not isinstance(reasons, list):
+        return []
+    return list(dict.fromkeys(r for r in reasons if isinstance(r, str) and r))
 
 
 def _field_errors(problem) -> dict[str, list[str]]:

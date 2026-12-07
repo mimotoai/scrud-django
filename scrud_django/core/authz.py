@@ -322,6 +322,19 @@ def may_act_in_context(request, permission, obj, contexts):
     )
 
 
+def refusal_reasons_in_context(request, permission, obj, contexts, *, every=False):
+    """The reasons of `permission` refused on `obj` in `contexts`
+    (``access.refusal_reasons``), each context's conditions reading `obj`
+    as it is there (`condition_resource`, with `every`), as
+    `may_act_in_context` read them: in order, each message once."""
+    reasons = {}  # Insertion-ordered: each message once, where first seen.
+    for context in access.usable_contexts(contexts):
+        resource = condition_resource(obj, context, every=every)
+        found = access.refusal_reasons(request, permission, [context], resource)
+        reasons.update(dict.fromkeys(found))
+    return tuple(reasons)
+
+
 def may_read_in_context(request, resource_type, obj, contexts):
     """`may_act_in_context` for ``http.GET`` on `resource_type`
     (``access.may_read``). A condition reads `obj` as stored, as every GET

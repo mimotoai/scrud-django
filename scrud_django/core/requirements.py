@@ -37,6 +37,7 @@ from scrud_django.core.authz import (
     _not_checking_write,
     condition_resource,
     may_act_in_context,
+    refusal_reasons_in_context,
     resource_contexts,
 )
 from scrud_django.core.facts import before_the_lookup
@@ -454,6 +455,7 @@ class GrantsLeaf:
         ``stored`` or ``prior_states`` is undetermined, and deferred."""
         if request.method == "OPTIONS":
             return True
+        access.record_reasons(request, ())
         if request.method in ("PUT", "POST") and not access.checks_allow(request):
             content = access.contexts_body(body)
             rbac_contexts, resource, written = access.request_contexts(
@@ -479,22 +481,54 @@ class GrantsLeaf:
                     list_request=defers,
                     written=written,
                 )
-        except access.AccessDenied:
+        except access.AccessDenied as exc:
+            # Its reasons, deferred (`access.record_reasons`): read where
+            # the refusal is answered, inside the block of its facts
+            # (`scrud_django.core.refusals`); before the lookup, read as the
+            # block leaves it.
+            refusal = exc
+            access.record_reasons(request, lambda: refusal.reasons)
             return False
         return True
 
     def has_object_permission(self, request, obj):
+        """Whether the grants allow the request on `obj` in one of its
+        contexts (superusers only for none). A refusal records its reasons
+        (`access.record_reasons`, deferred): those of every context."""
+        access.record_reasons(request, ())
         contexts = access.usable_contexts(self.contexts_for(obj))
         if not contexts:
             # Granted by no role: only superusers may act on it.
             return access.may_act_on(request, self._permission(request), obj, [])
-        return any(
+        if any(
             self.has_context_permission(request, obj, context) for context in contexts
+        ):
+            access.record_reasons(request, ())
+            return True
+        permission = self._permission(request)
+        every = _every_context.get()
+        access.record_reasons(
+            request,
+            lambda: refusal_reasons_in_context(
+                request, permission, obj, contexts, every=every
+            ),
         )
+        return False
 
     def has_context_permission(self, request, obj, context):
+        """Whether the grants allow the request on `obj` in `context`, its
+        conditions reading `obj` as it is there. A refusal records its
+        reasons (`access.record_reasons`, deferred)."""
+        access.record_reasons(request, ())
         resource = condition_resource(obj, context, every=_every_context.get())
-        return access.may_act_in(request, self._permission(request), context, resource)
+        permission = self._permission(request)
+        if access.may_act_in(request, permission, context, resource):
+            return True
+        access.record_reasons(
+            request,
+            lambda: access.refusal_reasons(request, permission, [context], resource),
+        )
+        return False
 
 
 def _leaves(entries):

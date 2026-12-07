@@ -6,20 +6,39 @@ or off, as the UI tells them none (`tests.test_ui_writes`); a reader's, and a
 refused create's, carry them."""
 
 import json
+from uuid import uuid4
 
 import pytest
+from django.contrib.auth.models import User
 from django.db import connection
+from django.test import Client, RequestFactory, override_settings
 from django.urls import reverse
 from django.utils.http import quote_etag
+from django.utils.timezone import now
 from safetydance_django.test import *  # noqa: F403, F401
+from scoped_rbac import iris, problems
+from scoped_rbac.models import Role, RoleAssignment
+from scoped_rbac.policy import PolicyNode, policy_from_json
 
+from scrud_django import registration
+from scrud_django.core import transitions
 from scrud_django.core.resources import item_refusal_shows_reasons
+from scrud_django.exceptions import HiddenWorkflowTransitionError
+from scrud_django.models import Resource
 from scrud_django.registration import ResourceRegistration, get_resource_type_for
 
+from .factories import UserFactory
 from .fixtures import *  # noqa: F401, F403
-from .fixtures import DEFAULT_CONTEXT, TYPE_URI_TODO, assign_role
-from .front_ends import api_url
+from .fixtures import DEFAULT_CONTEXT, TYPE_URI_TODO, assign_role, user_with
+from .front_ends import SETUP_TIME, Case, api_url, parity, serve_both
+from .models import Article, Note
+from .rbac_defaults import TYPE_URI_PARTNER_PROFILES
+from .resource_types import WORKFLOW_NOTE_TYPE_URI
 from .steps import *  # noqa: F403, F401
+from .test_workflow_when import ASSIGNEE_ACTS, WFP, checklist, scrud_workflow
+from .test_workflow_when import TODO as CHECKLIST
+from .ui import UI_URLCONF, ui_url
+from .workflow_defaults import ARTICLE
 
 TODO = {
     "title": "Buy milk",
@@ -46,21 +65,6 @@ FORBIDDEN = {
 }
 
 UNIFORM = pytest.mark.parametrize("uniform", [True, False], ids=["uniform", "native"])
-
-
-@pytest.fixture
-def ninja_carries_no_reasons_yet(request, front_end):
-    """The ninja front end answers no refusal with ``reasons`` until #60's
-    Task 5 has its access errors carry them (its core raises
-    ``AccessDenied()`` without them): a test expecting them fails there,
-    strictly, so that it is noticed when it starts passing."""
-    if front_end == "ninja":
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                reason="ninja carries no refusal reasons until #60 Task 5",
-            )
-        )
 
 
 def a_todo(front_end):
@@ -99,9 +103,7 @@ def test_a_non_readers_refused_put_carries_no_reasons(front_end, settings, unifo
 @pytest.mark.django_db
 @UNIFORM
 @test_context
-def test_a_readers_refused_put_carries_its_reasons(
-    front_end, ninja_carries_no_reasons_yet, settings, uniform
-):
+def test_a_readers_refused_put_carries_its_reasons(front_end, settings, uniform):
     settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "UNIFORM_ERRORS": uniform}
     todo = a_todo(front_end)
     reader = assign_role(
@@ -114,9 +116,7 @@ def test_a_readers_refused_put_carries_its_reasons(
 
 @pytest.mark.django_db
 @test_context
-def test_a_refused_create_carries_its_reasons_without_a_read_grant(
-    front_end, ninja_carries_no_reasons_yet
-):
+def test_a_refused_create_carries_its_reasons_without_a_read_grant(front_end):
     """The rule is an item's: a create refuses the body its requester sent,
     and there is no stored resource for the reasons to tell of."""
     api_url(front_end, "todos-list")
@@ -180,3 +180,531 @@ def test_item_refusal_shows_reasons_only_for_an_item_found_readable():
     assert not item_refusal_shows_reasons(resource_type, todo.pk + 1000, readable)
     assert not item_refusal_shows_reasons(resource_type, "not-a-key", readable)
     assert asked == []
+
+
+# Grants conditioned on the operation's facts (#60), and their messages.
+
+PP = TYPE_URI_PARTNER_PROFILES
+OWNS = "stored.owner == requester.iri"
+OWNER_ONLY = "Only the owner can change it."
+ASSIGNEE_ONLY = "Only the assignee of the checklist's current step can change it."
+WORKFLOW_ERROR = "http://api.openteams.com/http-problem/workflow-transition-invalid"
+NOTE = WORKFLOW_NOTE_TYPE_URI
+
+# As tests/test_core_workflow.py's (which imports DRF).
+NOTE_POLICY = {
+    "resource_type": NOTE,
+    "rbac_context": "a",
+    "initial_states": {"draft": 'state == "draft"'},
+    "states": {"published": 'state == "published"'},
+    "transitions": {"publish": {"from": "draft", "to": "published"}},
+}
+DRAFT = {"state": "draft", "rbac_context": "a"}
+PUBLISHED = {"state": "published", "rbac_context": "a"}
+SHARED_POLICY = {
+    "resource_type": NOTE,
+    "initial_states": {"any": "true"},
+    "states": {},
+    "transitions": {},
+}
+NOT_AUTHORIZED = (
+    "The user isn't authorized to perform this state transition on this resource."
+)
+
+
+def iri_of(user):
+    """`user`'s IRI, as the ``requester`` fact names it."""
+    return iris.user_iri(RequestFactory().get("/"), user)
+
+
+def owned_by(message=OWNER_ONLY):
+    """A PUT of partner profiles conditioned on its requester owning the
+    stored one, with `message` (``None``: none)."""
+    condition = {"condition": OWNS}
+    if message is not None:
+        condition["message"] = message
+    return {PP: condition}
+
+
+def a_profile(front_end, owner, **content):
+    api_url(front_end, "partner-profiles-list")
+    return ResourceRegistration.register(
+        {"name": "theirs", "owner": iri_of(owner), "rbac_context": "q", **content},
+        "partner-profiles",
+    )
+
+
+def put_profile(front_end, user, profile, body=None, status=403):
+    """`user`'s PUT of `body` (by default the stored content, renamed) over
+    `profile`: its status is `status`; its body, parsed."""
+    if body is None:
+        body = dict(profile.content, display_name="changed")
+    client = Client()
+    client.force_login(user)
+    response = client.put(
+        api_url(front_end, "partner-profiles-detail", args=[profile.pk]),
+        json.dumps(body),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(profile.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == status, response.content
+    return json.loads(response.content)
+
+
+@pytest.mark.django_db
+def test_403_carries_the_grant_message(front_end):
+    """The object check refuses (another's profile, which the requester may
+    read): the 403 carries the message of the condition that refused it."""
+    other = user_with(({"http.GET": [PP], "http.PUT": owned_by()}, "q"))
+    profile = a_profile(front_end, UserFactory())
+    body = put_profile(front_end, other, profile)
+    assert body == {**FORBIDDEN[True], "reasons": [OWNER_ONLY]}
+    assert Resource.objects.get(pk=profile.pk).content == profile.content
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "condition, message",
+    [
+        # Refuses under the stored content the write replaces; would allow
+        # under none (the facts outside the write's checks).
+        ("stored == null", "Only what is not stored yet."),
+        # Refuses under either.
+        ('stored != null && stored.name == "nope"', "Only the one named nope."),
+    ],
+    ids=["refuses-only-under-the-facts", "refuses-under-either"],
+)
+def test_reasons_are_those_of_the_writes_facts(front_end, condition, message):
+    """A PUT's reasons are its conditions evaluated with the write's facts
+    (``stored``: the content it replaces), as its checks evaluated them,
+    never outside them."""
+    me = user_with(
+        (
+            {
+                "http.GET": [PP],
+                "http.PUT": {PP: {"condition": condition, "message": message}},
+            },
+            "q",
+        )
+    )
+    profile = a_profile(front_end, me)
+    body = put_profile(front_end, me, profile)
+    assert body == {**FORBIDDEN[True], "reasons": [message]}
+
+
+@pytest.mark.django_db
+def test_reasons_name_only_the_conditions_that_refused(front_end):
+    """A workflow policy stored (server-side) in two contexts governs both:
+    its update is checked in each (``check_every_context_of_policy``). The
+    grant in "a" allows (``stored`` is the policy the write replaces), the
+    one in "b" refuses: the 403 carries only the refusing grant's message,
+    the conditions evaluated with the write's facts. Evaluated without them
+    (``stored`` null), the grant in "a" would refuse too, and its message
+    show."""
+    never = "Never in b."
+    stored_is_ours = {
+        "condition": f'stored.resource_type == "{NOTE}"',
+        "message": "Only the notes' policy.",
+    }
+    refuses = {"condition": 'stored.resource_type == "nope"', "message": never}
+    me = user_with(
+        ({"http.GET": [WFP], "http.PUT": {WFP: stored_is_ours}}, "a"),
+        ({"http.GET": [WFP], "http.PUT": {WFP: refuses}}, "b"),
+    )
+    api_url(front_end, "workflow-policies-list")
+    shared = ResourceRegistration.register(
+        dict(SHARED_POLICY, rbac_context=["a", "b"]), "workflow-policies"
+    )
+    client = Client()
+    client.force_login(me)
+    response = client.put(
+        api_url(front_end, "workflow-policies-detail", args=[shared.pk]),
+        json.dumps(dict(SHARED_POLICY, rbac_context="a")),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(shared.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == 403, response.content
+    assert json.loads(response.content) == {**FORBIDDEN[True], "reasons": [never]}
+    assert Resource.objects.get(pk=shared.pk).content == shared.content
+
+
+def participant(*, message=ASSIGNEE_ONLY, reads_policy=True):
+    """A Participant in "org" (spec, "The app's rule, as grants"): the
+    in-place update and ``submit``, only for the assignee of the step the
+    stored checklist is in, with `message` (``None``: none)."""
+    condition = scrud_workflow(["__SAME_STATE__", "submit"], when=ASSIGNEE_ACTS)
+    if message is not None:
+        condition["message"] = message
+    reads = [CHECKLIST, WFP] if reads_policy else [CHECKLIST]
+    return user_with(({"http.GET": reads, "http.PUT": {CHECKLIST: condition}}, "org"))
+
+
+def put_checklist(front_end, user, resource, status=400):
+    client = Client()
+    client.force_login(user)
+    response = client.put(
+        api_url(front_end, "todos-detail", args=[resource.pk]),
+        json.dumps(dict(resource.content, answers={"q1": "no"})),
+        content_type="application/json",
+        HTTP_IF_MATCH="*",
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == status, response.content
+    return json.loads(response.content)
+
+
+@pytest.mark.django_db
+def test_workflow_refusal_carries_when_messages(front_end):
+    """A non-assignee's update: the workflow check refuses it (its ``when``
+    is false), with the message of the ``scrud_workflow`` condition."""
+    resource = checklist(front_end, UserFactory())
+    body = put_checklist(front_end, participant(), resource)
+    assert body["type"] == WORKFLOW_ERROR
+    assert body["message"] == NOT_AUTHORIZED
+    assert body["reasons"] == [ASSIGNEE_ONLY]
+    assert Resource.objects.get(pk=resource.pk).content == resource.content
+
+
+@pytest.mark.django_db
+def test_hidden_refusals_carry_none(front_end):
+    """A refusal that hides what the requester may not read carries no
+    reasons: the 404 of an item they may not read, and the workflow error
+    under a policy they may not read."""
+    writer = user_with(({"http.PUT": owned_by()}, "q"))
+    profile = a_profile(front_end, UserFactory())
+    client = Client()
+    client.force_login(writer)
+    response = client.put(
+        api_url(front_end, "partner-profiles-detail", args=[profile.pk]),
+        json.dumps(dict(profile.content, display_name="changed")),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(profile.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == 404
+    assert "reasons" not in json.loads(response.content)
+    assert OWNER_ONLY not in response.content.decode()
+
+    resource = checklist(front_end, UserFactory())
+    body = put_checklist(front_end, participant(reads_policy=False), resource)
+    assert body["detail"] == HiddenWorkflowTransitionError.MESSAGE
+    assert "reasons" not in body
+    assert ASSIGNEE_ONLY not in json.dumps(body)
+
+
+ANONYMOUS_PUTS = {"http.PUT": {TYPE_URI_TODO: NOT_DONE}}
+
+
+def anonymous_policy(definition):
+    """``POLICY_FOR_UNAUTHENTICATED`` granting `definition` (a role's) in the
+    default context. Built from the role's own policy: scoped-rbac's
+    ``policy_from_json`` of a whole policy (contexts first) reads a
+    condition with a message as an invalid one (follow-up
+    ``context-policy-condition-objects``)."""
+    actions = policy_from_json(definition).to_json()
+    return lambda: PolicyNode.from_json({"children": {DEFAULT_CONTEXT: actions}})
+
+
+@pytest.mark.django_db
+@UNIFORM
+@pytest.mark.parametrize("reads", [True, False], ids=["reader", "non-reader"])
+@test_context
+def test_anonymous_gets_401_with_reasons(front_end, settings, uniform, reads):
+    """The anonymous user's refusal is a 401, carrying its reasons when they
+    may read the item (ruling R5), as anyone's 403 does."""
+    definition = dict(ANONYMOUS_PUTS)
+    if reads:
+        definition["http.GET"] = [TYPE_URI_TODO]
+    settings.SCOPED_RBAC = {
+        **settings.SCOPED_RBAC,
+        "UNIFORM_ERRORS": uniform,
+        "POLICY_FOR_UNAUTHENTICATED": anonymous_policy(definition),
+    }
+    todo = a_todo(front_end)
+    When.http.put(
+        api_url(front_end, "todos-detail", args=[todo.pk]),
+        data=json.dumps(DONE),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(todo.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    Then.http.status_code_is(401)
+    body = json.loads(Http.response.content)
+    if uniform:
+        refused = problems.error_problem(401)
+    else:
+        refused = {"detail": "Authentication credentials were not provided."}
+    assert body == ({**refused, "reasons": [MESSAGE]} if reads else refused)
+
+
+@pytest.mark.django_db
+@UNIFORM
+@test_context
+def test_no_messages_answer_as_before(front_end, settings, uniform):
+    """Conditions without a message: the 403 is the one every refusal had
+    before (`FORBIDDEN`, written as before), and so is the workflow error."""
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "UNIFORM_ERRORS": uniform}
+    todo = a_todo(front_end)
+    reader = assign_role(
+        {
+            "http.GET": [TYPE_URI_TODO],
+            "http.PUT": {TYPE_URI_TODO: {"condition": 'status != "done"'}},
+        },
+        DEFAULT_CONTEXT,
+    )
+    body = put_done(front_end, reader, todo)
+    assert body == FORBIDDEN[uniform]
+    assert (
+        Http.response.content
+        == json.dumps(FORBIDDEN[uniform], separators=(",", ":")).encode()
+    )
+
+    resource = checklist(front_end, UserFactory())
+    body = put_checklist(front_end, participant(message=None), resource)
+    assert body == {
+        "type": WORKFLOW_ERROR,
+        "title": "Invalid workflow transition",
+        "detail": NOT_AUTHORIZED,
+        "policy": body["policy"],
+        "prior_state": "filling",
+        "proposed_state": "filling",
+        "message": NOT_AUTHORIZED,
+        "status": 400,
+    }
+
+
+def _user(client, *grants):
+    """A user holding each ``(role definition, context)`` of `grants`,
+    logged in on `client`."""
+    user = User.objects.create(username=f"user-{User.objects.count()}")
+    for definition, context in grants:
+        role = Role(definition=definition, etag="r", modified_at=SETUP_TIME)
+        role.save()
+        RoleAssignment(
+            user=user, role=role, rbac_context=context, etag="a", modified_at=SETUP_TIME
+        ).save()
+    client.force_login(user)
+    return user
+
+
+def _owned_profile(client):
+    """A profile owned by someone, and a reader in its context whose PUT
+    the owner's condition refuses."""
+    _user(client, ({"http.GET": [PP], "http.PUT": owned_by()}, "a"))
+    profile = registration.ResourceRegistration.register(
+        {"name": "x", "owner": "nobody", "rbac_context": "a"}, "partner-profiles"
+    )
+    return {"item": profile.pk}
+
+
+def _refused_note(client):
+    """A note in draft, and a writer whose ``scrud_workflow`` condition
+    (with a message) does not authorize ``publish``."""
+    registration.ResourceRegistration.register(dict(NOTE_POLICY), "workflow-policies")
+    note = registration.ResourceRegistration.register(dict(DRAFT), "workflow-notes")
+    condition = {
+        "condition": {
+            "operator": "scrud_workflow",
+            "authorized_transitions": ["retract"],
+        },
+        "message": "Only retracting.",
+    }
+    _user(
+        client,
+        (
+            {
+                "http.GET": [WORKFLOW_NOTE_TYPE_URI, WFP],
+                "http.PUT": {WORKFLOW_NOTE_TYPE_URI: condition},
+            },
+            "a",
+        ),
+    )
+    return {"item": note.pk}
+
+
+def _if_match(keys):
+    return {"If-Match": quote_etag(Resource.objects.get(pk=keys["item"]).etag)}
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.urls("tests.parity_urls")
+@pytest.mark.parametrize(
+    "case, status, reasons",
+    [
+        (
+            Case(
+                "refused-put-with-a-message",
+                "PUT",
+                "{mount}partner-profiles/{item}/",
+                _owned_profile,
+                body={"name": "y", "owner": "nobody", "rbac_context": "a"},
+                headers=_if_match,
+            ),
+            403,
+            [OWNER_ONLY],
+        ),
+        (
+            Case(
+                "refused-transition-with-a-message",
+                "PUT",
+                "{mount}workflow-notes/{item}/",
+                _refused_note,
+                body=dict(PUBLISHED),
+                headers=_if_match,
+            ),
+            400,
+            ["Only retracting."],
+        ),
+    ],
+    ids=["403", "workflow"],
+)
+def test_front_ends_agree(case, status, reasons):
+    """The parity harness (`tests.front_ends.parity`): each refusal is
+    answered alike, reasons included."""
+    with override_settings(ROOT_URLCONF="tests.parity_urls"):
+        serve_both()
+        drf, ninja = parity(case)
+    assert drf.status == status, drf
+    assert json.loads(drf.body)["reasons"] == reasons
+    assert drf == ninja
+
+
+def ui_put(user, profile, **headers):
+    Given.http.force_login(user)
+    When.http.put(
+        ui_url(reverse("partner-profiles-detail", args=[profile.pk])),
+        data=json.dumps(dict(profile.content, display_name="changed")),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(profile.etag),
+        HTTP_HX_REQUEST="true",
+        **headers,
+    )
+    Then.http.status_code_is(403)
+    return Http.response.content.decode()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("pointer", [None, ""], ids=["notice", "form"])
+@test_context
+def test_ui_shows_reasons(settings, pointer):
+    """A refused htmx PUT to the item page shows the reasons under the
+    error's title, once, escaped."""
+    settings.ROOT_URLCONF = UI_URLCONF
+    message = "Only the owner can change it. <b>Ask them.</b>"
+    other = user_with(({"http.GET": [PP], "http.PUT": owned_by(message)}, "q"))
+    reverse("partner-profiles-list")
+    profile = ResourceRegistration.register(
+        {"name": "theirs", "owner": "nobody", "rbac_context": "q"},
+        "partner-profiles",
+    )
+    headers = {}
+    if pointer is not None:
+        headers = {"HTTP_SCRUD_UI_POINTER": pointer, "HTTP_SCRUD_UI_SCOPE": "main"}
+    text = ui_put(other, profile, **headers)
+    escaped = "Only the owner can change it. &lt;b&gt;Ask them.&lt;/b&gt;"
+    assert text.count(escaped) == 1, text
+    assert "<b>Ask them." not in text
+    assert text.index("Forbidden") < text.index(escaped)
+
+
+# The rule is one for every route of scrud's: an app's own models' too
+# (ruling R6).
+
+GENERIC_NOTE = NOTE
+NOT_THAT_TEXT = "Not that text."
+NOT_DONE_TEXT = {"condition": 'text != "done"', "message": NOT_THAT_TEXT}
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize("reads", [True, False], ids=["reader", "non-reader"])
+def test_an_own_model_views_refusal_tells_its_readers_alone(reads):
+    """``GenericViewMixin`` (``tests.urls.NoteViewSet``): a refused PUT
+    carries its reasons to a requester who may read the note, and none to
+    one who may not."""
+    reverse("generic-notes-list")
+    note = Note.objects.create(
+        text="x", rbac_context="", etag=uuid4().hex, modified_at=now()
+    )
+    definition = {"http.PUT": {GENERIC_NOTE: NOT_DONE_TEXT}}
+    if reads:
+        definition["http.GET"] = [GENERIC_NOTE]
+    client = Client()
+    client.force_login(assign_role(definition, DEFAULT_CONTEXT))
+    response = client.put(
+        reverse("generic-notes-detail", args=[note.pk]),
+        json.dumps({"text": "done", "rbac_context": ""}),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(note.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == 403, response.content
+    refused = FORBIDDEN[True]
+    expected = {**refused, "reasons": [NOT_THAT_TEXT]} if reads else refused
+    assert json.loads(response.content) == expected
+
+
+def article_put(user, article, body):
+    client = Client()
+    client.force_login(user)
+    return client.put(
+        f"/api/articles/{article.pk}/",
+        json.dumps(body),
+        content_type="application/json",
+        HTTP_ACCEPT="application/json",
+    )
+
+
+def an_article():
+    with transitions.checked_save(Article):
+        return Article.objects.create(title="t", state="draft", rbac_context="a")
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.parametrize("reads", [True, False], ids=["reader", "non-reader"])
+def test_an_own_model_routes_refusal_tells_its_readers_alone(reads):
+    """A hand-written ninja router of an app's own model
+    (``tests.own_models``, through ``ModelWorkflow.covered``): a PUT its
+    request check refuses carries its reasons to a requester who may read
+    the article, and none to one who may not."""
+    article = an_article()
+    message = "Not that title."
+    definition = {
+        "http.PUT": {ARTICLE: {"condition": 'title != "x"', "message": message}}
+    }
+    if reads:
+        definition["http.GET"] = [ARTICLE]
+    user = assign_role(definition, "a")
+    body = {"title": "x", "state": "draft", "rbac_context": "a"}
+    response = article_put(user, article, body)
+    assert response.status_code == 403, response.content
+    refused = FORBIDDEN[True]
+    expected = {**refused, "reasons": [message]} if reads else refused
+    assert json.loads(response.content) == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.own_model_urls")
+def test_an_own_model_writes_reasons_read_its_facts():
+    """An own model's write is checked outside scrud's ``entry``: its
+    ``save_checked`` records its facts and clears them when it ends, before
+    the route's error answer. The reasons of its object check, made on the
+    row as stored (``stored`` the row, not null), are read before then:
+    a condition that refuses only under the stored row shows its message."""
+    article = an_article()
+    message = "Only what is not stored yet."
+    user = assign_role(
+        {
+            "http.GET": [ARTICLE],
+            "http.PUT": {ARTICLE: {"condition": "stored == null", "message": message}},
+        },
+        "a",
+    )
+    body = {"title": "t", "state": "draft", "rbac_context": "a"}
+    response = article_put(user, article, body)
+    assert response.status_code == 403, response.content
+    assert json.loads(response.content) == {**FORBIDDEN[True], "reasons": [message]}

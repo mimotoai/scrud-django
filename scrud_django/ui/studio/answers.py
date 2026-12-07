@@ -20,6 +20,7 @@ S8)."""
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from django.contrib.auth.models import AnonymousUser
@@ -109,10 +110,17 @@ def write(
     try:
         resource_type = _served_type(slug, None if method == "GET" else type_db())
         requirement = requirement_for(resource_type, slug)
-        if method == "GET":
-            return _read(internal, resource_type, requirement, pk)
-        with writes.write_transaction(write_db()):
-            return _write(internal, resource_type, requirement, method, pk, body)
+        # An item's refusal tells its reasons only to a reader of it.
+        told = (
+            nullcontext()
+            if pk is None
+            else resources.item_refusal(internal, resource_type, pk, requirement)
+        )
+        with told:
+            if method == "GET":
+                return _read(internal, resource_type, requirement, pk)
+            with writes.write_transaction(write_db()):
+                return _write(internal, resource_type, requirement, method, pk, body)
     except Exception as exc:
         return _refusal(exc, internal)
 

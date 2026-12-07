@@ -80,6 +80,7 @@ from dataclasses import dataclass, replace
 from scoped_rbac import access
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
+from scrud_django.core import refusals
 from scrud_django.core.authz import current_transition, in_context, with_context
 from scrud_django.core.decisions import snapshot_content
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
@@ -275,11 +276,17 @@ def clear_write(request) -> None:
 @contextmanager
 def _marked(request, mark) -> Iterator[None]:
     """`mark` is the innermost mark of `request`'s record (and its copies')
-    while the block runs; removed when it ends, however it ends."""
+    while the block runs; removed when it ends, however it ends. A refusal
+    leaving the block has its reasons read first (`refusals.resolve`): its
+    conditions evaluated again with the facts the check that refused read,
+    which no longer hold once the mark is removed."""
     marks = _record_of(request, create=True).marks
     marks.append(mark)
     try:
         yield
+    except Exception as exc:
+        refusals.resolve(exc, request)
+        raise
     finally:
         marks.pop()
 

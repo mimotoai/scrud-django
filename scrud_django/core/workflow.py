@@ -532,6 +532,9 @@ def authorize(
             transition_data.prior_state,
             transition_data.proposed_state,
             message="The user isn't authorized to perform this state transition on this resource.",
+            reasons=refusal_reasons(
+                request, type_iri, rbac_context, transition_data.transition, data
+            ),
         )
 
 
@@ -553,7 +556,9 @@ def authorize_without_policy(request, type_iri, rbac_context, data, narrow=()):
         transition_check=False,
     ):
         return
-    raise NoWorkflowPolicyDenied()
+    raise NoWorkflowPolicyDenied(
+        reasons=refusal_reasons(request, type_iri, rbac_context, None, data)
+    )
 
 
 def allowed(
@@ -585,6 +590,35 @@ def allowed(
             return allowed_on(request, permission, rbac_context, body, narrow)
     with _checking_transition(transition), the_writes_checks(request):
         return allowed_on(request, permission, rbac_context, body, narrow)
+
+
+def refusal_reasons(
+    request, type_iri, rbac_context, transition=None, data=None
+) -> tuple[str, ...]:
+    """Why `allowed` refused the request's action on `type_iri` in
+    `rbac_context` for `transition`: the messages of the requester's
+    conditions there that did not allow it (``access.refusal_reasons``),
+    each evaluated as `allowed` evaluated it (the transition asked, the
+    write's facts, the question in force for a ``when``, `asking_workflow`;
+    the body as it is in that context), in order and each once. Computed
+    at once, on the refusal's path only (ledger ruling R3): a deferred
+    computation would no longer see the transition or the question. None
+    without a context (a superuser's alone, whom no condition refuses)."""
+    if rbac_context is None:
+        return ()
+    permission = Permission(access.action_iri_for(request.method), type_iri)
+    body = plain_body(data)
+    with (
+        _checking_transition(transition),
+        the_writes_checks(request),
+        asking_workflow(request, permission, rbac_context),
+    ):
+        return access.refusal_reasons(
+            request,
+            permission,
+            [rbac_context],
+            condition_resource(body, rbac_context, every=True),
+        )
 
 
 def allowed_on(request, permission, rbac_context, body, narrow=()):

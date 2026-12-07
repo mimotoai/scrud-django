@@ -36,10 +36,16 @@ readability ask an option's object checks alone.
 
 import copy
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import (
+    FieldError,
+    MultipleObjectsReturned,
+    ObjectDoesNotExist,
+    PermissionDenied,
+    ValidationError,
+)
 from django.http import Http404
 from scoped_rbac import access
 from scoped_rbac.policy import Permission
@@ -52,7 +58,13 @@ from scrudful.conditional import (
 )
 
 from scrud_django import collection_type_uri_for
-from scrud_django.core.authz import _not_checking_write, content_of
+from scrud_django.core import refusals
+from scrud_django.core.authz import (
+    _not_checking_write,
+    content_of,
+    refusal_reasons_in_context,
+    resource_contexts,
+)
 from scrud_django.core.errors import precondition_answer
 from scrud_django.core.facts import reading_stored, record_write
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
@@ -262,13 +274,58 @@ def item_refusal_shows_reasons(
     the request's transaction for rollback (DRF's exception handler does),
     after which no query can run."""
     queryset = Resource.objects.filter(resource_type=resource_type)
+    return refusal_shows_reasons_of(queryset, {"pk": pk}, readable)
+
+
+def refusal_shows_reasons_of(queryset, lookup: Mapping, readable) -> bool:
+    """`item_refusal_shows_reasons` of the object of `queryset` that
+    `lookup` (``{field: value}``) names, any model's (an own model's,
+    ``scrud_django.drf.mixins.GenericViewMixin``): ``False`` when there is
+    none (a value the field cannot take, or a lookup the queryset cannot
+    filter by, included: told nothing), or it is stored in a reserved
+    context; else whether `readable` holds of it."""
     try:
-        obj = queryset.get(pk=pk)
-    except (Resource.DoesNotExist, TypeError, ValueError, ValidationError):
+        obj = queryset.get(**lookup)
+    except (
+        ObjectDoesNotExist,
+        MultipleObjectsReturned,
+        FieldError,
+        TypeError,
+        ValueError,
+        ValidationError,
+    ):
         return False
     if access.stored_in_reserved_context(obj):
         return False
     return bool(readable(obj))
+
+
+@contextmanager
+def item_refusal(request, resource_type, pk, requirement: Requirement | Sequence):
+    """The block in which `request` to the item `pk` of `resource_type` is
+    checked (and written): a refusal (``access.AccessDenied``, 403 or 401)
+    leaving it carries its ``reasons`` only when the requester may read the
+    item (`item_refusal_shows_reasons`, with `object_readable` of
+    `requirement`); for anyone else it is raised again without them (its
+    class and message kept, `refusals.without_reasons`), as the DRF routes
+    withhold them (``scrud_django.drf.exceptions.reasons_withheld``). A
+    front end wraps an item route's checks and write in it (the ninja
+    routes, the UI's item pages and the studio's answers). A refusal
+    without reasons, any other error, and a refusal on the copy ``Allow``
+    checks a method on (``access.checks_allow``: never answered), pass as
+    they are."""
+    try:
+        yield
+    except access.AccessDenied as exc:
+        if access.checks_allow(request):
+            raise
+        if exc.reasons and not item_refusal_shows_reasons(
+            resource_type,
+            pk,
+            lambda obj: object_readable(request, resource_type, obj, requirement),
+        ):
+            raise refusals.without_reasons(exc) from exc
+        raise
 
 
 def found_item(resource_type, obj: Resource) -> Resource:
@@ -298,7 +355,12 @@ def check_grants_in_each_context(request, content, requirement, permission) -> N
     ):
         return
     if not grants_allow(requirement, request, content, permission):
-        raise access.AccessDenied()
+        # Its reasons, as `grants_allow` read the grants (deferred).
+        raise access.AccessDenied(
+            reasons=lambda: refusal_reasons_in_context(
+                request, permission, content, resource_contexts(content)
+            )
+        )
 
 
 def _object_permitted(request, resource_type, content, requirement, *, body=None):
@@ -342,7 +404,11 @@ def _object_permitted(request, resource_type, content, requirement, *, body=None
             if not all(meets(entry) for entry in requirement):
                 return False
         check_grants_in_each_context(request, content, requirement, permission)
-    except (PermissionDenied, access.AccessDenied):
+    except access.AccessDenied as exc:
+        refusal = exc  # `exc` is unbound when the except clause ends.
+        access.record_reasons(request, lambda: refusal.reasons)
+        return False
+    except PermissionDenied:
         return False
     return True
 
@@ -371,14 +437,17 @@ def check_object(
     `validate_write` do."""
     requirement = Requirement.of(requirement, caller="check_object")
     with authorizing_write(request, covered=covered):
-        permitted = _object_permitted(
-            request, resource_type, content_of(obj), requirement, body=body
+        permitted, reasons = _decided_with_reasons(
+            request,
+            lambda: _object_permitted(
+                request, resource_type, content_of(obj), requirement, body=body
+            ),
         )
     if permitted:
         return
     if not object_readable(request, resource_type, obj, requirement):
         raise Http404
-    raise access.AccessDenied()
+    raise access.AccessDenied(reasons=reasons)
 
 
 def load_for_read(
@@ -708,7 +777,10 @@ def check_request(
     if list_route and request.method in ("GET", "HEAD"):
         read = as_get(request)
         with authorizing_write(read, covered=False):
-            allowed = _request_checks_pass(read, _as_list_requirement(requirement))
+            allowed, reasons = _decided_with_reasons(
+                read,
+                lambda: _request_checks_pass(read, _as_list_requirement(requirement)),
+            )
     else:
         if body is not None and _writes_a_body(request):
             # The write's facts, before its first check (`core.facts`), and
@@ -726,9 +798,23 @@ def check_request(
             )
         covered = COVERED_LIST_METHOD if list_route else COVERED_ITEM_METHOD
         with authorizing_write(request, covered=request.method == covered):
-            allowed = _request_checks_pass(request, requirement, body)
+            allowed, reasons = _decided_with_reasons(
+                request, lambda: _request_checks_pass(request, requirement, body)
+            )
     if not allowed:
-        raise access.AccessDenied()
+        raise access.AccessDenied(reasons=reasons)
+
+
+def _decided_with_reasons(request, decide) -> tuple[bool, tuple[str, ...]]:
+    """``(allowed, reasons)``: `decide`'s decision, and, when it refuses,
+    the reasons its checks recorded (``access.record_reasons``, cleared
+    first), read now: in the block the caller runs it in, whose facts the
+    checks read (`scrud_django.core.refusals`)."""
+    access.record_reasons(request, ())
+    allowed = decide()
+    reasons = () if allowed else access.recorded_reasons(request)
+    access.record_reasons(request, ())
+    return allowed, reasons
 
 
 def allowed_methods(

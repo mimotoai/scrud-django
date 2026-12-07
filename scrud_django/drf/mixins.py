@@ -1897,6 +1897,24 @@ class GenericViewMixin(
         except (TypeError, ValueError, ValidationError):
             return None
 
+    def refusal_shows_reasons(self, request) -> bool:
+        """Whether a refusal of `request` may carry its ``reasons``, which
+        `scrud_django.drf.exceptions.scrud_exception_handler` asks, as for
+        ``ResourceViewMixin``: on the list route, yes; on an item's, only
+        for an object its requester may read
+        (`scrud_django.core.resources.refusal_shows_reasons_of`: the
+        object of the view's queryset that the URL names, by
+        ``lookup_field``, with `object_readable` of it as the object
+        checks get it). An object the lookup cannot find tells nothing."""
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        if lookup_url_kwarg not in self.kwargs:
+            return True
+        return core_resources.refusal_shows_reasons_of(
+            self.get_queryset(),
+            {self.lookup_field: self.kwargs[lookup_url_kwarg]},
+            lambda obj: self.object_readable(request, self.object_for_checks(obj)),
+        )
+
     def get_resource_type(self):
         """The view's resource type (``resource_type_name``), read once per
         view instance (one request)."""

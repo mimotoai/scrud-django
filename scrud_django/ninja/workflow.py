@@ -42,10 +42,19 @@ from scoped_rbac.ninja import authorize_write, default_contexts_from, resolve_us
 from scoped_rbac.ninja import save_checked as rbac_save_checked
 from scoped_rbac.policy import Permission
 
-from scrud_django.core.authz import _consume_workflow_mark, request_actor
+from scrud_django.core import refusals
+from scrud_django.core.authz import (
+    _consume_workflow_mark,
+    _not_checking_write,
+    request_actor,
+)
 from scrud_django.core.decisions import same_transitions
-from scrud_django.core.facts import record_write, write_scope
-from scrud_django.core.resources import COVERED_ITEM_METHOD, COVERED_LIST_METHOD
+from scrud_django.core.facts import reading_stored, record_write, write_scope
+from scrud_django.core.resources import (
+    COVERED_ITEM_METHOD,
+    COVERED_LIST_METHOD,
+    refusal_shows_reasons_of,
+)
 from scrud_django.core.signals import (
     acting_as,
     acting_user,
@@ -238,7 +247,14 @@ class ModelWorkflow:
         covered = COVERED_ITEM_METHOD if item else COVERED_LIST_METHOD
         return authorizing_write(request, covered=request.method == covered)
 
-    def covered(self, hook: Callable[..., Any], *, item: bool) -> Callable[..., Any]:
+    def covered(
+        self,
+        hook: Callable[..., Any],
+        *,
+        item: bool,
+        lookup: str = "pk",
+        queryset: QuerySet | None = None,
+    ) -> Callable[..., Any]:
         """`hook` (``(request, **params)``: scoped-rbac's ``rbac_load``, or
         the ``before`` of ``item_check`` or ``list_check``) run inside
         `covering` (on an item route with `item`). The hook's attributes
@@ -247,14 +263,72 @@ class ModelWorkflow:
         each method on a copy of the request with that method, so a PUT a
         ``scrud_workflow`` grant allows is listed in ``Allow``, as on the
         resource routes. As for `covering`: wrap only the hooks of routes
-        whose POST or PUT writes through `save_checked`."""
+        whose POST or PUT writes through `save_checked`.
+
+        On an item route, a refusal it raises carries its ``reasons`` (the
+        messages of the requester's conditions that refused it) only when
+        the requester may read the row the route names (the row of
+        `queryset`, by default the model's base manager, whose `lookup`
+        field is the `lookup` path parameter, as ``rbac_load`` reads it),
+        as on scrud's resource routes (`told_to_readers`)."""
+
+        def shows(request, params):
+            if lookup not in params:
+                return False
+            return self._row_readable(request, queryset, lookup, params[lookup])
 
         @functools.wraps(hook)
         def run(request, *args, **kwargs):
-            with self.covering(request, item=item):
+            told = (
+                self.told_to_readers(request, lambda: shows(request, kwargs))
+                if item
+                else contextlib.nullcontext()
+            )
+            with told, self.covering(request, item=item):
                 return hook(request, *args, **kwargs)
 
         return run
+
+    def readable(self, request, obj: Model) -> bool:
+        """Whether `request`'s user may read the row `obj` (``http.GET`` on
+        the workflow's type in one of its contexts, read as stored), as
+        scoped-rbac's object check tells a 404 from a 403. A grant
+        conditioned on ``scrud_workflow`` never makes it readable."""
+        _, contexts_for = self._governing()
+        with _not_checking_write(), reading_stored(request):
+            return access.may_read(
+                request, self.iri, obj, contexts_of(contexts_for, obj)
+            )
+
+    def _row_readable(self, request, queryset, lookup: str, value) -> bool:
+        """Whether the row of `queryset` (``None``: the model's base
+        manager) whose `lookup` field is `value` exists, is stored in no
+        reserved context and is `readable` by `request`'s user
+        (`scrud_django.core.resources.refusal_shows_reasons_of`)."""
+        rows = self.model._base_manager.all() if queryset is None else queryset.all()
+        return refusal_shows_reasons_of(
+            rows, {lookup: value}, lambda obj: self.readable(request, obj)
+        )
+
+    @contextlib.contextmanager
+    def told_to_readers(self, request, shows: Callable[[], bool]):
+        """The block of a check (or write) of a row: a refusal leaving it
+        (``access.AccessDenied``) keeps its ``reasons`` only when `shows`
+        says its requester may read the row (a reason would reveal what
+        they may not read: spec 2026-12-06 §4), else it is raised again
+        without them (`scrud_django.core.refusals.without_reasons`), as
+        scrud's resource routes answer it
+        (`scrud_django.core.resources.item_refusal`). A refusal on the copy
+        ``Allow`` checks a method on, or without reasons, passes as it
+        is."""
+        try:
+            yield
+        except access.AccessDenied as exc:
+            if access.checks_allow(request) or not exc.reasons:
+                raise
+            if not shows():
+                raise refusals.without_reasons(exc) from exc
+            raise
 
     def save_checked(
         self,
@@ -466,7 +540,16 @@ class ModelWorkflow:
         transaction, before the workflow check. `instance` is given the
         stored values only once both checks have passed (`_take_stored`).
         `check_stored` with no `instance` (a create) is a ``TypeError``."""
-        with write_scope(request):
+        # An update's refusal tells its reasons only to a reader of the row
+        # as stored (read again: the write rolled back).
+        told = (
+            contextlib.nullcontext()
+            if instance is None
+            else self.told_to_readers(
+                request, lambda: self._row_readable(request, None, "pk", instance.pk)
+            )
+        )
+        with told, write_scope(request):
             return self._checked_save(
                 request,
                 instance=instance,
@@ -1158,7 +1241,17 @@ class ModelWorkflow:
         record_write(checked, proposed=dict(values), type_iris=(self.iri,))
         with labelled:
             resolve_user(checked)
-            with self.covering(checked, item=item):
+            # An update's request check tells its reasons only to a reader
+            # of the row (`_save_checked` does so for its own checks).
+            told = (
+                self.told_to_readers(
+                    checked,
+                    lambda: self._row_readable(checked, None, "pk", instance.pk),
+                )
+                if item
+                else contextlib.nullcontext()
+            )
+            with told, self.covering(checked, item=item):
                 self._authorize_request(checked, item=item, values=values)
             return self._save_checked(
                 checked,

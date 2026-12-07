@@ -1,6 +1,23 @@
 # Follow-ups
 
-Open follow-ups come first; the entries under `# Decided` are limitations
+Open follow-ups come first; the entries under `<a id="context-policy-condition-objects"></a>
+## context-policy-condition-objects: a settings policy keyed by context reads a condition with a message as invalid
+
+scoped-rbac's `policy_from_json` of a whole policy (contexts first, as
+`SCOPED_RBAC["POLICY_FOR_UNAUTHENTICATED"]`, `POLICY_FOR_AUTHENTICATED` and
+`POLICY_FOR_STAFF` give it as a mapping) reads a condition object
+(`{"condition": ..., "message": ...}`, with or without the message) as an
+invalid CEL condition, which denies, where a role's definition (actions
+first) reads it as the condition and its message. Such a default grant
+therefore refuses, and tells no message. Work-around: give the setting a
+callable returning `PolicyNode.from_json({"children": {context:
+policy_from_json(actions).to_json()}})` (`tests/test_refusal_reasons.py`'s
+`anonymous_policy`). Upstream (scoped-rbac) bug. Test:
+`policy_from_json({"": {"http.PUT": {"t://x": {"condition": "true",
+"message": "M"}}}}).to_json()` holds an `invalid` condition, and should hold
+the condition with its message.
+
+# Decided` are limitations
 kept by a decision, each saying what was decided and why, and those under
 `# Done` were fixed, each citing its commit. Record a new known
 issue or deferred bug here, above `# Decided`, as a section with an anchor

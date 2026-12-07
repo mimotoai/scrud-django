@@ -6,13 +6,11 @@ and handlers know (`as_drf`, `drf_errors`)."""
 import functools
 
 from django.core.exceptions import ImproperlyConfigured
-from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from rest_framework.exceptions import APIException
 from rest_framework.views import exception_handler as drf_exception_handler
-from scoped_rbac import access
 from scoped_rbac.rest import exception_handler as scoped_rbac_exception_handler
 
 from scrud_django import exceptions
+from scrud_django.core import refusals
 from scrud_django.drf.renderers import DOCUMENT_RENDERERS
 from scrud_django.exceptions import ScrudAPIException, ScrudException
 
@@ -64,21 +62,13 @@ def reasons_withheld(exc, context) -> bool:
     view = context.get("view")
     shows = getattr(view, "refusal_shows_reasons", None)
     request = context.get("request")
-    if shows is None or request is None or not _refusal(exc):
+    if shows is None or request is None or not refusals.is_refusal(exc):
         return False
-    reasons = getattr(exc, "reasons", None)
-    if reasons is None:
-        reasons = access.recorded_reasons(request)
+    # Read as the answer reads them (ledger ruling R4): its own, whenever it
+    # has the attribute, else those recorded. A write's were read inside its
+    # checks' block (`scrud_django.core.refusals`).
+    reasons = refusals.reasons_of(exc, request)
     return bool(reasons) and not shows(request)
-
-
-def _refusal(exc) -> bool:
-    """Whether `exc` is answered as a refusal, a 401 or 403 (scoped-rbac's
-    ``AccessDenied``, Django's ``PermissionDenied``, or an API error of one
-    of those statuses), which may carry reasons."""
-    return isinstance(exc, access.AccessDenied | DjangoPermissionDenied) or (
-        isinstance(exc, APIException) and exc.status_code in (401, 403)
-    )
 
 
 def as_drf(exc):

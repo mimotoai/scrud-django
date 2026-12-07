@@ -27,7 +27,7 @@ import contextvars
 import copy
 import logging
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 
 from django.core.exceptions import PermissionDenied
@@ -427,7 +427,8 @@ def _page(request, slug, pk) -> HttpResponse:
     # offers is decided on the resource as written, not on the write).
     with write_scope(request):
         try:
-            answer = handler(request, resource_type, slug, pk, allow)
+            with _item_refusal(request, resource_type, slug, pk, kind):
+                answer = handler(request, resource_type, slug, pk, allow)
         except Exception as exc:
             answer = _refused(exc, request, _error_kind(kind, method), resource_type)
         if answer.status >= 400:
@@ -484,10 +485,22 @@ def _read_answer(request, resource_type, slug, pk, kind, allow) -> _Answer:
     embedding render are render-only, and its rendering keeps them), a
     refusal answered as the API answers it."""
     try:
-        with stored_state():
+        with stored_state(), _item_refusal(request, resource_type, slug, pk, kind):
             return _HANDLERS[kind, "GET"](request, resource_type, slug, pk, allow)
     except Exception as exc:
         return _refused(exc, request, kind, resource_type)
+
+
+def _item_refusal(request, resource_type, slug, pk, kind):
+    """The block of an item page's checks (and write): a refusal leaving it
+    tells its reasons only to a requester who may read the item
+    (`resources.item_refusal`), as the API's item route does. A list's and
+    a computed view's are as they are."""
+    if kind != "item":
+        return nullcontext()
+    return resources.item_refusal(
+        request, resource_type, pk, requirement_for(resource_type, slug)
+    )
 
 
 def _entered(request) -> None:
@@ -710,30 +723,32 @@ def _update(request, resource_type, slug, pk, allow) -> _Answer:
         stored = _stored(obj)
 
     try:
-        body, present = request_json(request)
-        # item_write_answer asks the object check next.
-        with resources.checking_item_request():
-            writes.check_write_request(
-                request,
-                resource_type,
-                body,
-                requirement=requirement,
-                list_route=False,
-                present=present,
-            )
-        _entered(request)
-        with writes.write_transaction(using):
-            answer = writes.item_write_answer(
-                request,
-                resource_type,
-                pk,
-                "PUT",
-                body,
-                requirement=requirement,
-                using=using,
-                request_checked=True,
-                loaded=loaded,
-            )
+        # A refusal tells its reasons only to a reader of the item.
+        with resources.item_refusal(request, resource_type, pk, requirement):
+            body, present = request_json(request)
+            # item_write_answer asks the object check next.
+            with resources.checking_item_request():
+                writes.check_write_request(
+                    request,
+                    resource_type,
+                    body,
+                    requirement=requirement,
+                    list_route=False,
+                    present=present,
+                )
+            _entered(request)
+            with writes.write_transaction(using):
+                answer = writes.item_write_answer(
+                    request,
+                    resource_type,
+                    pk,
+                    "PUT",
+                    body,
+                    requirement=requirement,
+                    using=using,
+                    request_checked=True,
+                    loaded=loaded,
+                )
     except Exception as exc:
         answer = _refused(exc, request, "item", resource_type)
         # Not for invalid UI headers: the answer is then a notice.
