@@ -1,6 +1,44 @@
 # Follow-ups
 
-Open follow-ups come first; the entries under `# Decided` are limitations
+Open follow-ups come first; the entries under `<a id="own-model-stored-in-object-check"></a>
+## own-model-stored-in-object-check: an own-model route's object check never reads `stored`
+
+Own-model routes on scoped-rbac's blocks never get `stored` in their object
+check, so a plain `stored` condition cannot pass there, and an own-model GET
+condition on `stored` reads nothing (`_content()` is `None` for a model
+instance; see the `readable` lambda of `ModelWorkflow`). Test: grant
+`http.GET` on an own model with `stored.title == "t"` over a row titled
+`t`; the GET should be allowed and is refused.
+
+<a id="facts-projections"></a>
+## facts-projections: scrud's own projections read as `stored` in GET checks
+
+Some projections scrud builds are read by `http.GET` checks as `stored`:
+`_readable_conflicts` and `push_changes` in `ui/branches/sync.py` (the
+`_onto` projections) and `may_preview_context` in `ui/studio/page.py` (a
+synthetic `{"rbac_context"}`). This is inconsistent with the after-push
+preview's `_mark`, which reads null through `reading_unstored`. It is not an
+escalation. Test: a `stored.x` GET condition and a push whose projection
+has `x` differently from the stored row; the conflict list and the preview
+should read the same facts, and read different ones.
+
+<a id="facts-body-as-stored-on-get-delete"></a>
+## facts-body-as-stored-on-get-delete: a request body passed as the resource to a GET or DELETE check reads as `stored`
+
+The rule is method-based: an app's own leaf or DRF permission that passes a
+DELETE or GET request body as the resource reads it as `stored`. Test: a
+leaf that checks `http.GET` on the body of a DELETE under a `stored.x`
+condition; it reads the body's `x` where it should read null.
+
+<a id="facts-record-first-request"></a>
+## facts-record-first-request: the write record lives on the first request that created it
+
+The record lives on the first request that created it, so copies made
+earlier do not share its marks. Test: copy the request before `record_write`
+and check on the copy inside the write; it reads null facts where the
+write's own checks read the record.
+
+# Decided` are limitations
 kept by a decision, each saying what was decided and why, and those under
 `# Done` were fixed, each citing its commit. Record a new known
 issue or deferred bug here, above `# Decided`, as a section with an anchor

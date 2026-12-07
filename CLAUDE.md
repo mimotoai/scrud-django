@@ -229,6 +229,27 @@ and the receivers logging unchecked saves of governed models) and
 composes with scoped-rbac's ninja blocks). `tests/own_models.py` is the tested
 router the README shows (`tests/test_readme_own_models.py`).
 
+The operation's facts that grant conditions read (#60) live in
+`scrud_django/core/facts.py` (read its docstring): scoped-rbac's
+`SCOPED_RBAC["REQUEST_FIELDS"]` hook `request_fields` (`extends = True`, so an
+app's hook can extend it; W014 warns of another). A write records `stored` and
+`proposed` on its request (`record_write`, once the body and then the row are
+known; cleared by `write_scope`) and the record lives on the first request
+that created it. Checks are scoped positively by marks: `the_writes_checks`
+(the write's own checks read its record), `reading_stored` and
+`reading_unstored` (a stored resource reads as `stored`; a draft reads null),
+`before_the_lookup` (`stored` and `prior_states` are `UNKNOWN`); any other
+check during a body-carrying request reads null (fail closed), and
+`http.GET`/`http.HEAD` checks always read `stored`. `core/refusals.py` resolves a
+refusal's `reasons` before the block that read the facts ends, and
+`told_to_readers` (ninja) / `record_kept` (filters) keep them from non-readers
+and from leaking between checks. `core/cel_functions.py` registers `changed`.
+An item route's request check defers what it cannot decide
+(`core.requirements.checking_item_request`, DRF `ItemRequestDefers`): the
+object, workflow and post-save checks decide, and DRF marks the object check
+owed, so a view that never runs it raises `ImproperlyConfigured`
+(`refuse_owed_object_check`) rather than allowing.
+
 ## Commands
 
 Python 3.13 is pinned in `.python-version`; CI covers 3.11-3.13, not 3.14 (the

@@ -1,5 +1,43 @@
 # Change Log
 
+## Unreleased
+
+Grant conditions can read the requester and the operation's facts, and a
+refusal says why (#60). Requires django-scoped-rbac 0.13.1 (pending: not yet
+released on PyPI; until it is, the project builds against a source entry).
+
+### Added
+
+* **Facts in grant conditions.** `requester`, `action`, `stored`, `proposed`,
+  `prior_states` and `transition`, supplied through
+  `SCOPED_RBAC["REQUEST_FIELDS"] = "scrud_django.core.facts.request_fields"`
+  (`scrud_django.W014` warns of another hook that does not extend it), and the
+  CEL function `changed(stored, proposed, keys)`.
+* **`when` on the `scrud_workflow` operator**: a CEL expression a listed
+  transition must satisfy.
+* **`reasons` on refusals**: 401 and 403 problems, and workflow 400s, carry
+  the messages of the conditions that refused, to a requester who may read
+  the item; the UI lists them.
+* **`scrud_django.W013`** warns of a code-registered type with a top-level
+  property named like a fact.
+
+### Changed
+
+* **A content field named like a fact is shadowed**: `requester`, `action`,
+  `stored`, `proposed`, `prior_states` and `transition` now read the fact in a
+  grant condition, never the field. A `TypeDefinition` whose schema declares
+  one is refused (400, `type-definition-invalid`).
+* **An item route's request check defers what it cannot decide.** On item
+  GET, HEAD, PUT, PATCH and DELETE routes a condition reading `stored` or
+  `prior_states` is decided by the object check, so a requester whose grant is
+  conditional on those alone gets a 404 or the item where the request check
+  answered 403. A DRF view override that skips `get_object()` under such a
+  grant now raises `ImproperlyConfigured` (its write rolls back). Inheriting
+  the default permissions gets `ItemRequestDefers`; explicit
+  `permission_classes` keep `IsAuthorized`. `core.resources.check_request`
+  stays strict.
+* **The problem body gains a `reasons` member** on the refusals above.
+
 ## 0.19.0
 
 This release adds API versioning to the ninja front end: several versions

@@ -2033,6 +2033,8 @@ call such an action its own grant for its method. `authorized_transitions` must 
 (`__INITIALIZE__` for a create, `__SAME_STATE__` for an update that keeps its
 state); anything else refuses everywhere.
 
+#### Conditions that read the requester and the operation
+
 A grant's condition reads the content's top-level fields and, over them, the
 operation's facts, which scrud supplies through scoped-rbac's
 `SCOPED_RBAC["REQUEST_FIELDS"]` hook (`scrud_django.core.facts.request_fields`):
@@ -2116,6 +2118,55 @@ may create checklists and reassign them, never answer them. A rule on another
 method is a plain CEL condition, for instance "only the assignee may delete
 while filling", `http.DELETE` conditioned on
 `"filling" in prior_states && stored.assignees.filling == requester.iri`.
+
+The hook is a setting of your project: `SCOPED_RBAC["REQUEST_FIELDS"]` must be
+`"scrud_django.core.facts.request_fields"`, or a hook of your own that calls
+it, extends what it returns and sets `extends = True` on itself. With any
+other hook `manage.py check` warns (`scrud_django.W014`): conditions then read
+none of the facts, and a field named like one is read in its place.
+
+The facts describe the operation, in every check of a write's own: the
+request, object, workflow and post-save checks (and the reasons of a refusal)
+read the same `stored`, the content before the write, and `proposed`, what the
+write writes, so `stored.owner == requester.iri` on `http.PUT` lets an owner
+hand the resource over (the post-save check, which sees the row as saved,
+reads the stored content, not the saved one). A check of a stored resource
+that scrud marks as one (whether it is readable, the controls a page offers)
+reads it as `stored`, with `proposed` null. During a request that carries a
+body (POST, PUT, PATCH), a check that is neither reads `stored` and
+`proposed` as null, so a condition on them fails closed: an app's own hook
+that checks something during a write is not told a fact it cannot know.
+
+A check of `http.GET` or `http.HEAD` always reads its resource as `stored`,
+whatever the request's method. In app code: a hook's `http.GET` check during a
+write reads the resource it is given as `stored`, so never hand a GET check a
+request body (it would read the body as the stored content).
+
+On an item route (GET, HEAD, PUT, PATCH, DELETE) the request check runs before
+the item is looked up, so a condition that reads `stored` or `prior_states`
+is unknown there: the request check defers, and the object check (then a
+write's workflow and post-save checks) decides. A reader the grant conditions
+only on `stored` therefore gets a 404 or the item where it used to get a 403
+from the request check. The public `scrud_django.core.resources.check_request`
+stays strict. On DRF, a view override that skips `get_object()` under a
+deferred grant would never run the deciding check, so it fails with
+`ImproperlyConfigured` and its write rolls back. A view that sets its own
+`permission_classes` keeps `IsAuthorized`; one that inherits the default gets
+`ItemRequestDefers`.
+
+A 401 or 403 problem, and a workflow 400, carries `reasons`: the messages of
+the conditions that refused (a grant's `"message"`). A 404, and a workflow
+refusal answered as a 404 to hide the item, never carry it, nor does a refusal
+of a requester who may not read the object; the UI lists the reasons in its
+notice and its refused form. A refusal with no messages answers as before. A
+settings-default policy needs the list form for a condition with a message:
+`{ctx: {action: [{type: {"condition": ..., "message": ...}}]}}`.
+
+The reserved names are in the paragraphs above (the `TypeDefinition` 400 and
+`scrud_django.W013` included). Deferred work on all this is in
+[Follow-ups](docs/follow-ups.md) (`own-model-stored-in-object-check`,
+`facts-projections`, `refusal-reasons-to-non-readers`,
+`stored-definitions-with-reserved-names`).
 
 A list shows what the detail route shows, as far as the view's
 `IsAuthorized` permissions (and subclasses of it) decide: an object such a
