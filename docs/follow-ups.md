@@ -1,44 +1,6 @@
 # Follow-ups
 
-Open follow-ups come first; the entries under `<a id="own-model-stored-in-object-check"></a>
-## own-model-stored-in-object-check: an own-model route's object check never reads `stored`
-
-Own-model routes on scoped-rbac's blocks never get `stored` in their object
-check, so a plain `stored` condition cannot pass there, and an own-model GET
-condition on `stored` reads nothing (`_content()` is `None` for a model
-instance; see the `readable` lambda of `ModelWorkflow`). Test: grant
-`http.GET` on an own model with `stored.title == "t"` over a row titled
-`t`; the GET should be allowed and is refused.
-
-<a id="facts-projections"></a>
-## facts-projections: scrud's own projections read as `stored` in GET checks
-
-Some projections scrud builds are read by `http.GET` checks as `stored`:
-`_readable_conflicts` and `push_changes` in `ui/branches/sync.py` (the
-`_onto` projections) and `may_preview_context` in `ui/studio/page.py` (a
-synthetic `{"rbac_context"}`). This is inconsistent with the after-push
-preview's `_mark`, which reads null through `reading_unstored`. It is not an
-escalation. Test: a `stored.x` GET condition and a push whose projection
-has `x` differently from the stored row; the conflict list and the preview
-should read the same facts, and read different ones.
-
-<a id="facts-body-as-stored-on-get-delete"></a>
-## facts-body-as-stored-on-get-delete: a request body passed as the resource to a GET or DELETE check reads as `stored`
-
-The rule is method-based: an app's own leaf or DRF permission that passes a
-DELETE or GET request body as the resource reads it as `stored`. Test: a
-leaf that checks `http.GET` on the body of a DELETE under a `stored.x`
-condition; it reads the body's `x` where it should read null.
-
-<a id="facts-record-first-request"></a>
-## facts-record-first-request: the write record lives on the first request that created it
-
-The record lives on the first request that created it, so copies made
-earlier do not share its marks. Test: copy the request before `record_write`
-and check on the copy inside the write; it reads null facts where the
-write's own checks read the record.
-
-# Decided` are limitations
+Open follow-ups come first; the entries under `# Decided` are limitations
 kept by a decision, each saying what was decided and why, and those under
 `# Done` were fixed, each citing its commit. Record a new known
 issue or deferred bug here, above `# Decided`, as a section with an anchor
@@ -3210,61 +3172,43 @@ of it, or ask the request check strictly there. Test: in
 `tests/test_studio_*`, `validate_draft` of such a draft should answer the
 403 problem; it answers `None` today.
 
-<a id="refusal-reasons-to-non-readers"></a>
-## refusal-reasons-to-non-readers: routes outside scrud's own send a refusal's reasons to non-readers
+<a id="own-model-stored-in-object-check"></a>
+## own-model-stored-in-object-check: an own-model route's object check never reads `stored`
 
-A refusal carries its `reasons` (the messages of the requester's conditions
-that refused it, #60) only to a requester who may read the item, on scrud's
-routes: the resource routes (`core.resources.item_refusal`, DRF's
-`refusal_shows_reasons`), the UI's item pages and the studio's answers,
-`GenericViewMixin` views and `ModelWorkflow`'s own-model writes
-(`covered(item=True)` hooks, `write`, `delete`). Routes scrud does not
-wrap still send them to anyone they refuse, a non-reader included, on both
-front ends alike (not a regression: they did so before #60):
+Own-model routes on scoped-rbac's blocks never get `stored` in their object
+check, so a plain `stored` condition cannot pass there, and an own-model GET
+condition on `stored` reads nothing (`_content()` is `None` for a model
+instance; see the `readable` lambda of `ModelWorkflow`). Test: grant
+`http.GET` on an own model with `stored.title == "t"` over a row titled
+`t`; the GET should be allowed and is refused.
 
-- an app's own ninja routes whose scoped-rbac `rbac_load` or `item_check`
-  hooks are not wrapped in `ModelWorkflow.covered`;
-- scoped-rbac's `crud_router`;
-- scoped-rbac's Role and RoleAssignment routes (`roles/`,
-  `role-assignments/`), on DRF and on ninja.
+<a id="facts-projections"></a>
+## facts-projections: scrud's own projections read as `stored` in GET checks
 
-A PUT refused at the request check, before the lookup, by a condition with
-a message tells a writer who may not read the row that message. Test:
-`tests/test_refusal_reasons.py::test_scoped_rbacs_role_routes_tell_non_readers_nothing`
-(strict xfail): a writer in context "a" without `http.GET` on roles PUTs a
-role there; both front ends answer 403 with the message in `reasons`, and
-should answer without it.
+Some projections scrud builds are read by `http.GET` checks as `stored`:
+`_readable_conflicts` and `push_changes` in `ui/branches/sync.py` (the
+`_onto` projections) and `may_preview_context` in `ui/studio/page.py` (a
+synthetic `{"rbac_context"}`). This is inconsistent with the after-push
+preview's `_mark`, which reads null through `reading_unstored`. It is not an
+escalation. Test: a `stored.x` GET condition and a push whose projection
+has `x` differently from the stored row; the conflict list and the preview
+should read the same facts, and read different ones.
 
-<a id="refusal-record-accessor"></a>
-## refusal-record-accessor: scrud reads scoped-rbac's record of reasons through a private function
+<a id="facts-body-as-stored-on-get-delete"></a>
+## facts-body-as-stored-on-get-delete: a request body passed as the resource to a GET or DELETE check reads as `stored`
 
-`scrud_django.core.refusals.record_kept` (the list and readability filters'
-`core.requirements.meets_object_checks`) saves the record of reasons a
-request holds (`access.record_reasons`) and restores it once the filter's
-checks end. It needs the record as scoped-rbac holds it, deferred reasons
-(a function) not yet computed. scoped-rbac 0.13 has no public reader of
-that: `access.recorded_reasons` computes deferred reasons when it reads
-them. So scrud reads the private `access._recorded`, pinned by
-`tests/test_upstream_drift.py::test_scoped_rbacs_recorded_is_what_record_kept_saves_and_restores`.
-Should `_recorded` go, `record_kept` falls back to `recorded_reasons`,
-which computes the deferred reasons at the filter's start: outside the
-block of the facts their conditions read (`core.facts`), so they can name
-conditions that did not refuse, or miss one that did. Fix upstream: a
-public reader of the record as held (or `record_reasons` / a context
-manager that saves and restores it); then use it here and drop the pin.
+The rule is method-based: an app's own leaf or DRF permission that passes a
+DELETE or GET request body as the resource reads it as `stored`. Test: a
+leaf that checks `http.GET` on the body of a DELETE under a `stored.x`
+condition; it reads the body's `x` where it should read null.
 
-<a id="stored-definitions-with-reserved-names"></a>
-## stored-definitions-with-reserved-names: a `TypeDefinition` stored before the reserved fact names declares one
+<a id="facts-record-first-request"></a>
+## facts-record-first-request: the write record lives on the first request that created it
 
-Writes of a `TypeDefinition` whose schema has a top-level property named like
-a fact (`requester`, `action`, `stored`, `proposed`, `prior_states`,
-`transition`) are refused (400), and `scrud_django.W013` warns of code types
-that declare one, but a definition stored before that release is neither
-refused nor reported: grant conditions read the fact in place of its field.
-Suggested fix: a database check over the stored definitions' schemas (as
-`check_stored_workflow_policies` does for policies), warning per type and
-property. Test: store such a definition directly, run `manage.py check
---database default`, and expect a warning naming it.
+The record lives on the first request that created it, so copies made
+earlier do not share its marks. Test: copy the request before `record_write`
+and check on the copy inside the write; it reads null facts where the
+write's own checks read the record.
 
 # Decided
 

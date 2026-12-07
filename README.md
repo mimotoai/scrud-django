@@ -2043,17 +2043,13 @@ operation's facts, which scrud supplies through scoped-rbac's
 |---|---|
 | `requester` | `{"iri": ...}`, the requester's IRI, or `null` for an anonymous request. |
 | `action` | The permission's action IRI (`http.GET`, `http.PUT`, ...). |
-| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, or a list's request check. Unknown in an item route's deferring request check (of a GET, HEAD, PUT, PATCH or DELETE), which runs before the item is looked up: a condition reading it is undetermined there, and the object check (then a PUT's workflow and post-save checks) decides. |
+| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, or a list's request check. Unknown in an item route's request check, which runs before the lookup (see the deferral below). |
 | `proposed` | What the operation writes, as it is in the context evaluated. `null` for a read, a list, a delete. |
 | `prior_states` | The names of the states `stored` is in under the context's workflow policy: a list, `[]` with no `stored` or no policy. Unknown where `stored` is. |
 | `transition` | The transition the workflow check is authorizing; `null` outside it. |
 
-The facts describe the operation, not the check: every check of one write,
-the post-save check included, reads the same `stored` and `proposed`, except
-the item route's request check, which runs before the lookup and reads
-`stored` (and `prior_states`) as unknown. These
-names are reserved: a fact wins over a content field of the same name, and a
-body cannot set one.
+These names are reserved: a fact wins over a content field of the same name,
+and a body cannot set one.
 
 A type should not declare a top-level property with one of these names: a
 condition would read the fact, never the field. `manage.py check --database
@@ -2125,14 +2121,15 @@ it, extends what it returns and sets `extends = True` on itself. With any
 other hook `manage.py check` warns (`scrud_django.W014`): conditions then read
 none of the facts, and a field named like one is read in its place.
 
-The facts describe the operation, in every check of a write's own: the
-request, object, workflow and post-save checks (and the reasons of a refusal)
-read the same `stored`, the content before the write, and `proposed`, what the
+The facts describe the operation, not the check: in every check of a write's
+own (the request, object, workflow and post-save checks, and the reasons of a
+refusal) they read the same `stored`, the content before the write, and `proposed`, what the
 write writes, so `stored.owner == requester.iri` on `http.PUT` lets an owner
 hand the resource over (the post-save check, which sees the row as saved,
 reads the stored content, not the saved one). A check of a stored resource
 that scrud marks as one (whether it is readable, the controls a page offers)
-reads it as `stored`, with `proposed` null. During a request that carries a
+reads it as `stored`, with `proposed` null (a POST's, as a hypothetical
+create: `stored` null and `proposed` the resource). During a request that carries a
 body (POST, PUT, PATCH), a check that is neither reads `stored` and
 `proposed` as null, so a condition on them fails closed: an app's own hook
 that checks something during a write is not told a fact it cannot know.
@@ -2144,15 +2141,16 @@ request body (it would read the body as the stored content).
 
 On an item route (GET, HEAD, PUT, PATCH, DELETE) the request check runs before
 the item is looked up, so a condition that reads `stored` or `prior_states`
-is unknown there: the request check defers, and the object check (then a
-write's workflow and post-save checks) decides. A reader the grant conditions
+is unknown there: the request check defers (a condition that reads neither
+decides as anywhere else), and the object check (then a write's workflow and
+post-save checks) decides. A reader the grant conditions
 only on `stored` therefore gets a 404 or the item where it used to get a 403
 from the request check. The public `scrud_django.core.resources.check_request`
 stays strict. On DRF, a view override that skips `get_object()` under a
 deferred grant would never run the deciding check, so it fails with
 `ImproperlyConfigured` and its write rolls back. A view that sets its own
-`permission_classes` keeps `IsAuthorized`; one that inherits the default gets
-`ItemRequestDefers`.
+`permission_classes` keeps `IsAuthorized`; one of scrud's own resource
+viewsets that inherits the default gets `ItemRequestDefers`.
 
 A 401 or 403 problem, and a workflow 400, carries `reasons`: the messages of
 the conditions that refused (a grant's `"message"`). A 404, and a workflow
@@ -2162,8 +2160,7 @@ notice and its refused form. A refusal with no messages answers as before. A
 settings-default policy needs the list form for a condition with a message:
 `{ctx: {action: [{type: {"condition": ..., "message": ...}}]}}`.
 
-The reserved names are in the paragraphs above (the `TypeDefinition` 400 and
-`scrud_django.W013` included). Deferred work on all this is in
+Deferred work on all this is in
 [Follow-ups](docs/follow-ups.md) (`own-model-stored-in-object-check`,
 `facts-projections`, `refusal-reasons-to-non-readers`,
 `stored-definitions-with-reserved-names`).
