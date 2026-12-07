@@ -884,6 +884,11 @@ and one who may PUT a `TypeFamily` decides which APIs serve it; treat
 `http://api.openteams.com/json-ld/TypeDefinition` as administrative grants. The
 grants a new type's resources need are the ordinary ones, on the type's IRI.
 
+A schema change through a `TypeDefinition` is checked against every stored
+resource of the type, and its refusal names how many fail and up to 5 of their
+keys, whatever the writer may read: a writer of definitions learns that much
+of resources they may not read (definition writes being administrative).
+
 `manage.py check --database default` warns (`scrud_django.W012`) where a type
 IRI that code claims falls under the prefix of a stored family, naming both:
 the family was stored before the code claimed the IRI. The code-declared type

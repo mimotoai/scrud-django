@@ -7,8 +7,11 @@ of one scrud API served side by side by one process, each mounted where the
 app chooses, with its links, documents, OpenAPI document and deprecation
 headers its own, while a resource served by several versions stays one
 resource under one set of rules. A hand-written ninja API (a legacy `/v0`,
-say) writes governed models through the same workflow check. An unversioned
-`api()` answers as before. Some changes are breaking: read Breaking changes
+say) writes governed models through the same workflow check. It also adds
+type families (types defined at runtime through the API, served on ninja
+and DRF) and changes what the UI's list page and the core's list functions
+answer a requester of a type whose methods leave out GET or who may only
+create it. An unversioned `api()` answers as before. Some changes are breaking: read Breaking changes
 before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Breaking changes
@@ -22,8 +25,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (`collections-json-schema/<slug>/`, `collections-json-ld/<slug>/`)
   answer 404 for a family type, as every API's do for a family type it
   does not serve; the UI bound to such an API serves no family type's
-  pages. The flag is ninja's: `scrud_django.drf.urls` has none, so a DRF app opts out
-  by composing its own URL list in place of including it (below).
+  pages. The flag is ninja's: `scrud_django.drf.urls` has none, so a DRF
+  app opts out by composing its own URL list in place of including it
+  (below).
   * every `api()` owns the slugs `type-families` and `type-definitions` (the
     built-in `TypeFamily` and `TypeDefinition` types): an app type of
     `api(types=...)` with either slug makes `api()` raise
@@ -73,6 +77,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   A stored `scrud:collection` wrapper's context gains `listed` (false on
   that page) and its `count` is `None` there. Embeds of a list withhold the
   rows the same way.
+* **The core's list functions refuse a GET or HEAD of a type whose methods
+  leave out GET, and its 405s carry `Allow` (#59).**
+  `core.lists.readable_queryset`, `listed_rows` and `list_queryset`, and
+  `core.resources.readable_queryset`, of a GET or HEAD now raise
+  `MethodNotAllowedError` (405, with the list's `Allow`) for any type, code
+  types included, whose `TypeOptions.methods` leave out GET, after the
+  request check (a requester without the grant still gets `AccessDenied`
+  first). A POST's list validators are not refused. `MethodNotAllowedError`
+  takes `allow` (`MethodNotAllowedError(method, allow=...)`), which
+  `load_for_read`, `destroy` and `validate_write` send, so the core's 405s
+  now carry `Allow` (the UI's page 405s name the methods the page answers).
 * **`core.writes.refuse_unserved` (and `core.resources.refuse_unserved`)
   takes a required keyword `item`.** v0.18.0's
   `refuse_unserved(resource_type, method)` is now
@@ -304,21 +319,20 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `TypeOptions` hooks as ninja does (`ResourceViewMixin.write_body` is the
   new step giving a create or update its body). A code family whose
   `TypeOptions.methods` leave out GET refuses its list's GET and HEAD 405
-  (with the list's `Allow`) on both front ends, after the request check. The
-  UI's list page (and an embed of a list) shows rows only to a requester who
-  may list them: the type serves GET and the list's request check passes.
-  A requester who may create but not list (POST in the list's `Allow` for
-  them) gets the page with no rows (200, no count, pager, `ETag` or
-  `Last-Modified`, whatever `?page=` or preconditions they send), so a type
-  works as an intake form; a stored collection wrapper's context gains
-  `listed` (false on that page, true on every other), and the built-in
-  `scrud:collection` leaves out its count and pager then. Anyone else gets
-  the request check's refusal, or 405 for a type that serves GET to nobody.
-  `api(..., families=False)` leaves them out (`api(based_on=...)` carries
+  (with the list's `Allow`) on both front ends, after the request check.
+  The UI's list page of a requester who may create but not list changes
+  too: see Breaking changes. `api(..., families=False)` leaves them out (`api(based_on=...)` carries
   the choice). New problem types: `type-definition-invalid`,
   `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).
   The Warning `scrud_django.W012` reports a code-claimed IRI under a stored
-  family. See the README's "Types defined through the API".
+  family. See the README's "Types defined through the API". New public
+  helpers: `core.resources.route_allow(resource_type, *, item)` (the
+  methods a route's `Allow` lists), `core.urls.type_reverse` (a type's
+  route URL, within the serving API and version), `core.lists.shown_rows`
+  (the rows a type's `list_rows` shows, `listed_rows`' step after
+  `readable_queryset`) and `core.writes.prepared_copy` (the body as a
+  type's `prepare_write` returns it), for a front end that lists or saves
+  itself, as the DRF family routes do.
 
 * **Versioned APIs.** `scrud_django.ninja.api()` takes `label` (a version,
   identified by its label: a plain `str` (not a subclass) matching
@@ -567,12 +581,13 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Changed
 
-* **Every ninja API serves two more built-in types, and its services catalog
+* **Every API serves two more built-in types, and its services catalog
   lists family types.** `api()` serves `TypeFamily` and `TypeDefinition` (so
   `type-families` and `type-definitions` are reserved slugs and appear in the
   services catalog and the studio's type browser) unless `families=False`,
-  and the services catalog lists, per request, the stored types the
-  requesting API serves through its families. A `ResourceType` row for a
+  and the services catalog (shared by ninja and DRF, whose
+  `scrud_django.drf.urls` mounts `family_urls()`) lists, per request, the
+  stored types the requesting API serves through its families. A `ResourceType` row for a
   family type has no code registration: tools that listed only registered
   types now see these too.
 

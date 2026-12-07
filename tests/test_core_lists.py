@@ -933,3 +933,50 @@ def test_shown_rows_applies_the_types_list_rows(monkeypatch):
 
     monkeypatch.setattr(lists, "type_options", lambda iri: TypeOptions())
     assert lists.shown_rows(request, rtype, rows) is rows
+
+
+@pytest.mark.django_db
+def test_readable_queryset_refuses_a_get_of_a_code_type_that_serves_none(monkeypatch):
+    """A code type whose ``TypeOptions.methods`` leave out GET: a lister's GET
+    or HEAD, through `readable_queryset`, `list_queryset` and `listed_rows`,
+    is a 405 carrying the list's ``Allow``; a requester without the list
+    grant is refused access first (the request check comes first); a POST's
+    list validators (the `as_get` copy) are not refused."""
+    from scrud_django.core import resources, writes
+    from scrud_django.core.lists import (
+        create_list_validators,
+        list_queryset,
+        listed_rows,
+        readable_queryset,
+    )
+    from scrud_django.core.resources import route_allow
+    from scrud_django.core.types import TypeOptions
+    from scrud_django.exceptions import MethodNotAllowedError
+
+    rtype = get_resource_type_for("partner-profiles")
+    profile("seen", "a")
+    options = TypeOptions(methods=frozenset({"POST", "OPTIONS"}))
+    for module in (resources, writes):
+        monkeypatch.setattr(module, "type_options", lambda iri: options)
+    allow = ", ".join(route_allow(rtype, item=False))
+    assert "GET" not in allow
+    requirement = [GrantsLeaf(PP)]
+    lister = user_with((PP_READER, "a"))
+    for method in ("GET", "HEAD"):
+        request = getattr(RequestFactory(), method.lower())("/")
+        request.user = lister
+        for call in (
+            lambda r: readable_queryset(r, rtype, requirement),
+            lambda r: listed_rows(r, rtype, requirement),
+            lambda r: list_queryset(r, rtype, r.GET, requirement=requirement),
+        ):
+            with pytest.raises(MethodNotAllowedError) as refused:
+                call(request)
+            assert refused.value.answer_headers["Allow"] == allow
+    stranger = RequestFactory().get("/")
+    stranger.user = user_with()
+    with pytest.raises(access.AccessDenied):
+        readable_queryset(stranger, rtype, requirement)
+    post = RequestFactory().post("/")
+    post.user = user_with(({"http.GET": [PP], "http.POST": [PP]}, "a"))
+    create_list_validators(post, rtype, requirement=requirement)

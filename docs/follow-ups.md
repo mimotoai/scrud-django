@@ -3854,7 +3854,10 @@ because scoped-rbac's request check leaves a method the view does not serve
 routes no operation for it (scrudful's 405, after authentication). Both
 family routers (they serve the method, as the type's `methods` are data of
 the request) answer after the request check, as the core does. The UI's
-pages refuse it first too (`pages._allowed`). Who still meets the core's
+pages refuse a write first too (`pages._allowed`); a list page's GET asks
+the request check first (since #59: then a requester who may create but not
+list gets the page withheld, 200 with no rows, anyone else the request
+check's refusal, or 405 for a type that serves GET to nobody). Who still meets the core's
 order: a direct caller of the facade, the studio's writes
 (`scrud_django/ui/studio/answers.py`: `load_for_read`, `create_answer`,
 `item_write_answer`, which only write types the studio serves) and the
