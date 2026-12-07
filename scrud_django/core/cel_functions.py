@@ -50,7 +50,11 @@ def changed(stored: Mapping | None, proposed: Mapping, keys: Sequence) -> bool:
     (the ``stored`` and ``proposed`` facts): a key present on one side only
     counts as changed, one absent from both does not. When `stored` is
     ``None`` (``null``: a create), every key present in `proposed`
-    counts."""
+    counts. A key that is not a string names no JSON field: ``TypeError``,
+    so the CEL call is an error (undetermined), never "not changed"."""
+    for key in keys:
+        if type(key) is not str:
+            raise TypeError(f"changed() keys must be strings, not {key!r}")
     if stored is None:
         return any(key in proposed for key in keys)
     for key in keys:

@@ -178,12 +178,12 @@ def test_changed_in_cel():
 
 @pytest.mark.django_db
 def test_changed_in_a_cel_grant(front_end):
-    """``!changed(stored, proposed, ['a'])`` allows an update leaving ``a``
-    alone, and refuses one changing it. An item PUT's request check runs
-    before the lookup, where ``stored`` is null and ``changed`` counts every
-    key the body has (spec §3), so the grant reads ``stored == null``
-    there: the object and post-save checks, which read ``stored``, decide
-    (as Task 2's ``OWNS_OR_UNLOOKED``)."""
+    """``stored == null || !changed(stored, proposed, ['a'])`` allows an
+    update leaving ``a`` alone, and refuses one changing it. In an item
+    PUT's request check, before the lookup, ``stored`` is unknown: the
+    condition is undetermined there (``stored == null`` errors) and
+    deferred; the object and post-save checks, which read ``stored``,
+    decide. The plain form is `test_changed_in_a_plain_cel_grant`."""
     user = user_with(
         (
             {
@@ -218,10 +218,11 @@ def test_changed_in_a_cel_grant(front_end):
 @pytest.mark.django_db
 def test_changed_in_a_plain_cel_grant(front_end, caplog):
     """The plain form, ``!changed(stored, proposed, ['a'])``: an item PUT's
-    request check runs before the lookup, where ``stored`` is unknown (left
-    out: the condition is undetermined there, not decided by a ``null``
-    ``stored``), and defers it to the object and post-save checks, which
-    read ``stored``. Nothing is logged at WARNING or above for it."""
+    request check runs before the lookup, where ``stored`` is unknown
+    (``facts.UNKNOWN``, a value CEL cannot read: the condition is
+    undetermined there, not decided by a ``null`` ``stored``), and defers it
+    to the object and post-save checks, which read ``stored``. Nothing is
+    logged at WARNING or above for it."""
     user = user_with(
         (
             {
@@ -460,9 +461,10 @@ def test_malformed_when_denies_and_logs_once(
 
 @pytest.mark.django_db
 def test_when_is_not_asked_in_covered_checks(front_end, monkeypatch):
-    """A ``when`` reading ``stored``, which would be false before the lookup
-    (the request check's ``stored`` is null), passes the request and object
-    checks: it is asked only in the workflow check, with its transition."""
+    """A ``when`` reading ``stored``, which the request check (before the
+    lookup, ``stored`` unknown) could not decide, passes the request and
+    object checks without being asked there: it is asked only in the
+    workflow check, with its transition."""
     asked = []
     evaluate = authz._when_allows
 
@@ -506,3 +508,77 @@ def test_the_workflow_question_is_restored_however_a_block_ends():
                 raise RuntimeError
         assert authz._workflow_question.get() == ("outer", "p", "a")
     assert authz._workflow_question.get() is None
+
+
+# Fix round 1
+
+
+def test_changed_refuses_keys_that_are_not_strings():
+    """A key that is not a string cannot name a JSON field: ``changed``
+    raises, so the CEL call errors (undetermined) rather than answering
+    "not changed", and ``!changed(...)`` does not allow a change."""
+    from scoped_rbac.cel import compile_expression, evaluate
+
+    for stored in ({"a": 1}, None):
+        with pytest.raises(TypeError):
+            changed(stored, {"a": 2}, [1])
+        with pytest.raises(TypeError):
+            changed(stored, {"a": 2}, ["a", 1])
+    expression = compile_expression("!changed(stored, proposed, [1])")
+    for stored in ({"a": 1, "1": 1}, None):
+        data = {"stored": stored, "proposed": {"a": 2, "1": 2}}
+        assert evaluate(expression, data) is None
+
+
+def shift_hook(shift):
+    """A ``REQUEST_FIELDS`` hook extending scrud's with ``shift``."""
+
+    def hook(request, **kwargs):
+        from scrud_django.core import facts
+
+        return {**facts.request_fields(request, **kwargs), "shift": shift}
+
+    hook.extends = True
+    return hook
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shift, status", [("day", 200), ("night", 400)])
+def test_when_reads_the_configured_hook(front_end, settings, shift, status):
+    """``when`` reads the fields a plain CEL condition reads: those of the
+    configured ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook, an application's that
+    extends scrud's included (spec §2: "as a CEL condition would")."""
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": shift_hook(shift)}
+    user = participant(when=f'shift == "day" && {ASSIGNEE_ACTS}')
+    stored = checklist(front_end, user)
+    body = dict(stored.content, title="edited")
+    response = put(client_for(user), front_end, stored, body)
+    assert response.status_code == status, response.content
+    assert content_of(stored) == (body if status == 200 else stored.content)
+
+
+def raising_hook(request, **kwargs):
+    raise RuntimeError("the hook failed")
+
+
+def listing_hook(request, **kwargs):
+    return [("requester", None)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hook", [raising_hook, listing_hook])
+def test_a_failing_hook_makes_when_deny(front_end, settings, caplog, hook):
+    """A hook that raises, or answers something other than a mapping, leaves
+    the fields undetermined, as scoped-rbac leaves a CEL condition's: logged
+    at ERROR, the ``when`` does not allow (a workflow refusal, never a
+    500)."""
+    user = participant(when="true")
+    stored = checklist(front_end, user)
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": hook}
+    body = dict(stored.content, title="edited")
+    with caplog.at_level("ERROR"):
+        response = put(client_for(user), front_end, stored, body)
+    assert response.status_code == 400, response.content
+    assert response.json()["type"] == WORKFLOW_ERROR, response.json()
+    assert content_of(stored) == stored.content
+    assert any(r.levelname == "ERROR" for r in caplog.records), caplog.records

@@ -836,3 +836,21 @@ def test_stored_is_unknown_in_an_item_request_check_before_the_lookup(rf):
         ('action == "http.PUT"', True),
     ):
         assert evaluate(compile_expression(expression), data) is decision, expression
+
+
+@pytest.mark.django_db
+def test_reading_unstored_wins_over_before_the_lookup(rf):
+    """Content that is not stored (`facts.reading_unstored`) reads null
+    facts whatever mark a block inside it sets, `facts.before_the_lookup`
+    included: ``stored`` null and ``prior_states`` ``[]``, not unknown."""
+    user = user_with(({"http.PUT": {TODO: cel('"done" in prior_states')}}, "q"))
+    request = rf.put("/")
+    request.user = user
+    permission = Permission("http.PUT", TODO)
+    with facts.reading_unstored(request), facts.before_the_lookup(request):
+        fields = facts.request_fields(
+            request, permission=permission, context="q", resource=A_TODO
+        )
+    assert fields["stored"] is None
+    assert fields["proposed"] is None
+    assert fields["prior_states"] == []

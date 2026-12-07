@@ -99,7 +99,7 @@ def asking_workflow(request, permission, context):
     make the transition it authorizes (`current_transition`), with
     `permission`, in `context` (``None``: the resource is in no context):
     the question a ``scrud_workflow`` condition's ``when`` reads the
-    operation's facts for (`scrud_django.core.facts.request_fields`). Reset
+    ``REQUEST_FIELDS`` hook's fields for (`_when_allows`). Reset
     when the block ends, however it ends; a block inside another asks its
     own question, and the outer one is in force again once it ends."""
     token = _workflow_question.set((request, permission, context))
@@ -358,9 +358,11 @@ def authorized_transitions(resource, configuration):
     With ``when``, a CEL expression, a listed transition is allowed only
     when ``when`` is ``true`` (`_when_allows`). It reads the body's
     top-level fields, as they are in the context checked, and the
-    operation's facts over them (`scrud_django.core.facts.request_fields`:
-    ``requester``, ``action``, ``stored``, ``proposed``, ``prior_states``,
-    ``transition``), and is compiled in scoped-rbac's configured
+    configured ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook's fields over them,
+    as a CEL condition does (scrud's `scrud_django.core.facts.request_fields`
+    gives the operation's facts: ``requester``, ``action``, ``stored``,
+    ``proposed``, ``prior_states``, ``transition``; an application's hook
+    extending it, its own fields too), and is compiled in scoped-rbac's configured
     environment, so it calls the CEL functions registered there
     (`scrud_django.core.cel_functions`). It is evaluated only in the
     workflow check, where every fact is known (`asking_workflow`; without
@@ -455,30 +457,35 @@ def _compiled_when(when):
 
 def _when_allows(when, resource) -> bool:
     """Whether the compiled ``when`` is ``true`` for the question the
-    workflow check is asking (`asking_workflow`): over the body's top-level
-    fields as they are in the context checked (`with_context`, as a CEL
-    condition reads them there), the operation's facts
-    (`scrud_django.core.facts.request_fields`), which win. ``False`` without
-    that question in force, for an evaluation error, and for a result that
-    is not a ``bool``."""
+    workflow check is asking (`asking_workflow`), reading what a CEL
+    condition reads there (spec §2): the body's top-level fields as they
+    are in the context checked (`condition_resource`), with the configured
+    ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook's fields over them (scrud's
+    `scrud_django.core.facts.request_fields`, or an application's that
+    extends it), computed as scoped-rbac computes a condition's
+    (``access.RequestFieldsResource``). ``False`` without that question in
+    force, when the hook fails (it raises, or answers something other than
+    a mapping: logged at ERROR there, and the fields are undetermined), for
+    an evaluation error, and for a result that is not a ``bool``."""
     from scoped_rbac.cel import evaluate
 
-    # Imported here: both import this module.
-    from scrud_django.core import facts
+    # Imported here: it imports this module.
     from scrud_django.core.workflow import plain_body
 
     question = _workflow_question.get()
     if question is None:
         return False
     request, permission, context = question
-    activation = {
-        **with_context(plain_body(resource), context),
-        **facts.request_fields(
-            request, permission=permission, context=context, resource=resource
-        ),
-    }
     try:
-        return evaluate(when, activation) is True
+        fields = access.RequestFieldsResource(
+            request,
+            permission,
+            context,
+            condition_resource(plain_body(resource), context, every=True),
+        ).fields
+        if fields is None:
+            return False
+        return evaluate(when, fields) is True
     except Exception:
         logger.debug(
             "A scrud_workflow condition's when could not be evaluated: the "

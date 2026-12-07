@@ -2041,13 +2041,15 @@ operation's facts, which scrud supplies through scoped-rbac's
 |---|---|
 | `requester` | `{"iri": ...}`, the requester's IRI, or `null` for an anonymous request. |
 | `action` | The permission's action IRI (`http.GET`, `http.PUT`, ...). |
-| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, or a list's request check. Unknown in an item's request check, which runs before the item is looked up: a condition reading it is undetermined there, and the object check (then a PUT's workflow and post-save checks) decides. |
+| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, or a list's request check. Unknown in an item route's deferring request check (of a GET, HEAD, PUT, PATCH or DELETE), which runs before the item is looked up: a condition reading it is undetermined there, and the object check (then a PUT's workflow and post-save checks) decides. |
 | `proposed` | What the operation writes, as it is in the context evaluated. `null` for a read, a list, a delete. |
 | `prior_states` | The names of the states `stored` is in under the context's workflow policy: a list, `[]` with no `stored` or no policy. Unknown where `stored` is. |
 | `transition` | The transition the workflow check is authorizing; `null` outside it. |
 
 The facts describe the operation, not the check: every check of one write,
-the post-save check included, reads the same `stored` and `proposed`. These
+the post-save check included, reads the same `stored` and `proposed`, except
+the item route's request check, which runs before the lookup and reads
+`stored` (and `prior_states`) as unknown. These
 names are reserved: a fact wins over a content field of the same name, and a
 body cannot set one.
 
@@ -2056,14 +2058,17 @@ every grant condition. `changed(stored, proposed, keys)` is true when any key
 in the list `keys` differs between the two mappings; a key present on one
 side only counts as changed, and when `stored` is `null` every key present in
 `proposed` counts. JSON values compare as JSON: `1` is `1.0`, `true` is not
-`1`. A call of another shape (a `null` `proposed`) is an evaluation error,
-which does not allow.
+`1`. A call of another shape (a `null` `proposed`, a key that is not a
+string) is an evaluation error, which does not allow.
 
 A `scrud_workflow` condition may take a `when`, a CEL expression: a listed
 transition is then allowed only when `when` is `true`. Without one, the grant
-means what it always meant. `when` reads the facts and the body's top-level
-fields, as a CEL condition does, and is compiled in scoped-rbac's configured
-environment. It is evaluated in the workflow check, where every fact is
+means what it always meant. `when` reads the body's top-level fields and
+the configured `REQUEST_FIELDS` hook's fields over them (the facts, and an
+application's own fields when its hook extends scrud's), as a CEL condition
+does, and is compiled in scoped-rbac's configured environment. A hook that
+fails (it raises, or answers something other than a mapping) is logged at
+ERROR and the `when` does not allow. It is evaluated in the workflow check, where every fact is
 known; in a write's other checks (its request, object and post-save checks)
 the operator allows as without it, as the workflow check follows and decides.
 An evaluation error, or a result that is not a `bool`, refuses the

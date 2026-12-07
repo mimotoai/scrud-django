@@ -498,7 +498,15 @@ def request_fields(request, *, permission, context, resource) -> dict:
     ``default_request_fields`` (``requester``) and the operation's facts
     (see the module). An application's hook that extends it calls it and
     sets ``extends = True`` on itself, which the check
-    ``scrud_django.W014`` looks for."""
+    ``scrud_django.W014`` looks for. Its fields are what a
+    ``scrud_workflow`` condition's ``when`` reads too.
+
+    An extending hook keeps the facts it is given as they are: ``stored``
+    and ``prior_states`` may be `UNKNOWN` (an item's request check before
+    the lookup, `before_the_lookup`), a value CEL cannot read, which keeps
+    a condition reading them undetermined there. A hook must not replace
+    it with a value of its own (``None``, ``[]``) or read it as content:
+    test ``fields["stored"] is UNKNOWN`` before computing from it."""
     fields = dict(
         access.default_request_fields(
             request, permission=permission, context=context, resource=resource
@@ -507,7 +515,9 @@ def request_fields(request, *, permission, context, resource) -> dict:
     stored, proposed = _stored_and_proposed(request, permission, context, resource)
     fields["action"] = permission.action
     fields["proposed"] = proposed
-    if _innermost_mark(request) is _BEFORE_LOOKUP:
+    # Content that is not stored (`reading_unstored`) reads null facts
+    # whatever mark a block inside it sets: it wins over `before_the_lookup`.
+    if _innermost_mark(request) is _BEFORE_LOOKUP and not _reads_unstored(request):
         fields["stored"] = UNKNOWN
         fields["prior_states"] = UNKNOWN
     else:
@@ -515,6 +525,12 @@ def request_fields(request, *, permission, context, resource) -> dict:
         fields["prior_states"] = _prior_states(request, permission, context, stored)
     fields["transition"] = current_transition()
     return fields
+
+
+def _reads_unstored(request) -> bool:
+    """Whether a `reading_unstored` block is open on `request`'s record."""
+    record = _record_of(request, create=False)
+    return record is not None and _UNSTORED in record.marks
 
 
 def _innermost_mark(request):
