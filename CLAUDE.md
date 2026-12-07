@@ -233,8 +233,8 @@ The operation's facts that grant conditions read (#60) live in
 `scrud_django/core/facts.py` (read its docstring): scoped-rbac's
 `SCOPED_RBAC["REQUEST_FIELDS"]` hook `request_fields`, installed as scoped-rbac's
 default when the setting is unset (`ScrudConfig.ready`, `conf.DEFAULTS`); an
-app's hook must declare `extends = True` and call it, or `scrud_django.E020`
-refuses to start. A write records `stored` and
+app's hook must declare `extends = True` and call it, or the system check
+`scrud_django.E020` fails (`manage.py check`, `runserver`, `migrate`). A write records `stored` and
 `proposed` on its request (`record_write`, once the body and then the row are
 known; cleared by `write_scope`) and the record lives on the first request
 that created it. Checks are scoped positively by marks: `the_writes_checks`

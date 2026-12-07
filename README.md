@@ -2125,7 +2125,8 @@ every condition. A project may set `SCOPED_RBAC["REQUEST_FIELDS"]` to
 `"scrud_django.core.facts.request_fields"`, or to a hook of its own that
 calls it, extends what it returns and sets `extends = True` on itself (scrud
 trusts such a hook to call its own). Any other hook is a configuration error
-(`scrud_django.E020`, from `manage.py check` and at startup): conditions
+(`scrud_django.E020`, a system check that `manage.py check`, `runserver` and
+`migrate` run; a WSGI or ASGI server does not run system checks when it starts): conditions
 would read none of the facts, and a body's field named like one would be
 read in its place.
 
@@ -2174,9 +2175,13 @@ Only scrud's own item routes defer: the resource routes (ninja's, and DRF's
 viewsets that inherit their permissions), the family routes and the UI's
 item pages. An app's own model (`ModelWorkflow`, on scoped-rbac's blocks)
 keeps a strict request check, where `stored` is `null`, so a plain
-`stored.title == requester.iri` on its PUT or DELETE refuses the owner: write
-`stored == null || stored.title == requester.iri` there (follow-up
-`own-model-stored-in-object-check`).
+`stored.title == requester.iri` on its PUT or DELETE refuses the owner. On a
+PUT, write `stored == null || stored.title == requester.iri`: the object and
+post-save checks read the row from the write's record and refuse anyone
+else. **Never use that form on an own model's DELETE**: its object check reads
+`stored` as `null` too, so the condition is true for every holder of the grant
+and any of them may delete any row. An own model's DELETE cannot be
+conditioned on `stored` yet (follow-up `own-model-stored-in-object-check`).
 
 Cost: `prior_states` matches the stored content against the workflow policy's
 state expressions in each check that reads the facts (each row of a
@@ -2198,7 +2203,7 @@ Deferred work on all this is in
 [Follow-ups](docs/follow-ups.md) (`own-model-stored-in-object-check`,
 `deferral-keyed-on-method`, `item-request-defers-unguarded`,
 `dispatch-clears-owed-object-check`, `facts-projections`, `refusal-reasons-to-non-readers`,
-`stored-definitions-with-reserved-names`).
+`stored-definitions-with-reserved-names`, `request-fields-default-hook`).
 
 A list shows what the detail route shows, as far as the view's
 `IsAuthorized` permissions (and subclasses of it) decide: an object such a

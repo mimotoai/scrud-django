@@ -3188,8 +3188,13 @@ Their request check does not defer either: `ModelWorkflow._authorize_request`
 null, so the spec's headline condition refuses the owner of the row on PUT
 and DELETE (fails closed). Only scrud's resource, family and UI item routes
 defer (`core.requirements.checking_item_request`, DRF `ItemRequestDefers`);
-an own model needs `stored == null || stored.title == requester.iri` today
-(README, "Conditions that read the requester and the operation"). Fix: run
+an own model's PUT needs `stored == null || stored.title == requester.iri`
+today (README, "Conditions that read the requester and the operation"). That
+form is unsafe on an own model's DELETE: its object check reads `stored` as
+null as well (no write record; `_content()` of a model instance is `None`), so
+the condition is true for every holder of the grant (the fix wave's re-review
+probe: a non-owner's DELETE answered 204). An own-model DELETE cannot be
+conditioned on `stored` until this is fixed. Fix: run
 an own model's item request check under `before_the_lookup` and pass what it
 cannot decide to `_stored_check` (which must then read `stored`), or give it
 `stored` by looking the row up first. Test (the final review's probe): on
