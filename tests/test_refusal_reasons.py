@@ -8,6 +8,7 @@ refused create's, carry them."""
 import json
 
 import pytest
+from django.db import connection
 from django.urls import reverse
 from django.utils.http import quote_etag
 from safetydance_django.test import *  # noqa: F403, F401
@@ -132,6 +133,30 @@ def test_a_refused_create_carries_its_reasons_without_a_read_grant(
         **FORBIDDEN[True],
         "reasons": [MESSAGE],
     }
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize("reads", [False, True], ids=["non-reader", "reader"])
+@test_context
+def test_reasons_are_decided_before_drf_marks_the_request_for_rollback(
+    monkeypatch, reads
+):
+    """Under ``ATOMIC_REQUESTS``, DRF's handler (through scoped-rbac's)
+    marks the request's transaction for rollback (``set_rollback``), after
+    which no query runs: whether the requester may read the item (a query)
+    is asked before it, so a refused PUT is a plain 403, reasons withheld
+    from the non-reader and told to the reader, never a
+    ``TransactionManagementError``."""
+    monkeypatch.setitem(connection.settings_dict, "ATOMIC_REQUESTS", True)
+    todo = a_todo("drf")
+    definition = {"http.PUT": {TYPE_URI_TODO: NOT_DONE}}
+    if reads:
+        definition["http.GET"] = [TYPE_URI_TODO]
+    user = assign_role(definition, DEFAULT_CONTEXT)
+    body = put_done("drf", user, todo)
+    expected = {**FORBIDDEN[True], "reasons": [MESSAGE]} if reads else FORBIDDEN[True]
+    assert body == expected
 
 
 @pytest.mark.django_db
