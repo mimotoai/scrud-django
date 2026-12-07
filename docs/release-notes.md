@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 0.19.0
 
 This release adds API versioning to the ninja front end: several versions
 of one scrud API served side by side by one process, each mounted where the
@@ -11,8 +11,9 @@ say) writes governed models through the same workflow check. It also adds
 type families (types defined at runtime through the API, served on ninja
 and DRF) and changes what the UI's list page and the core's list functions
 answer a requester of a type whose methods leave out GET or who may only
-create it. An unversioned `api()` answers as before. Some changes are breaking: read Breaking changes
-before you upgrade, and run `migrate` (the outbox app has a new migration).
+create it. An unversioned `api()` answers as before. Some changes are
+breaking: read Breaking changes before you upgrade, and run `migrate` (the
+outbox app has a new migration).
 
 ### Breaking changes
 
