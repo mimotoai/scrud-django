@@ -1,5 +1,7 @@
 """Families in code (`type_family`) and the family lookups of the core."""
 
+from types import SimpleNamespace
+
 import pytest
 from safetydance_django.test import *  # noqa: F403, F401
 
@@ -405,12 +407,11 @@ def test_family_type_memo_decides_a_type_once():
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
 
-    from scrud_django.core.urls import family_type_memo, note_family_api, type_reverse
+    from scrud_django.core.urls import family_type_memo, type_reverse
     from scrud_django.registration import get_resource_type_for_iri
 
     from .test_family_router import family, logged_in
 
-    note_family_api(None, None)
     iri = "https://fam-core-memo.test/types/Thing"
     client = logged_in(iri)
     family(client, "https://fam-core-memo.test/types/")
@@ -432,3 +433,78 @@ def test_family_type_memo_decides_a_type_once():
 
     assert cost(2, scoped=True) == cost(1, scoped=True)
     assert cost(2, scoped=False) > cost(1, scoped=False)
+
+
+class _Request:
+    """A request resolved in the URL namespace `namespace`."""
+
+    def __init__(self, namespace):
+        self.resolver_match = SimpleNamespace(namespace=namespace)
+
+
+@pytest.mark.django_db
+def test_collection_type_for_slug_decides_each_kind_of_row(monkeypatch):
+    from scrud_django import registration
+    from scrud_django.core import urls as core_urls
+
+    isolate_representations(monkeypatch)
+    # Two APIs (`fcts-on`: version v1, `fcts-v2`: version v2) mount a family
+    # router, `fcts-off` none; set aside after the test.
+    monkeypatch.setattr(core_urls, "_family_apis", {"fcts-on": "v1", "fcts-v2": "v2"})
+    monkeypatch.setattr(
+        core_urls,
+        "_api_routes",
+        {name: {} for name in ("fcts-on", "fcts-v2", "fcts-off")},
+    )
+    on, v2, off = _Request("fcts-on"), _Request("fcts-v2"), _Request("fcts-off")
+    public.type_family(PREFIX)
+
+    def found(slug, request, label=None):
+        with serving_as(label):
+            row = families.collection_type_for_slug(slug, request=request)
+        return None if row is None else row.slug
+
+    # (Rows of the unversioned API; a version reads only what it registered.)
+    # A type code declared, even under a family's prefix: its row.
+    claimed = PREFIX + "fcts-code"
+    store_defined_type(claimed, "fcts-code", {"type": "object"}, {"@context": {}})
+    registration.json_resource_type_spec(
+        claimed, "fcts-code", schema_func=lambda: {"type": "object"}
+    ).register()
+    assert found("fcts-code", on) == "fcts-code"
+    assert found("fcts-code", off) == "fcts-code"
+    # A stored row under no family: its row, in any API.
+    store_type(
+        "https://fam-core-none.test/Plain",
+        "fcts-plain",
+        1,
+        {"type": "object"},
+        {"@context": {}},
+        using="default",
+    )
+    assert found("fcts-plain", on) == "fcts-plain"
+    assert found("fcts-plain", off) == "fcts-plain"
+    # A family type the serving API serves: its row.
+    store_defined_type(
+        PREFIX + "fcts-v1only",
+        "fcts-v1only",
+        {"type": "object"},
+        {"@context": {}},
+        served={"v1": "latest"},
+    )
+    assert found("fcts-v1only", on, label="v1") == "fcts-v1only"
+    # One it does not serve (the family type is limited to another version).
+    assert found("fcts-v1only", v2, label="v2") is None
+    # A bare row under the family's prefix, with no definition.
+    store_type(
+        PREFIX + "fcts-bare",
+        "fcts-bare",
+        1,
+        {"type": "object"},
+        {"@context": {}},
+        using="default",
+    )
+    assert found("fcts-bare", on) is None
+    # An API that mounts no family router looks up no family type.
+    assert found("fcts-v1only", off, label="v1") is None
+    assert found("no-such-slug-fcts", on, label="v1") is None
