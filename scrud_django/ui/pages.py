@@ -414,7 +414,7 @@ def _page(request, slug, pk) -> HttpResponse:
         resource_type = _registered_type(slug, using=type_db())
     allow = _allowed(resource_type, kind)
     if method not in allow:
-        answer = _refused(MethodNotAllowedError(method), request, kind, allow)
+        answer = _refused(MethodNotAllowedError(method), request, kind, resource_type)
         return _respond(request, resource_type, answer)
     if method in SAFE_METHODS:
         answer = _read_answer(request, resource_type, slug, pk, kind, allow)
@@ -423,7 +423,7 @@ def _page(request, slug, pk) -> HttpResponse:
     try:
         answer = handler(request, resource_type, slug, pk, allow)
     except Exception as exc:
-        answer = _refused(exc, request, _error_kind(kind, method), allow)
+        answer = _refused(exc, request, _error_kind(kind, method), resource_type)
     return _respond(request, resource_type, answer)
 
 
@@ -479,7 +479,7 @@ def _read_answer(request, resource_type, slug, pk, kind, allow) -> _Answer:
         with stored_state():
             return _HANDLERS[kind, "GET"](request, resource_type, slug, pk, allow)
     except Exception as exc:
-        return _refused(exc, request, kind, allow)
+        return _refused(exc, request, kind, resource_type)
 
 
 def _entered(request) -> None:
@@ -511,6 +511,26 @@ def _allowed(resource_type, kind) -> tuple[str, ...]:
         method
         for method in PAGE_METHODS[kind]
         if method in SAFE_METHODS or method in served
+    )
+
+
+def _page_allow(resource_type, kind) -> tuple[str, ...]:
+    """The methods the page of `kind` ("create" is the list's) answers
+    otherwise than with a 405 for some requester (the ``Allow`` of its
+    405s, `_refused`): `_allowed` is the gate that asks for grants, this is
+    what the page may answer. A list answers GET and HEAD when its type's
+    route serves GET or POST (a creator gets the page withheld), an item
+    only when it serves GET."""
+    kind = "list" if kind == "create" else kind
+    if kind == "computed":
+        return SAFE_METHODS
+    item = kind == "item"
+    served = resources.served_methods(resource_type, item=item)
+    readable = "GET" in served or (not item and "POST" in served)
+    return tuple(
+        method
+        for method in PAGE_METHODS[kind]
+        if (method in SAFE_METHODS and readable) or method in served
     )
 
 
@@ -703,7 +723,7 @@ def _update(request, resource_type, slug, pk, allow) -> _Answer:
                 loaded=loaded,
             )
     except Exception as exc:
-        answer = _refused(exc, request, "item", allow)
+        answer = _refused(exc, request, "item", resource_type)
         # Not for invalid UI headers: the answer is then a notice.
         if answer.status in (400, 403) and pointer_of(request) is not None:
             if stored is None:
@@ -840,18 +860,19 @@ def _validators(etag, last_modified) -> dict:
     )
 
 
-def _refused(exc, request, kind, allow) -> _Answer:
+def _refused(exc, request, kind, resource_type) -> _Answer:
     """`exc` answered as the API answers it (`error_answer`: its status, its
-    problem as the notice's, its own headers; a 405 that carries no ``Allow``
-    names the page's methods in it, one that does (the core's, from
-    `route_allow`) keeps it); any other exception is raised again."""
+    problem as the notice's, its own headers; a 405's ``Allow`` names the
+    methods the page answers (`_page_allow`, empty when none), not the
+    core's, from `route_allow`, which names OPTIONS, that a page refuses);
+    any other exception is raised again."""
     answered = error_answer(exc, request)
     if answered is None:
         raise exc
     status, body, headers = answered
     headers = dict(headers)
-    if status == 405 and "Allow" not in headers:
-        headers["Allow"] = ", ".join(allow)
+    if status == 405:
+        headers["Allow"] = ", ".join(_page_allow(resource_type, kind))
     return _Answer(status, body, kind, headers=headers)
 
 

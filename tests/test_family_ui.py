@@ -584,7 +584,7 @@ def test_a_fault_of_the_list_check_is_not_a_withheld_page(monkeypatch):
 
 @pytest.mark.django_db
 @FAMILY_URLS
-def test_the_405_of_a_list_page_keeps_the_cores_allow():
+def test_the_405_of_a_list_page_names_the_pages_methods():
     from scrud_django.core.types import TypeOptions
 
     prefix = "https://family-t8-put-allow.test/types/"
@@ -598,12 +598,46 @@ def test_the_405_of_a_list_page_keeps_the_cores_allow():
     page = client.get("/family-t8-put-allow/")
     assert api.status_code == page.status_code == 405
     assert api.headers["Allow"] == "OPTIONS"
-    assert page.headers["Allow"] == "OPTIONS", page.headers
+    assert page.headers["Allow"] == ""
 
 
 @pytest.mark.django_db
 @FAMILY_URLS
-def test_the_405_of_an_item_page_that_serves_no_get_keeps_the_cores_allow():
+def test_the_405s_of_a_list_page_that_answers_no_method_agree():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-no-method.test/types/"
+    public.type_family(
+        prefix,
+        options=TypeOptions(methods=frozenset({"PUT", "DELETE", "OPTIONS"})),
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-no-method")
+    path = "/family-t8-no-method/"
+    answers = [client.get(path), client.options(path), client.put(path)]
+    assert [a.status_code for a in answers] == [405, 405, 405]
+    assert [a.headers["Allow"] for a in answers] == ["", "", ""]
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405_of_a_list_page_that_serves_post_names_get_head_and_post():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-post-only.test/types/"
+    public.type_family(
+        prefix, options=TypeOptions(methods=frozenset({"POST", "OPTIONS"}))
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-post-only")
+    page = client.options("/family-t8-post-only/")
+    assert page.status_code == 405
+    assert page.headers["Allow"] == "GET, HEAD, POST"
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405s_of_an_item_page_that_serves_no_get_agree():
     from scrud_django.core.types import TypeOptions
 
     prefix = "https://family-t8-item-allow.test/types/"
@@ -620,7 +654,9 @@ def test_the_405_of_an_item_page_that_serves_no_get_keeps_the_cores_allow():
     page = client.get(f"/{slug}/{pk}/")
     assert api.status_code == page.status_code == 405, page.content
     assert "GET" not in api.headers["Allow"]
-    assert page.headers["Allow"] == api.headers["Allow"], page.headers
+    options = client.options(f"/{slug}/{pk}/")
+    assert options.status_code == 405
+    assert page.headers["Allow"] == options.headers["Allow"] == "PUT, DELETE"
 
 
 STORED_PREFIX = "https://family-t8-stored.test/types/"
