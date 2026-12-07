@@ -1,4 +1,4 @@
-"""scrud-django re-implements four upstream functions: DRF's
+"""scrud-django re-implements five upstream functions: DRF's
 ``GenericAPIView.get_object`` (as ``ResourceViewMixin.get_object``),
 scoped-rbac's private ``access._filter_per_object`` (as
 ``filters.filter_readable_resources_per_object`` for a permission whose
@@ -10,7 +10,11 @@ wraps for a DRF view),
 to give object checks a resource's content (a ``dict``) as it is in each
 context, and DRF's ``GenericAPIView.filter_queryset``
 (as ``ListValidatorsMixin.filter_queryset``, which narrows a list by the
-object check right after the RBAC filter). It also relies on upstream
+object check right after the RBAC filter), and scoped-rbac's
+``IsAuthorized.has_permission`` (as the deferring branch of
+``drf.permissions.ItemRequestDefers.has_permission``, which passes an item
+route's undetermined decision; follow-up ``item-write-deferral-hook``). It
+also relies on upstream
 internals: the ``error`` / ``error_body_func`` attributes of scrudful's
 ``ScrudfulViewFunc`` (``gate_uniform_errors``) and its ``_early_response``
 (``ListValidatorsMixin.list_precondition_response``), and scoped-rbac's
@@ -82,6 +86,37 @@ def test_drfs_get_object_is_what_resource_view_mixin_re_implements():
         "lookup_field",
         "lookup_url_kwarg",
         "request",
+    )
+
+
+def test_is_authorizeds_request_check_is_what_item_request_defers_re_implements():
+    # ItemRequestDefers.has_permission copies it for an item route's GET,
+    # HEAD, PUT, PATCH and DELETE, with list_request=True.
+    from scoped_rbac.permissions import IsAuthorized
+
+    assert code_names(IsAuthorized.has_permission) == (
+        "AccessDenied",
+        "AccessError",
+        "SOME_CONTEXT",
+        "__name__",
+        "_defers_to_object_checks",
+        "_deny_unconfigured",
+        "access",
+        "authorize_request",
+        "call_contexts_from",
+        "checks_allow",
+        "contexts_body",
+        "contexts_from",
+        "data",
+        "drf_error",
+        "getattr",
+        "hasattr",
+        "method",
+        "reasons",
+        "record_reasons",
+        "request_contexts",
+        "type",
+        "view_permission",
     )
 
 

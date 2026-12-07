@@ -806,7 +806,9 @@ def _item_operation_options(source, ctx):
         if request.method == "PUT" and not access.checks_allow(request):
             body = request_json(request)
             check_body(body, present=_body_present(request))
-        with _options_denials(request):
+        # scrudful's load (`load_for_read`, below) asks the object check
+        # next: what this check cannot decide yet, it defers to it.
+        with _options_denials(request), resources.checking_item_request():
             resources.check_request(
                 request,
                 rtype,

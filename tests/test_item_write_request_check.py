@@ -82,6 +82,13 @@ def delete(client, front_end, resource):
     )
 
 
+def exchange(response):
+    """`response`'s status, headers but ``Date``, and body: a hidden item's
+    answer must be a missing one's, byte for byte."""
+    headers = {k: v for k, v in response.items() if k.lower() != "date"}
+    return response.status_code, headers, response.content
+
+
 def owned_pair(front_end, me):
     """A profile `me` owns and one another user owns, both in "q"."""
     other = user_with()
@@ -179,11 +186,13 @@ def test_a_get_conditioned_on_stored_alone(front_end):
     assert response.json() == mine.content
     response = client.head(detail(front_end, mine), HTTP_ACCEPT="application/json")
     assert response.status_code == 200, response.content
-    # Another's, which I may not read: hidden, as a missing item is.
-    for target in (theirs, theirs.pk + 1000):
-        for method in (client.get, client.head):
-            response = method(detail(front_end, target), HTTP_ACCEPT="application/json")
-            assert response.status_code == 404, (method, target, response.content)
+    # Another's, which I may not read: hidden, answered as a missing item is.
+    missing = theirs.pk + 1000
+    for method in (client.get, client.head):
+        hidden = method(detail(front_end, theirs), HTTP_ACCEPT="application/json")
+        assert hidden.status_code == 404, (method, hidden.content)
+        absent = method(detail(front_end, missing), HTTP_ACCEPT="application/json")
+        assert exchange(hidden) == exchange(absent), method
 
 
 @pytest.mark.django_db
@@ -223,9 +232,15 @@ def test_a_refused_delete_of_what_i_may_not_read_is_hidden(front_end):
     me = user_with(({"http.DELETE": {PP: cel(OWNS)}}, "q"))
     mine, theirs = owned_pair(front_end, me)
     client = client_for(me)
-    response = delete(client, front_end, theirs)
-    assert response.status_code == 404, response.content
+    hidden = delete(client, front_end, theirs)
+    assert hidden.status_code == 404, hidden.content
     assert Resource.objects.filter(pk=theirs.pk).exists()
+    absent = client.delete(
+        detail(front_end, theirs.pk + 1000),
+        HTTP_IF_MATCH=quote_etag(theirs.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert exchange(hidden) == exchange(absent)
     response = delete(client, front_end, mine)
     assert response.status_code == 204, response.content
 
@@ -299,6 +314,106 @@ def test_drf_permission_class_is_still_trusted():
         leaf = ViewLeaf(permission, view)
         assert asks_grants([leaf]), viewset
         assert asks_grants_itself(leaf), viewset
+
+
+@pytest.mark.django_db
+def test_check_request_alone_does_not_defer(front_end):
+    """The facade's `check_request` is strict: a hand-written route that
+    asks it and then loads the row itself, without the object check, must
+    not let an undetermined grant through. Only a caller whose object check
+    follows defers (`checking_item_request`)."""
+    from scoped_rbac import access
+
+    from scrud_django.core.requirements import checking_item_request
+    from scrud_django.core.resources import check_request
+    from scrud_django.core.types import requirement_for
+    from scrud_django.registration import get_resource_type_for
+
+    me = user_with(({"http.GET": {PP: cel(OWNS)}, "http.DELETE": {PP: cel(OWNS)}}, "q"))
+    profile(front_end, {"name": "mine", "owner": iri_of(me), "rbac_context": "q"})
+    resource_type = get_resource_type_for("partner-profiles")
+    requirement = requirement_for(resource_type, "partner-profiles")
+    for method in ("get", "head", "delete"):
+        request = getattr(RequestFactory(), method)("/")
+        request.user = me
+        with pytest.raises(access.AccessDenied):
+            check_request(request, resource_type, requirement, list_route=False)
+        with checking_item_request():
+            check_request(request, resource_type, requirement, list_route=False)
+
+
+class _Bypassing:
+    """An adopter's ``retrieve`` and ``destroy`` that read and delete the row
+    themselves, never asking ``get_object()`` (so no object check)."""
+
+    def retrieve(self, request, slug):
+        from rest_framework.response import Response
+
+        return Response(Resource.objects.get(pk=slug).content)
+
+    def destroy(self, request, slug):
+        from rest_framework.response import Response
+
+        Resource.objects.filter(pk=slug).delete()
+        return Response(status=204)
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize("method", ["get", "head", "delete"])
+def test_a_deferral_no_object_check_settles_is_refused(method):
+    """`ItemRequestDefers` defers an item's undetermined request check to
+    the object check: a view that answers without one (an override not
+    calling ``get_object()``) is refused (``ImproperlyConfigured``, a 500),
+    and what it wrote is rolled back, rather than answering what the grants
+    never allowed."""
+    from django.core.exceptions import ImproperlyConfigured
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    from scrud_django.drf.views import ResourceViewSet
+
+    bypassing = type("Bypassing", (_Bypassing, ResourceViewSet), {})
+    grants = {f"http.{'GET' if method == 'head' else method.upper()}": {PP: cel(OWNS)}}
+    me = user_with((grants, "q"))
+    other = user_with()
+    theirs = profile(
+        "drf", {"name": "secret", "owner": iri_of(other), "rbac_context": "q"}
+    )
+    request = getattr(APIRequestFactory(), method)(
+        f"/partner-profiles/{theirs.pk}/", HTTP_ACCEPT="application/json"
+    )
+    force_authenticate(request, user=me)
+    action = {"get": "retrieve", "head": "retrieve", "delete": "destroy"}[method]
+    view = bypassing.as_view(
+        {method: action, **({"get": action} if method == "head" else {})},
+        resource_type_name="partner-profiles",
+    )
+    with pytest.raises(ImproperlyConfigured, match="object check"):
+        view(request, slug=str(theirs.pk))
+    assert Resource.objects.get(pk=theirs.pk).content == theirs.content
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_a_decided_request_check_owes_no_object_check():
+    """Only a deferred decision is owed an object check: a grant the request
+    check decides (allowed outright) lets such an override answer, as
+    before."""
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    from scrud_django.drf.views import ResourceViewSet
+
+    bypassing = type("Bypassing", (_Bypassing, ResourceViewSet), {})
+    me = user_with(({"http.GET": [PP]}, "q"))
+    item = profile("drf", {"name": "open", "rbac_context": "q"})
+    request = APIRequestFactory().get(
+        f"/partner-profiles/{item.pk}/", HTTP_ACCEPT="application/json"
+    )
+    force_authenticate(request, user=me)
+    view = bypassing.as_view({"get": "retrieve"}, resource_type_name="partner-profiles")
+    response = view(request, slug=str(item.pk))
+    assert response.status_code == 200
+    assert response.data == item.content
 
 
 # The UI's item pages ask the same request check.

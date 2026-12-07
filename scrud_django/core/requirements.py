@@ -68,13 +68,18 @@ def checking_item_request():
     `DEFERRING_ITEM_METHODS` request passes an undetermined decision (a
     condition reading ``stored``, ``null`` before the lookup, or a field the
     request carries no body for), as scoped-rbac passes a list's
-    (``access.authorize_request(list_request=True)``): the request checks of
-    an item's route (`scrud_django.core.resources.check_request`, ``Allow``'s
-    of an item), and an ``AnyOf`` option's paired with its object check.
-    Run it only around checks the item's object check follows, failing
-    closed (spec ``2026-12-06-requester-grant-conditions-design``, "Left to
-    the builder": the object check reads ``stored``; a PUT's workflow and
-    post-save checks follow it)."""
+    (``access.authorize_request(list_request=True)``). Run it only around a
+    request check that the item's object check follows, failing closed
+    (spec ``2026-12-06-requester-grant-conditions-design``, "Left to the
+    builder": the object check reads ``stored``; a PUT's workflow and
+    post-save checks follow it): the item request checks of
+    `scrud_django.core.resources.load_for_read`, ``validate_write`` of an
+    update and ``item_write_answer`` (`scrud_django.core.writes`), the ninja
+    and UI item routes (which load the item with ``load_for_read`` next),
+    ``Allow``'s of an item, and an ``AnyOf`` option's paired with its object
+    check. `scrud_django.core.resources.check_request` alone does not enter
+    it: a route of your own that asks it and then reads the row without the
+    object check gets a decision, never a deferral."""
     token = _ITEM_REQUEST.set(True)
     try:
         yield

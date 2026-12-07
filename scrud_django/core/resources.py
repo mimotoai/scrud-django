@@ -450,7 +450,12 @@ def load_for_read(
             checked = _options_copy(request, method)
         else:
             checked = _as_method(request, method)
-        check_request(checked, resource_type, requirement, list_route=False, body=body)
+        # The object check follows, below: what it cannot decide yet, it
+        # defers to it.
+        with checking_item_request():
+            check_request(
+                checked, resource_type, requirement, list_route=False, body=body
+            )
     # A HEAD is served where a GET is.
     refuse_unserved(resource_type, "GET" if method == "HEAD" else method, item=True)
     queryset = Resource.objects.filter(resource_type=resource_type)
@@ -672,13 +677,16 @@ def check_request(
       that writes none, in the default context ``""``, unless `request` is
       the body-less copy ``Allow`` checks, ``access.checks_allow``).
 
-    On an item's route (not `list_route`), a `GrantsLeaf` passes a GET's,
-    HEAD's, PUT's, PATCH's or DELETE's undetermined decision (a condition
-    reading ``stored``, ``null`` before the lookup; `checking_item_request`),
-    as the DRF route's ``ItemRequestDefers`` does: every caller asks the
-    item's object check next (`load_for_read`, `validate_write`), and a PUT
-    its workflow and post-save checks, each of which must allow. A create
-    and a list defer nothing more than scoped-rbac does.
+    It decides: an undetermined decision (a condition reading ``stored``,
+    ``null`` before the lookup) refuses, so a caller that looks the item up
+    itself without its object check lets nothing through. A caller whose
+    item's object check follows (`load_for_read`, `validate_write`,
+    `scrud_django.core.writes.item_write_answer`, the ninja and UI item
+    routes) asks it inside `checking_item_request`, where a `GrantsLeaf`
+    passes a GET's, HEAD's, PUT's, PATCH's or DELETE's undetermined decision
+    to that object check and, for a PUT, the workflow and post-save checks,
+    each of which must allow, as the DRF route's ``ItemRequestDefers`` does.
+    A create and a list defer nothing more than scoped-rbac does.
 
     The front end runs `scrud_django.core.bodies.check_body` on a write's
     body first: DRF answers a malformed body 400 before any 403.
@@ -717,10 +725,7 @@ def check_request(
                 ),
             )
         covered = COVERED_LIST_METHOD if list_route else COVERED_ITEM_METHOD
-        with (
-            authorizing_write(request, covered=request.method == covered),
-            nullcontext() if list_route else checking_item_request(),
-        ):
+        with authorizing_write(request, covered=request.method == covered):
             allowed = _request_checks_pass(request, requirement, body)
     if not allowed:
         raise access.AccessDenied()

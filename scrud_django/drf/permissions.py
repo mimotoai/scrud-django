@@ -79,6 +79,37 @@ def defers_item_request(request, view) -> bool:
     )
 
 
+# The attribute of the underlying request (an ``HttpRequest``, which DRF's
+# ``Request`` and scrudful's copies share) recording that `ItemRequestDefers`
+# passed an undetermined decision: an object check is owed.
+_OBJECT_CHECK_OWED = "_scrud_object_check_owed"
+
+
+def _underlying(request):
+    return getattr(request, "_request", request)
+
+
+def owe_object_check(request) -> None:
+    """Record that `request`'s request check passed a decision it could not
+    make (`ItemRequestDefers`): the object check owes it."""
+    setattr(_underlying(request), _OBJECT_CHECK_OWED, True)
+
+
+def settle_object_check(request) -> None:
+    """Record that `request`'s object check ran and allowed it
+    (``ListValidatorsMixin.check_object_permissions``), or that a new
+    dispatch of it starts: nothing is owed."""
+    vars(_underlying(request)).pop(_OBJECT_CHECK_OWED, None)
+
+
+def object_check_owed(request) -> bool:
+    """Whether `request`'s request check deferred a decision that no object
+    check has settled since (`owe_object_check`): a view answering it so
+    answers what the grants never allowed, and ``LockedWriteMixin``'s
+    ``dispatch`` refuses it (``ImproperlyConfigured``)."""
+    return bool(getattr(_underlying(request), _OBJECT_CHECK_OWED, False))
+
+
 class ItemRequestDefers(IsAuthorized):
     """scoped-rbac's ``IsAuthorized``, whose request check of an item's
     route (`defers_item_request`: a GET, HEAD, PUT, PATCH or DELETE of the
@@ -95,13 +126,21 @@ class ItemRequestDefers(IsAuthorized):
 
     It overrides ``has_permission`` alone, so the core still trusts it to
     ask the grants (`scrud_django.drf.requirements.ViewLeaf`). The scrud
-    resource views use it (`scrud_django.drf.views`). A subclass whose
-    ``retrieve``, ``update`` or ``destroy`` does not look the item up with
-    ``get_object()`` before it answers or writes must not use it.
+    resource views use it (`scrud_django.drf.views`).
 
-    Any other request is ``IsAuthorized``'s. A deferred one is checked as
-    ``IsAuthorized.has_permission`` checks it (its body's contexts for a PUT),
-    with ``list_request=True``."""
+    A decision it passes undetermined is owed an object check
+    (`owe_object_check`): the view's ``check_object_permissions`` settles
+    it. A view whose ``retrieve``, ``update`` or ``destroy`` answers without
+    one (an override not calling ``get_object()``) is refused by
+    ``LockedWriteMixin``'s ``dispatch`` (``ImproperlyConfigured``, inside a
+    write's transaction, which rolls back), failing closed. A decision the
+    grants make (allowed outright) owes nothing.
+
+    Any other request is ``IsAuthorized``'s. An item's is checked as
+    ``IsAuthorized.has_permission`` checks it (its body's contexts for a PUT;
+    a copy, which `tests.test_upstream_drift` pins: follow-up
+    ``item-write-deferral-hook``), first deciding
+    (``list_request=False``), then, refused, with ``list_request=True``."""
 
     def has_permission(self, request, view):
         if not (
@@ -128,15 +167,25 @@ class ItemRequestDefers(IsAuthorized):
             resource = None
             rbac_contexts = [SOME_CONTEXT]
             written = False
-        try:
+        permission = view_permission(request, view)
+
+        def authorize(list_request):
             access.authorize_request(
                 request,
-                view_permission(request, view),
+                permission,
                 rbac_contexts,
                 resource,
-                list_request=True,
+                list_request=list_request,
                 written=written,
             )
+
+        try:
+            try:
+                authorize(False)
+            except access.AccessDenied:
+                # Refused or undetermined: passing now, it was undetermined.
+                authorize(True)
+                owe_object_check(request)
         except access.AccessDenied as exc:
             refusal = exc  # `exc` is unbound when the except clause ends.
             access.record_reasons(request, lambda: refusal.reasons)

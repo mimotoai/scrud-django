@@ -18,7 +18,7 @@ from scoped_rbac import access
 
 from scrud_django import collection_type_uri_for
 from scrud_django.core.authz import content_of
-from scrud_django.core.requirements import GrantsLeaf
+from scrud_django.core.requirements import GrantsLeaf, checking_item_request
 from scrud_django.models import Resource
 from scrud_django.registration import ResourceRegistration, get_resource_type_for
 
@@ -754,9 +754,12 @@ def test_check_request():
         assert not allows("anonymous", method, list_route=True)
         assert not allows("conditioned", method, list_route=True)
         assert allows("reader-a", method, list_route=False)
-        # An item's request check defers what it cannot decide before the
-        # lookup (#60): its object check decides.
-        assert allows("conditioned", method, list_route=False)
+        assert not allows("conditioned", method, list_route=False)
+        # Only where an object check follows (`checking_item_request`, which
+        # load_for_read and the item routes enter) does an item's request
+        # check defer what it cannot decide before the lookup (#60).
+        with checking_item_request():
+            assert allows("conditioned", method, list_route=False)
         assert not allows(
             "superuser",
             method,

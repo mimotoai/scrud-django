@@ -663,7 +663,9 @@ def _read_item(request, resource_type, slug, pk, allow) -> _Answer:
     looked up and checked (`resources.load_for_read`), as its reader gets it
     (`resources.item_read`), then its preconditions (a 304)."""
     requirement = requirement_for(resource_type, slug)
-    resources.check_request(request, resource_type, requirement, list_route=False)
+    # load_for_read asks the object check next.
+    with resources.checking_item_request():
+        resources.check_request(request, resource_type, requirement, list_route=False)
     _entered(request)
     obj = resources.load_for_read(
         request,
@@ -709,14 +711,16 @@ def _update(request, resource_type, slug, pk, allow) -> _Answer:
 
     try:
         body, present = request_json(request)
-        writes.check_write_request(
-            request,
-            resource_type,
-            body,
-            requirement=requirement,
-            list_route=False,
-            present=present,
-        )
+        # item_write_answer asks the object check next.
+        with resources.checking_item_request():
+            writes.check_write_request(
+                request,
+                resource_type,
+                body,
+                requirement=requirement,
+                list_route=False,
+                present=present,
+            )
         _entered(request)
         with writes.write_transaction(using):
             answer = writes.item_write_answer(
@@ -760,9 +764,11 @@ def _destroy(request, resource_type, slug, pk, allow) -> _Answer:
     in use is a 409; `writes.item_write_answer`)."""
     requirement = requirement_for(resource_type, slug)
     using = write_db()
-    writes.check_write_request(
-        request, resource_type, None, requirement=requirement, list_route=False
-    )
+    # item_write_answer asks the object check next.
+    with resources.checking_item_request():
+        writes.check_write_request(
+            request, resource_type, None, requirement=requirement, list_route=False
+        )
     _entered(request)
     with writes.write_transaction(using):
         answer = writes.item_write_answer(

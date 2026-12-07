@@ -3139,6 +3139,39 @@ the process), so that concurrent runs share nothing on disk; or have that
 test ignore the `haystack` logger's records, which say nothing of the
 delete it checks.
 
+<a id="item-write-deferral-hook"></a>
+## item-write-deferral-hook: `ItemRequestDefers` copies scoped-rbac's request check
+
+scoped-rbac's `IsAuthorized.has_permission` lets an undetermined decision
+through only for a GET or HEAD whose view defers to its object checks
+(`AccessControlledAPIView.defers_to_object_checks`); it has no hook for an
+item's PUT, PATCH or DELETE. So `scrud_django.drf.permissions
+.ItemRequestDefers.has_permission` copies its body (the contexts a PUT's body
+writes, the reasons it records, `drf_error`) to check an item route's
+request with `list_request=True`, and `tests/test_upstream_drift.py`
+`::test_is_authorizeds_request_check_is_what_item_request_defers_re_implements`
+pins the names it uses. Fix: an upstream hook (say
+`defers_to_object_checks` asked for every method, or a
+`defers_item_request(request, view)` of the permission) that the subclass
+overrides instead; then delete the copy and its pin. Test: the pin fails
+when upstream changes the method; `ItemRequestDefers` should then override
+only the hook.
+
+<a id="validate-draft-post-save"></a>
+## validate-draft-post-save: the studio's draft check misses refusals only the post-save check makes
+
+`scrud_django.ui.studio.answers.validate_draft` asks a draft the write's
+checks in a transaction that rolls back, but not the re-check of the stored
+row (the post-save check). Since an item's request check defers a decision
+it cannot make (#60), an update draft whose grant condition only the saved
+content decides (`name == "ok"` with a draft that omits `name`, over a
+stored `"ok"`) reads as accepted (`None`), while the write answers 403. It
+fails closed (the write refuses); only the draft's answer is wrong. Fix:
+save the draft inside the rolled-back transaction and ask `check_post_save`
+of it, or ask the request check strictly there. Test: in
+`tests/test_studio_*`, `validate_draft` of such a draft should answer the
+403 problem; it answers `None` today.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
@@ -3506,6 +3539,38 @@ scrudful's automatic OPTIONS. The collection documents
 
 Follow-ups fixed since they were recorded, each with the commit that fixed
 it.
+
+<a id="conditional-only-detail-reads"></a>
+## conditional-only-detail-reads: a reader whose only grant is conditional lists resources but gets 403 on their detail route
+
+A user whose `http.GET` on a type is granted only under a condition (say
+`rbac_context != "x"`, in `"*"`) sees the resources the condition allows in
+the list, but every detail GET, HEAD and DELETE of the type is a 403 (a PUT
+is not: its request check evaluates the condition on the body):
+scoped-rbac's request check has no resource to evaluate the condition on,
+the decision is undetermined, and it lets an undetermined request through
+only where the view defers to its object checks
+(`AccessControlledAPIView.defers_to_object_checks`), which scoped-rbac's
+viewsets do for `list` alone. It fails closed, and it predates 0.13.0. It
+contradicts the README's "a list shows what the detail route shows". Found
+in the review of scrud-django#2; scrud-django#3.
+
+Fix: have the scrud viewsets defer `retrieve` (and the writes' object
+checks) to their object checks too, once it is shown that nothing produces a
+response before those checks run (validators, a 304 or 412, headers from the
+object), as `defers_to_object_checks` requires. Test: a reader granted `http.GET` on JSON-LD in `"*"` under
+`rbac_context != "x"` (and the list type outright) GETs a resource stored
+in `"y"`: expect 200 (and 404 for one in `"x"`); get 403 today.
+
+Fixed in 604d999 ("feat: an item route's request check defers an
+undetermined condition to its object, workflow and post-save checks"), with
+the owed-object-check guard of #60's fix round 1: an item route's request
+check (GET, HEAD, PUT, PATCH, DELETE) passes an undetermined decision where
+its object check follows, on DRF (`drf.permissions.ItemRequestDefers`,
+which the scrud viewsets serve) and in the core's item routes
+(`core.requirements.checking_item_request`). Test:
+`tests/test_item_write_request_check.py`
+`::test_a_conditional_only_reader_reads_the_detail_route`.
 
 <a id="ui-ninja-routes"></a>
 ## ui-ninja-routes: the UI does not serve ninja-routed types

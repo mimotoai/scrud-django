@@ -70,8 +70,10 @@ from scrud_django.drf.permissions import (
     checks_read_content,
     content_of,
     may_act_in_context,  # noqa: F401  (re-exported)
+    object_check_owed,
     reading_content,
     reads_each_context,
+    settle_object_check,
 )
 from scrud_django.drf.requirements import (
     NotNeutral,
@@ -563,6 +565,7 @@ class LockedWriteMixin:
         # recorded of its last (`_CREATE_STATE`).
         for name in _CREATE_STATE:
             self.__dict__.pop(name, None)
+        settle_object_check(request)
         if request.method in LOCKED_WRITE_METHODS:
             attribute = "locked_write_db"
         elif self.is_list_post(request) and list_preconditions_to_evaluate(
@@ -570,7 +573,10 @@ class LockedWriteMixin:
         ):
             attribute = "conditional_create_db"
         else:
-            return super().dispatch(request, *args, **kwargs)
+            response = super().dispatch(request, *args, **kwargs)
+            # Raised before the answer is returned.
+            self.refuse_owed_object_check(request, response)
+            return response
         db = self.locked_write_database()
         with core_writes.write_transaction(db) as rollback, ExitStack() as locks:
             setattr(self, attribute, db)
@@ -582,10 +588,14 @@ class LockedWriteMixin:
                 self._scrud_create_locks = None
             if response.status_code >= 400:
                 rollback()
-            elif attribute == "conditional_create_db":
+            else:
                 # Raised inside the transaction: what the handler wrote is
                 # rolled back.
-                if not self.list_preconditions_evaluated():
+                self.refuse_owed_object_check(request, response)
+                if (
+                    attribute == "conditional_create_db"
+                    and not self.list_preconditions_evaluated()
+                ):
                     raise ImproperlyConfigured(
                         f"{type(self).__name__} answered a POST to its list "
                         f"with {response.status_code} without evaluating its "
@@ -599,6 +609,29 @@ class LockedWriteMixin:
                         "@scrudful_viewset (or call it first)."
                     )
         return response
+
+    def refuse_owed_object_check(self, request, response):
+        """Refuse (``ImproperlyConfigured``) `response`, an answer that is no
+        error, when `request`'s request check passed a decision it could not
+        make (``ItemRequestDefers``) and no object check decided it since
+        (`scrud_django.drf.permissions.object_check_owed`): the handler
+        answered (or wrote) without ``get_object()``, what the grants never
+        allowed. An OPTIONS, whose ``Allow`` scrudful checks on copies of
+        the request, is not refused."""
+        if request.method == "OPTIONS" or response.status_code >= 400:
+            return
+        if object_check_owed(request):
+            raise ImproperlyConfigured(
+                f"{type(self).__name__} answered a {request.method} with "
+                f"{response.status_code} without the object check its request "
+                "check deferred to: a grant condition it could not decide "
+                "before the lookup (one reading stored) was passed to the "
+                "object check, which never ran. A retrieve, update or destroy "
+                "of a view serving ItemRequestDefers must look the item up "
+                "with get_object() (or call check_object_permissions) before "
+                "it answers or writes; else set permission_classes = "
+                "[IsAuthorized] on the view, which refuses such a grant."
+            )
 
     def initial(self, request, *args, **kwargs):
         """Refuse a request rewritten from an OPTIONS
@@ -756,6 +789,9 @@ class ListValidatorsMixin:
                 if not self.object_readable(request, obj):
                     raise Http404 from None
                 raise
+        # What the request check deferred, this one decided
+        # (`scrud_django.drf.permissions.ItemRequestDefers`).
+        settle_object_check(request)
 
     def type_hooks(self):
         """The `scrud_django.core.types.HookLeaf` of the hooks registered for
