@@ -513,6 +513,19 @@ def governing(
     return governed
 
 
+def governed_state(obj: Model, iri: str) -> Mapping | None:
+    """The content the workflow policies of the type `iri` read of `obj`,
+    a row of a model governed under `iri` (`govern`): its governing
+    registration's ``state_of(obj)`` (the first an API version registered,
+    else the last unversioned one), what a checked write of it records as
+    ``stored`` (``scrud_django.core.facts``). ``None`` for an object of a
+    model not governed, or governed under another IRI."""
+    governed = _GOVERNED.get(type(obj))
+    if governed is None or governed.iri != iri:
+        return None
+    return governed.state_of(obj)
+
+
 def governed_type_iris() -> frozenset[str]:
     """The type IRIs of the governed models (`govern`)."""
     return frozenset(governed.iri for governed in _GOVERNED.values())

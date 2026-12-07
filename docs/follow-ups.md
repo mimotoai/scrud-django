@@ -3172,37 +3172,30 @@ of it, or ask the request check strictly there. Test: in
 `tests/test_studio_*`, `validate_draft` of such a draft should answer the
 403 problem; it answers `None` today.
 
-<a id="own-model-stored-in-object-check"></a>
-## own-model-stored-in-object-check: an own-model route's object check never reads `stored`
+<a id="own-model-drf-request-check"></a>
+## own-model-drf-request-check: a DRF own-model view's item request check never defers
 
-Own-model routes on scoped-rbac's blocks never get `stored` in their object
-check, so a plain `stored` condition cannot pass there, and an own-model GET
-condition on `stored` reads nothing (`_content()` is `None` for a model
-instance; see the `readable` lambda of `ModelWorkflow`). Test: grant
-`http.GET` on an own model with `stored.title == "t"` over a row titled
-`t`; the GET should be allowed and is refused.
-
-Their request check does not defer either: `ModelWorkflow._authorize_request`
-(a PUT's, through `write`) and `ModelWorkflow.delete` ask
-`access.authorize_request` strictly before the lookup, where `stored` is
-null, so the spec's headline condition refuses the owner of the row on PUT
-and DELETE (fails closed). Only scrud's resource, family and UI item routes
-defer (`core.requirements.checking_item_request`, DRF `ItemRequestDefers`);
-an own model's PUT needs `stored == null || stored.title == requester.iri`
-today (README, "Conditions that read the requester and the operation"). That
-form is unsafe on an own model's DELETE: its object check reads `stored` as
-null as well (no write record; `_content()` of a model instance is `None`), so
-the condition is true for every holder of the grant (the fix wave's re-review
-probe: a non-owner's DELETE answered 204). An own-model DELETE cannot be
-conditioned on `stored` until this is fixed. Fix: run
-an own model's item request check under `before_the_lookup` and pass what it
-cannot decide to `_stored_check` (which must then read `stored`), or give it
-`stored` by looking the row up first. Test (the final review's probe): on
-`tests.own_model_urls`, grant `http.GET` on `ARTICLE` and its list, and
-`http.PUT` and `http.DELETE` on `ARTICLE` conditioned on
-`stored.title == requester.iri`; as the owner of an article titled with
-their IRI, `PUT /api/articles/<pk>/` with the same title and
-`DELETE /api/articles/<pk>/` should answer 200 and 204, and answer 403 today.
+On DRF, an app's own model served by a `GenericViewMixin` view
+(`tests.urls.NoteViewSet`) is checked by the `permission_classes` the view
+sets, scoped-rbac's `IsAuthorized` as the README advises, whose item request
+check is strict: before the lookup it reads `stored` as null, so a plain
+condition reading `stored` (`stored.text == requester.iri`) is refused there,
+the owner included, where ninja's own-model routes (`ModelWorkflow.covered`,
+`.write`, `.delete`) decide it on the row. It fails closed. Its object check
+reads the row as `stored` (`core.facts`: a governed model's workflow state,
+else its `to_cel()`, else `{}`), so the `stored == null || ...` form no
+longer opens it (`tests/test_own_model_facts.py`
+`::test_a_drf_own_models_object_check_reads_its_row_as_stored`). Test: give
+`Note` a `to_cel()` (its `text` and `rbac_context`) and grant `http.GET` and
+`http.DELETE` on `NOTE` in `""` with the DELETE conditioned on
+`stored.text == requester.iri`; the owner's DELETE of a note whose text is
+their IRI should answer 204, and answers 403. Fix: serve an `IsAuthorized`
+of a `GenericViewMixin` view as `ItemRequestDefers` (as
+`ItemRequestDefersMixin` does for scrud's viewsets; `GenericViewMixin`
+already has `LockedWriteMixin`'s owed-object-check guard), which widens
+what every adopter's view allows and needs the README's review note; or
+document naming `ItemRequestDefers` in `permission_classes` as the opt-in,
+with a test.
 
 <a id="facts-projections"></a>
 ## facts-projections: scrud's own projections read as `stored` in GET checks

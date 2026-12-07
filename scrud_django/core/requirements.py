@@ -90,6 +90,50 @@ def checking_item_request():
         _ITEM_REQUEST.reset(token)
 
 
+def decided_before_the_lookup(
+    request,
+    permission: Permission,
+    contexts,
+    resource=None,
+    *,
+    written: bool,
+) -> bool:
+    """scoped-rbac's request check of an item route (``access
+    .authorize_request``, of `permission` in `contexts` for `resource`), made
+    before the item is looked up (`before_the_lookup`: ``stored`` and
+    ``prior_states`` unknown), for a caller that asks it again on the item
+    (``ModelWorkflow``'s own-model checks): ``True`` when the grants allow
+    it there, ``False`` when they cannot decide it (a condition reading
+    ``stored``, say), which the caller must then decide on the item before
+    it acts: its object check, or the request check again inside
+    `scrud_django.core.facts.after_the_lookup`. Refused outright, it raises
+    scoped-rbac's ``AccessDenied`` (or another access error, a reserved
+    context's 400), as the request check does, its reasons read in the
+    block."""
+    with before_the_lookup(request):
+        try:
+            access.authorize_request(
+                request,
+                permission,
+                contexts,
+                resource,
+                list_request=False,
+                written=written,
+            )
+            return True
+        except access.AccessDenied:
+            # Refused or undetermined: passing now, it was undetermined.
+            access.authorize_request(
+                request,
+                permission,
+                contexts,
+                resource,
+                list_request=True,
+                written=written,
+            )
+            return False
+
+
 def defers_undetermined(request) -> bool:
     """Whether `request`'s request check passes an undetermined decision:
     inside `checking_item_request`, for a `DEFERRING_ITEM_METHODS` request."""

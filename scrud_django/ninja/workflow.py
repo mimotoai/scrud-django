@@ -32,13 +32,20 @@ from typing import Any
 
 import ninja
 import pydantic
+from django.core.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connections, router, transaction
 from django.db.models import IntegerField, Model, QuerySet
 from django.db.models.fields import AutoFieldMixin
 from django.db.models.signals import post_save
+from django.http import Http404
 from scoped_rbac import access
-from scoped_rbac.ninja import authorize_write, default_contexts_from, resolve_user
+from scoped_rbac.ninja import (
+    authorize_write,
+    default_contexts_from,
+    request_json,
+    resolve_user,
+)
 from scoped_rbac.ninja import save_checked as rbac_save_checked
 from scoped_rbac.policy import Permission
 
@@ -49,7 +56,16 @@ from scrud_django.core.authz import (
     request_actor,
 )
 from scrud_django.core.decisions import same_transitions
-from scrud_django.core.facts import reading_stored, record_write, write_scope
+from scrud_django.core.facts import (
+    after_the_lookup,
+    reading_stored,
+    record_write,
+    write_scope,
+)
+from scrud_django.core.requirements import (
+    DEFERRING_ITEM_METHODS,
+    decided_before_the_lookup,
+)
 from scrud_django.core.resources import (
     COVERED_ITEM_METHOD,
     COVERED_LIST_METHOD,
@@ -270,12 +286,30 @@ class ModelWorkflow:
         the requester may read the row the route names (the row of
         `queryset`, by default the model's base manager, whose `lookup`
         field is the `lookup` path parameter, as ``rbac_load`` reads it),
-        as on scrud's resource routes (`told_to_readers`)."""
+        as on scrud's resource routes (`told_to_readers`).
+
+        On an item route, a GET, HEAD, PUT, PATCH or DELETE is decided as on
+        scrud's resource item routes, though scoped-rbac's hooks make a
+        strict request check (`_on_the_row`): the request check is asked
+        first before the lookup (``stored`` and ``prior_states`` unknown),
+        refusing outright there (403, a missing row's too); what it cannot
+        decide (a condition reading ``stored``) is decided on the row the
+        route names, read as above: a 404 when there is none, else `hook` is
+        run with that row as ``stored`` (``core.facts.after_the_lookup``:
+        its request check and its object check, and a PUT's body as
+        ``proposed``), and a refusal it makes then is a 404 for a requester
+        who may not read the row, as the object check hides it. A hook's
+        PUT is checked in the contexts its body writes, read by the hook's
+        ``contexts_from`` (``rbac_load``'s), else scoped-rbac's
+        ``default_contexts_from``, keeping the row's when it writes none
+        (``post_save_checked``)."""
 
         def shows(request, params):
             if lookup not in params:
                 return False
             return self._row_readable(request, queryset, lookup, params[lookup])
+
+        contexts_from = getattr(hook, "contexts_from", default_contexts_from)
 
         @functools.wraps(hook)
         def run(request, *args, **kwargs):
@@ -285,9 +319,97 @@ class ModelWorkflow:
                 else contextlib.nullcontext()
             )
             with told, self.covering(request, item=item):
-                return hook(request, *args, **kwargs)
+                if not item or request.method not in DEFERRING_ITEM_METHODS:
+                    return hook(request, *args, **kwargs)
+                with _options_denials(request):
+                    return self._on_the_row(
+                        hook,
+                        request,
+                        args,
+                        kwargs,
+                        lookup=lookup,
+                        queryset=queryset,
+                        contexts_from=contexts_from,
+                    )
 
         return run
+
+    def _on_the_row(
+        self, hook, request, args, kwargs, *, lookup, queryset, contexts_from
+    ):
+        """`covered`'s item `hook` (scoped-rbac's ``rbac_load``, or
+        ``item_check``'s ``before``), whose request check never defers, run
+        as scrud's item routes decide: the request check asked before the
+        lookup (``core.requirements.decided_before_the_lookup``), and what
+        it could not decide asked again, with the hook's own checks, on
+        the row the route names (``core.facts.after_the_lookup``)."""
+        resolve_user(request)
+        permission = self._permission(request)
+        content = None
+        if request.method == "PUT" and not access.checks_allow(request):
+            content = access.contexts_body(request_json(request))
+            contexts, resource, written = access.request_contexts(
+                request.method,
+                content,
+                access.call_contexts_from(
+                    contexts_from, content, where=f"{request.method} of {self.iri}"
+                ),
+                put_keeps_context=True,
+            )
+        else:
+            contexts, resource, written = [access.SOME_CONTEXT], None, False
+        decided = decided_before_the_lookup(
+            request, permission, contexts, resource, written=written
+        )
+        row = self._looked_up(queryset, lookup, kwargs)
+        if row is None:
+            if decided:
+                # The hook answers it: its load's 404.
+                return hook(request, *args, **kwargs)
+            raise access.ObjectNotFound()
+        state_of, contexts_for = self._governing()
+        with after_the_lookup(
+            request,
+            stored=state_of(row),
+            stored_contexts=contexts_of(contexts_for, row),
+            proposed=None if content is None else access.body_mapping(content),
+            pk=row.pk,
+            type_iri=self.iri,
+        ):
+            try:
+                return hook(request, *args, **kwargs)
+            except access.AccessDenied:
+                # Refused by the request check on the row, which a reader
+                # gets as the object check answers it: 403, else 404.
+                if decided or self.readable(request, row):
+                    raise
+                raise access.ObjectNotFound() from None
+
+    def _looked_up(self, queryset, lookup: str, params) -> Model | None:
+        """The row of `queryset` (``None``: the model's base manager) whose
+        `lookup` field is the `lookup` parameter of `params`; ``None`` when
+        there is none (or the value is malformed) or it is stored in a
+        reserved context (its column, or one its ``contexts_for`` gives),
+        which is missing to every method."""
+        if lookup not in params:
+            return None
+        rows = self.model._base_manager.all() if queryset is None else queryset.all()
+        try:
+            row = rows.get(**{lookup: params[lookup]})
+        except (
+            rows.model.DoesNotExist,
+            rows.model.MultipleObjectsReturned,
+            TypeError,
+            ValueError,
+            DjangoValidationError,
+        ):
+            return None
+        if access.stored_in_reserved_context(row):
+            return None
+        _, contexts_for = self._governing()
+        if any(access.is_reserved_context(c) for c in contexts_of(contexts_for, row)):
+            return None
+        return row
 
     def readable(self, request, obj: Model) -> bool:
         """Whether `request`'s user may read the row `obj` (``http.GET`` on
@@ -1140,7 +1262,10 @@ class ModelWorkflow:
            writes (its ``rbac_context``; the default ``""`` when it names
            none) with `values` as the resource; for an update, the PUT in
            the contexts `values` writes (any, when it names none: the row
-           keeps its own), before any lookup;
+           keeps its own), before any lookup, where ``stored`` and
+           ``prior_states`` are unknown: what it cannot decide there (a
+           condition reading ``stored``) is left to step 2's object check,
+           which reads the row as ``stored``;
         2. in one transaction, for an update: the row read again and locked
            (``select_for_update``; ``ObjectNotFound`` when it is gone), then
            `write`'s own object check, the PUT on that freshly read row in
@@ -1269,7 +1394,8 @@ class ModelWorkflow:
         or a PUT), before any lookup, as ``tests.own_models``' create
         (``authorize_write``) and update (``rbac_load`` with
         ``post_save_checked``, whose object check is `_stored_check`'s) make
-        it."""
+        it; an update's defers what it cannot decide there to
+        `_stored_check` (``core.requirements.decided_before_the_lookup``)."""
         body = access.contexts_body(dict(values))
         contexts = access.call_contexts_from(
             default_contexts_from,
@@ -1282,13 +1408,11 @@ class ModelWorkflow:
         contexts, resource, written = access.request_contexts(
             request.method, body, contexts, put_keeps_context=True
         )
-        access.authorize_request(
-            request,
-            self._permission(request),
-            contexts,
-            resource,
-            list_request=False,
-            written=written,
+        # What it cannot decide before the lookup (a condition reading
+        # ``stored``) is decided by `_stored_check`, which `_write` always
+        # passes for an update, on the row read again and locked.
+        decided_before_the_lookup(
+            request, self._permission(request), contexts, resource, written=written
         )
 
     def _permission(self, request) -> Permission:
@@ -1336,8 +1460,10 @@ class ModelWorkflow:
     ) -> None:
         """Delete `instance` from any ninja route, with the checks a scrud
         own-model route's DELETE applies: the user resolved, the RBAC check
-        of a DELETE (``http.DELETE`` on the IRI, before any lookup), then,
-        in one transaction, the row read again and locked and `delete`'s own
+        of a DELETE (``http.DELETE`` on the IRI, before any lookup; what it
+        cannot decide there, a condition reading ``stored``, is left to the
+        object check, which reads the row as ``stored``), then, in one
+        transaction, the row read again and locked and `delete`'s own
         object check, the DELETE on that freshly read row in its contexts
         (``access.AccessDenied``, or ``ObjectNotFound`` for a row the user
         may not read, one in a reserved context or one gone, untranslated,
@@ -1372,11 +1498,13 @@ class ModelWorkflow:
                 checked, lambda: self._row_readable(checked, None, "pk", instance.pk)
             ):
                 with self.covering(checked, item=True):
-                    access.authorize_request(
+                    # What it cannot decide before the lookup is decided by
+                    # `_stored_check`, always passed below, on the row read
+                    # again and locked.
+                    decided_before_the_lookup(
                         checked,
                         self._permission(checked),
                         [access.SOME_CONTEXT],
-                        list_request=False,
                         written=False,
                     )
                 self._delete_checked(
@@ -1385,6 +1513,24 @@ class ModelWorkflow:
                     delete=delete,
                     check_stored=self._stored_check(checked),
                 )
+
+
+@contextlib.contextmanager
+def _options_denials(request):
+    """The block of `covered`'s own refusals, answered as scoped-rbac's
+    hooks answer theirs while scrudful checks a method for an OPTIONS's
+    ``Allow`` (on a copy of the request whose ``META["REQUEST_METHOD"]``
+    stays ``"OPTIONS"``): ``PermissionDenied`` for ``access.AccessDenied``
+    (the method is left out) and ``Http404`` for ``access.ObjectNotFound``.
+    Any other request gets the ``AccessError`` family as raised."""
+    try:
+        yield
+    except (access.AccessDenied, access.ObjectNotFound) as exc:
+        if request.META.get("REQUEST_METHOD") != "OPTIONS":
+            raise
+        if isinstance(exc, access.ObjectNotFound):
+            raise Http404(exc.message) from exc
+        raise PermissionDenied(exc.message) from exc
 
 
 def _concrete_field(model: type[Model], name: str):

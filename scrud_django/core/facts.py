@@ -16,7 +16,11 @@ reads `request_fields`' facts over the configured hook's fields
                           context evaluated; ``null`` for a create, a move
                           into the context, or a list's request check;
                           `UNKNOWN` in an item's request check before the
-                          lookup (`before_the_lookup`).
+                          lookup (`before_the_lookup`). A stored row of an
+                          app's own model reads as its workflow's state
+                          (``state_of``) where a workflow governs it, else
+                          as a plain condition reads it (`_content`), never
+                          ``null``.
 ``proposed``              What the operation writes, as it is in the context
                           evaluated; ``null`` for a read, a list, a delete.
 ``prior_states``          The states of the context's workflow policy
@@ -66,6 +70,14 @@ and deferred to the object, workflow and post-save checks, which know them.
 A condition that does not read them decides as anywhere else (``x ||
 stored.y`` with a true ``x`` allows; ``false && stored.y`` denies). Its
 other facts are as the marks below give them.
+
+An app's own model's item routes (``ModelWorkflow.covered``) run on
+scoped-rbac's blocks, whose request check never defers: they ask it before
+the lookup first (``core.requirements.decided_before_the_lookup``), and
+what it cannot decide is asked again, with the blocks' own request and
+object checks, on the row the route names (`after_the_lookup`: ``stored``
+the row, ``proposed`` a PUT's body). ``ModelWorkflow.write`` and
+``.delete`` leave it to their object check on the row as locked.
 
 Any other check of ``http.POST``, ``http.PUT`` or ``http.PATCH`` (or of
 another action), during a request that may carry a body (a POST, PUT or
@@ -361,6 +373,57 @@ def before_the_lookup(request):
     return _marked(request, _BEFORE_LOOKUP)
 
 
+class _Item:
+    """The mark of `after_the_lookup`: the facts of the item looked up."""
+
+    __slots__ = ("facts",)
+
+    def __init__(self, facts: WriteFacts):
+        self.facts = facts
+
+
+def after_the_lookup(
+    request,
+    *,
+    stored: Mapping,
+    stored_contexts: Sequence[str] | None = None,
+    proposed: Mapping | None = None,
+    pk=None,
+    type_iri: str,
+):
+    """The block in which an item route's checks of `request` run once its
+    item is looked up, when its request check could not decide before the
+    lookup (`before_the_lookup`) and is asked again on the item: an app's
+    own model's route (``ModelWorkflow.covered``), whose request check is
+    scoped-rbac's and never defers. `stored` is the item's content (in
+    `stored_contexts`, when its ``rbac_context`` does not tell them), `pk`
+    its key, `type_iri` its type; `proposed` what the request writes (a
+    PUT's body), ``None`` for a GET, HEAD or DELETE.
+
+    A check of the request's action on `type_iri`, of the item or of no item
+    (a request check: no resource, or the body), reads ``stored`` the item
+    (a check of the item's row reads the row as it is given, `_content`) and
+    ``proposed`` `proposed`, whatever its action (a GET's request check
+    included). Any other check reads its facts as without the block."""
+    facts = WriteFacts(
+        stored=snapshot_content(stored),
+        proposed=None if proposed is None else snapshot_content(proposed),
+        action=access.action_iri_for(request.method),
+        stored_contexts=None if stored_contexts is None else tuple(stored_contexts),
+        type_iris=frozenset({type_iri}),
+        pk=pk,
+    )
+    return _marked(request, _Item(facts))
+
+
+def _item_facts(facts: WriteFacts, permission, context, resource, named: bool):
+    """``(stored, proposed)`` of a check `after_the_lookup`'s `facts`
+    cover: of the item's row (`resource`), the row as it is given."""
+    if _pk_of(resource) is not None:
+        facts = replace(facts, stored=_content(resource, permission))
+    return _facts_in(facts, context, named)
+
+
 @contextmanager
 def write_scope(request) -> Iterator[None]:
     """The block in which `request`'s write is handled: the facts it
@@ -388,13 +451,29 @@ def _is_context_name(context) -> bool:
     return type(context) is str and context != SOME_CONTEXT
 
 
-def _content(resource):
-    """What a condition reads of `resource`: its ``to_cel()``, the mapping
-    itself, or ``None``."""
+def _content(resource, permission):
+    """What a condition of `permission` reads of `resource` as ``stored``
+    content: for a row of a model governed under `permission`'s type
+    (``core.transitions.governed_state``: an app's own model with a
+    ``ModelWorkflow``), the workflow's state of it, what a checked write of
+    it records; else its ``to_cel()``, the mapping itself, ``{}`` for any
+    other model instance (a stored row, whose fields a plain condition
+    reads as none), or ``None`` (no resource: a request check's)."""
+    instance = getattr(resource, "instance", resource)
+    if getattr(instance, "_meta", None) is not None:
+        # Imported here: core.transitions imports scrud_django.workflow,
+        # which imports the models.
+        from scrud_django.core.transitions import governed_state
+
+        state = governed_state(instance, permission.resource_type)
+        if state is not None:
+            return state
     if hasattr(resource, "to_cel"):
         return resource.to_cel()
     if isinstance(resource, Mapping):
         return resource
+    if getattr(resource, "_meta", None) is not None:
+        return {}
     return None
 
 
@@ -424,7 +503,7 @@ def _facts_in(facts: WriteFacts, context, named: bool):
 def _as_read(permission, resource, context, named: bool):
     """``(stored, proposed)`` of a check of the stored `resource`: it, as it
     is in `context`, and null; a POST's as a create of it."""
-    content = _content(resource)
+    content = _content(resource, permission)
     if permission.action == "http.POST":
         return None, (with_context(content, context) if named else content)
     return (in_context(content, context) if named else content), None
@@ -445,10 +524,16 @@ def _stored_and_proposed(request, permission, context, resource):
     )
     if _UNSTORED in marks:
         return None, None
+    mark = marks[-1] if marks else None
+    if isinstance(mark, _Item):
+        if mark.facts.covers(permission, resource):
+            # The item looked up, whatever the action (a GET's request
+            # check, which has no resource, included).
+            return _item_facts(mark.facts, permission, context, resource, named)
+        mark = marks[-2] if len(marks) > 1 else None
     if permission.action in _READ_ACTIONS:
         # Of a stored resource, whatever the request writes.
         return _as_read(permission, resource, context, named)
-    mark = marks[-1] if marks else None
     if isinstance(mark, WriteFacts):
         return _facts_in(mark, context, named)
     if mark is _STORED:

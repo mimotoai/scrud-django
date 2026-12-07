@@ -250,7 +250,15 @@ An item route's request check defers what it cannot decide
 (`core.requirements.checking_item_request`, DRF `ItemRequestDefers`): the
 object, workflow and post-save checks decide, and DRF marks the object check
 owed, so a view that never runs it raises `ImproperlyConfigured`
-(`refuse_owed_object_check`) rather than allowing.
+(`refuse_owed_object_check`) rather than allowing. An own model's routes
+(`ModelWorkflow.covered`) ask scoped-rbac's strict request check before the
+lookup (`decided_before_the_lookup`) and decide what it cannot on the row,
+running the hook under `after_the_lookup` (`stored` the row); `write` and
+`delete` leave it to their object check under the lock. A governed row's
+`stored` is its workflow state (`core.transitions.governed_state`), any
+other model instance's its `to_cel()` or `{}`, never null. DRF's
+`GenericViewMixin` views keep a strict request check (follow-up
+`own-model-drf-request-check`).
 
 ## Commands
 
