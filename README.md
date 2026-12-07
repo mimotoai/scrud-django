@@ -2037,7 +2037,8 @@ state); anything else refuses everywhere.
 
 A grant's condition reads the content's top-level fields and, over them, the
 operation's facts, which scrud supplies through scoped-rbac's
-`SCOPED_RBAC["REQUEST_FIELDS"]` hook (`scrud_django.core.facts.request_fields`):
+`SCOPED_RBAC["REQUEST_FIELDS"]` hook (`scrud_django.core.facts.request_fields`,
+installed by default; see below):
 
 | Variable | Value |
 |---|---|
@@ -2072,11 +2073,13 @@ string) is an evaluation error, which does not allow.
 A `scrud_workflow` condition may take a `when`, a CEL expression: a listed
 transition is then allowed only when `when` is `true`. Without one, the grant
 means what it always meant. `when` reads the body's top-level fields and
-the configured `REQUEST_FIELDS` hook's fields over them (the facts, and an
-application's own fields when its hook extends scrud's), as a CEL condition
-does, and is compiled in scoped-rbac's configured environment. A hook that
-fails (it raises, or answers something other than a mapping) is logged at
-ERROR and the `when` does not allow. It is evaluated in the workflow check, where every fact is
+the configured `REQUEST_FIELDS` hook's fields over them (an application's own
+fields when its hook extends scrud's), as a CEL condition does, and scrud's
+facts over those: the facts `when` reads are always scrud's, whatever the
+hook answers for them. It is compiled in scoped-rbac's configured
+environment. A hook that fails (it cannot be resolved, raises, or answers
+something other than a mapping) is logged at ERROR and the `when` does not
+allow. It is evaluated in the workflow check, where every fact is
 known; in a write's other checks (its request, object and post-save checks)
 the operator allows as without it, as the workflow check follows and decides.
 An evaluation error, or a result that is not a `bool`, refuses the
@@ -2115,11 +2118,16 @@ method is a plain CEL condition, for instance "only the assignee may delete
 while filling", `http.DELETE` conditioned on
 `"filling" in prior_states && stored.assignees.filling == requester.iri`.
 
-The hook is a setting of your project: `SCOPED_RBAC["REQUEST_FIELDS"]` must be
-`"scrud_django.core.facts.request_fields"`, or a hook of your own that calls
-it, extends what it returns and sets `extends = True` on itself. With any
-other hook `manage.py check` warns (`scrud_django.W014`): conditions then read
-none of the facts, and a field named like one is read in its place.
+scrud installs its hook: when the app is ready it makes
+`scrud_django.core.facts.request_fields` scoped-rbac's default
+`REQUEST_FIELDS`, so a project that leaves the setting out gets the facts in
+every condition. A project may set `SCOPED_RBAC["REQUEST_FIELDS"]` to
+`"scrud_django.core.facts.request_fields"`, or to a hook of its own that
+calls it, extends what it returns and sets `extends = True` on itself (scrud
+trusts such a hook to call its own). Any other hook is a configuration error
+(`scrud_django.E020`, from `manage.py check` and at startup): conditions
+would read none of the facts, and a body's field named like one would be
+read in its place.
 
 The facts describe the operation, not the check: in every check of a write's
 own (the request, object, workflow and post-save checks, and the reasons of a
@@ -2141,16 +2149,42 @@ request body (it would read the body as the stored content).
 
 On an item route (GET, HEAD, PUT, PATCH, DELETE) the request check runs before
 the item is looked up, so a condition that reads `stored` or `prior_states`
-is unknown there: the request check defers (a condition that reads neither
-decides as anywhere else), and the object check (then a write's workflow and
-post-save checks) decides. A reader the grant conditions
-only on `stored` therefore gets a 404 or the item where it used to get a 403
-from the request check. The public `scrud_django.core.resources.check_request`
-stays strict. On DRF, a view override that skips `get_object()` under a
-deferred grant would never run the deciding check, so it fails with
-`ImproperlyConfigured` and its write rolls back. A view that sets its own
-`permission_classes` keeps `IsAuthorized`; one of scrud's own resource
-viewsets that inherits the default gets `ItemRequestDefers`.
+is unknown there. The request check defers every decision it cannot make,
+not only those: a condition is decided at the request check when it can be
+decided there, and one that cannot (one reading `stored` or `prior_states`,
+or a content field the request lacks: any field on a body-less GET, HEAD or
+DELETE, a field a PUT's body leaves out) passes that check, and the object
+check (then a write's workflow and post-save checks) decides. A reader the
+grant conditions only on `stored` therefore gets a 404 or the item where it
+used to get a 403 from the request check. This widens existing grants: a
+conditional-only `http.GET`, `http.HEAD` or `http.DELETE` grant on a type's
+content fields, inert on its detail route until now (its request check
+refused it, unless another grant passed that check), now takes effect
+there, decided by the object check on the stored content; so does a
+`http.PUT` grant on a field the body leaves out.
+Review such grants before upgrading. The public
+`scrud_django.core.resources.check_request` stays strict. On DRF, a view
+override that skips `get_object()` under a deferred grant would never run the
+deciding check, so it fails with `ImproperlyConfigured` and its write rolls
+back. A view that sets its own `permission_classes` keeps `IsAuthorized`; one
+of scrud's own resource viewsets that inherits the default gets
+`ItemRequestDefers`.
+
+Only scrud's own item routes defer: the resource routes (ninja's, and DRF's
+viewsets that inherit their permissions), the family routes and the UI's
+item pages. An app's own model (`ModelWorkflow`, on scoped-rbac's blocks)
+keeps a strict request check, where `stored` is `null`, so a plain
+`stored.title == requester.iri` on its PUT or DELETE refuses the owner: write
+`stored == null || stored.title == requester.iri` there (follow-up
+`own-model-stored-in-object-check`).
+
+Cost: `prior_states` matches the stored content against the workflow policy's
+state expressions in each check that reads the facts (each row of a
+conditional list). It is computed whenever the text of the requester's
+policy, all of their roles' grants, mentions `prior_states` anywhere, not
+only for the conditions that read it: one grant reading it makes every check
+of that requester's requests compute it. Each type's workflow policy in a
+context is looked up once per request.
 
 A 401 or 403 problem, and a workflow 400, carries `reasons`: the messages of
 the conditions that refused (a grant's `"message"`). A 404, and a workflow
@@ -2162,7 +2196,8 @@ settings-default policy needs the list form for a condition with a message:
 
 Deferred work on all this is in
 [Follow-ups](docs/follow-ups.md) (`own-model-stored-in-object-check`,
-`facts-projections`, `refusal-reasons-to-non-readers`,
+`deferral-keyed-on-method`, `item-request-defers-unguarded`,
+`dispatch-clears-owed-object-check`, `facts-projections`, `refusal-reasons-to-non-readers`,
 `stored-definitions-with-reserved-names`).
 
 A list shows what the detail route shows, as far as the view's

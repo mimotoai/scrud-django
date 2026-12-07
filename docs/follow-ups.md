@@ -3182,6 +3182,23 @@ instance; see the `readable` lambda of `ModelWorkflow`). Test: grant
 `http.GET` on an own model with `stored.title == "t"` over a row titled
 `t`; the GET should be allowed and is refused.
 
+Their request check does not defer either: `ModelWorkflow._authorize_request`
+(a PUT's, through `write`) and `ModelWorkflow.delete` ask
+`access.authorize_request` strictly before the lookup, where `stored` is
+null, so the spec's headline condition refuses the owner of the row on PUT
+and DELETE (fails closed). Only scrud's resource, family and UI item routes
+defer (`core.requirements.checking_item_request`, DRF `ItemRequestDefers`);
+an own model needs `stored == null || stored.title == requester.iri` today
+(README, "Conditions that read the requester and the operation"). Fix: run
+an own model's item request check under `before_the_lookup` and pass what it
+cannot decide to `_stored_check` (which must then read `stored`), or give it
+`stored` by looking the row up first. Test (the final review's probe): on
+`tests.own_model_urls`, grant `http.GET` on `ARTICLE` and its list, and
+`http.PUT` and `http.DELETE` on `ARTICLE` conditioned on
+`stored.title == requester.iri`; as the owner of an article titled with
+their IRI, `PUT /api/articles/<pk>/` with the same title and
+`DELETE /api/articles/<pk>/` should answer 200 and 204, and answer 403 today.
+
 <a id="facts-projections"></a>
 ## facts-projections: scrud's own projections read as `stored` in GET checks
 
@@ -3265,6 +3282,61 @@ Suggested fix: a database check over the stored definitions' schemas (as
 `check_stored_workflow_policies` does for policies), warning per type and
 property. Test: store such a definition directly, run `manage.py check
 --database default`, and expect a warning naming it.
+
+<a id="deferral-keyed-on-method"></a>
+## deferral-keyed-on-method: a grants leaf built inside `checking_item_request` defers with no paired object check
+
+Whether a request check passes an undetermined decision is keyed on the
+request's method and a context variable
+(`core.requirements.defers_undetermined`: inside `checking_item_request`,
+for a GET, HEAD, PUT, PATCH or DELETE), not on the check being the route's
+own request check paired with an object check. A `GrantsLeaf` that an
+app's hook builds and asks while the block is open (a `TypeOptions` check,
+say, asking the grants of another type or of the body) passes undetermined
+decisions too, though nothing pairs an object check with it, so a grant
+conditioned on `stored` (or on a field the request lacks) allows there.
+Fix: mark the deferring leaf itself (the route's requirement, entered by
+`checking_item_request`) rather than every `GrantsLeaf` asked inside it, or
+reset the variable around app hooks. Test: register a type whose request
+hook builds a `GrantsLeaf` for another type and asks its `has_permission`
+during an item PUT, with that type's `http.PUT` grant conditioned on
+`stored.owner == requester.iri` for a non-owner; the hook's check should
+refuse, and allows today.
+
+<a id="item-request-defers-unguarded"></a>
+## item-request-defers-unguarded: `ItemRequestDefers` on a view outside scrud's mixins owes nothing
+
+`scrud_django.drf.permissions.ItemRequestDefers` marks the object check
+owed (`owe_object_check`) when it passes an undetermined decision, and only
+`LockedWriteMixin.dispatch` refuses a response with the check still owed
+(`refuse_owed_object_check`). A view that uses the permission class without
+scrud's mixins (an app's `GenericViewSet` naming
+`permission_classes = [ItemRequestDefers]` and defining
+`resource_type_iri_for`, its item actions named `retrieve`, `update`,
+`partial_update` or `destroy`) gets the deferral and no guard: a `retrieve`,
+`update` or `destroy` that answers without `get_object()` answers what the
+grants never allowed. Fix: refuse in `ItemRequestDefers.has_permission`
+unless the view is one of scrud's (`LockedWriteMixin`), or move the guard
+into the permission (a `finalize_response` check registered on the view).
+Test: a `GenericViewSet` with `ItemRequestDefers` and a `retrieve` that
+returns a fixed body without `get_object()`, under a `stored`-only GET grant
+for a non-owner; it should refuse (403 or `ImproperlyConfigured`) and
+answers 200 today.
+
+<a id="dispatch-clears-owed-object-check"></a>
+## dispatch-clears-owed-object-check: a nested dispatch on the same request erases the outer owed mark
+
+`LockedWriteMixin._dispatch` clears the owed-object-check flag on entry
+(`settle_object_check(request)`), and the flag lives on the underlying
+`HttpRequest`. A view that dispatches another scrud view in process on the
+same `HttpRequest` (its `as_view()(request._request, ...)`) after its own
+request check deferred erases the outer view's mark, so the outer view can
+answer without its object check and not be refused. Fix: keep the owed
+marks per dispatch (a stack, or a token the dispatch owns), saving the outer
+mark on entry and restoring it on exit. Test: a view whose `retrieve`,
+under a `stored`-only grant for a non-owner, dispatches a scrud viewset on
+`request._request` and then answers 200 without `get_object()`; it should
+raise `ImproperlyConfigured`, and answers 200 today.
 
 # Decided
 

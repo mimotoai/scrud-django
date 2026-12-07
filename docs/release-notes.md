@@ -9,10 +9,16 @@ released on PyPI; until it is, the project builds against a source entry).
 ### Added
 
 * **Facts in grant conditions.** `requester`, `action`, `stored`, `proposed`,
-  `prior_states` and `transition`, supplied through
-  `SCOPED_RBAC["REQUEST_FIELDS"] = "scrud_django.core.facts.request_fields"`
-  (`scrud_django.W014` warns of another hook that does not extend it), and the
-  CEL function `changed(stored, proposed, keys)`.
+  `prior_states` and `transition`, supplied through scoped-rbac's
+  `SCOPED_RBAC["REQUEST_FIELDS"]` hook `scrud_django.core.facts.request_fields`,
+  and the CEL function `changed(stored, proposed, keys)`. scrud installs the
+  hook as scoped-rbac's default when the app is ready, so every install has
+  the facts without setting anything. A `when` always reads scrud's facts,
+  over whatever the configured hook answers.
+* **`scrud_django.E020`**, an Error: `SCOPED_RBAC["REQUEST_FIELDS"]` set to a
+  hook that is not scrud's and does not declare `extends = True` (a hook
+  extending scrud's calls it and sets that attribute). Conditions would read
+  none of the facts, and a body field named like one in its place.
 * **`when` on the `scrud_workflow` operator**: a CEL expression a listed
   transition must satisfy.
 * **`reasons` on refusals**: 401 and 403 problems, and workflow 400s, carry
@@ -27,12 +33,21 @@ released on PyPI; until it is, the project builds against a source entry).
   `stored`, `proposed`, `prior_states` and `transition` now read the fact in a
   grant condition, never the field. A `TypeDefinition` whose schema declares
   one is refused (400, `type-definition-invalid`).
-* **An item route's request check defers what it cannot decide.** On item
-  GET, HEAD, PUT, PATCH and DELETE routes a condition reading `stored` or
-  `prior_states` is decided by the object check, so a requester whose grant is
-  conditional on those alone gets a 404 or the item where the request check
-  answered 403. A DRF view override that skips `get_object()` under such a
-  grant now raises `ImproperlyConfigured` (its write rolls back). Inheriting
+* **An item route's request check defers what it cannot decide, which
+  widens existing grants.** On scrud's item GET, HEAD, PUT, PATCH and DELETE
+  routes (resource, family and UI item routes; not an app's own models'),
+  every condition the request check cannot decide passes it and is decided
+  by the object check (then a write's workflow and post-save checks): one
+  reading `stored` or `prior_states`, and one reading a content field the
+  request lacks. So a conditional-only `http.GET`, `http.HEAD` or
+  `http.DELETE` grant on a type's content fields, inert on its detail route
+  until now (the body-less request check refused it), takes effect there on
+  upgrade, decided on the stored content; so does a `http.PUT` grant on a
+  field the body leaves out. Review such grants before upgrading. A
+  requester whose grant is conditional on `stored` alone gets a 404 or the
+  item where the request check answered 403. A DRF view override that
+  skips `get_object()` under such a grant now raises `ImproperlyConfigured`
+  (its write rolls back). Inheriting
   the default permissions gets `ItemRequestDefers`; explicit
   `permission_classes` keep `IsAuthorized`. `core.resources.check_request`
   stays strict.
