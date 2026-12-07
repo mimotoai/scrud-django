@@ -944,3 +944,47 @@ def test_reading_unstored_wins_over_before_the_lookup(rf):
     assert fields["proposed"] is None
     assert fields["prior_states"] == []
 
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_a_per_context_check_of_its_own_reads_the_writes_facts():
+    """On DRF, a view whose ``IsAuthorized`` has a ``has_context_permission``
+    of its own (``ContextDenyingIsAuthorized``) asks the grants in each
+    context in its object check (``check_grants_in_each_context``), and its
+    type's object hooks after: both are the write's own checks, so they read
+    the write's facts (``proposed`` the body), not the null facts a check
+    outside the write reads during a PUT."""
+    from django.urls import reverse
+
+    me = user_with(
+        (
+            {
+                "http.GET": [PP],
+                "http.PUT": {PP: cel('proposed.display_name == "ok"')},
+            },
+            "q",
+        )
+    )
+    item = profile("drf", {"name": "p", "display_name": "old", "rbac_context": "q"})
+    url = reverse("denying-partner-profiles-detail", args=[item.pk])
+    client = client_for(me)
+    body = {"name": "p", "display_name": "ok", "rbac_context": "q"}
+    response = client.put(
+        url,
+        json.dumps(body),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(item.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == 200, response.content
+    assert Resource.objects.get(pk=item.pk).content == body
+    refused = dict(body, display_name="not ok")
+    response = client.put(
+        url,
+        json.dumps(refused),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(Resource.objects.get(pk=item.pk).etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == 403, response.content
+    assert Resource.objects.get(pk=item.pk).content == body

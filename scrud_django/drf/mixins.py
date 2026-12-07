@@ -2,7 +2,7 @@ import functools
 import inspect
 import logging
 from collections.abc import Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 
 from django.core.exceptions import FieldError, ImproperlyConfigured, ValidationError
 from django.db import DEFAULT_DB_ALIAS, router
@@ -798,14 +798,23 @@ class ListValidatorsMixin:
         A `Resource` (scrudful's ``Allow`` asks it of the object
         ``get_object()`` returned) is checked as ``get_object()`` checks it:
         as its content (`object_for_checks`), the permissions reading each
-        context as the resource is there (`checks_read_content`)."""
+        context as the resource is there (`checks_read_content`).
+
+        The checks are the write's own (`write_checks`, when the view has
+        it: `ResourceViewMixin`'s), as the core's object check runs inside
+        ``authorizing_write``: during a PUT, the per-context check and the
+        type's object hooks (and the reasons of their refusal) read the
+        write's facts, not the null facts of a check outside it, whatever
+        the order of the view's bases."""
         if isinstance(obj, Resource):
             obj = self.object_for_checks(obj)
+        write_checks = getattr(self, "write_checks", None)
         with checks_read_content(self):
             try:
-                super().check_object_permissions(request, obj)
-                self.check_grants_in_each_context(request, obj)
-                self.check_object_hooks(request, obj)
+                with write_checks(request) if callable(write_checks) else nullcontext():
+                    super().check_object_permissions(request, obj)
+                    self.check_grants_in_each_context(request, obj)
+                    self.check_object_hooks(request, obj)
             except (PermissionDenied, NotAuthenticated):
                 if not self.object_readable(request, obj):
                     raise Http404 from None
