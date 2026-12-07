@@ -44,6 +44,7 @@ from scoped_rbac.policy import Permission
 
 from scrud_django.core.authz import _consume_workflow_mark, request_actor
 from scrud_django.core.decisions import same_transitions
+from scrud_django.core.facts import record_write, write_scope
 from scrud_django.core.resources import COVERED_ITEM_METHOD, COVERED_LIST_METHOD
 from scrud_django.core.signals import (
     acting_as,
@@ -465,8 +466,23 @@ class ModelWorkflow:
         transaction, before the workflow check. `instance` is given the
         stored values only once both checks have passed (`_take_stored`).
         `check_stored` with no `instance` (a create) is a ``TypeError``."""
+        with write_scope(request):
+            return self._checked_save(
+                request,
+                instance=instance,
+                values=values,
+                save=save,
+                queryset=queryset,
+                check_stored=check_stored,
+            )
+
+    def _checked_save(
+        self, request, *, instance, values, save, queryset, check_stored
+    ) -> Model:
         model = self.model
         try:
+            # What it writes, for every check it makes (`core.facts`).
+            record_write(request, proposed=dict(values))
             if check_stored is not None and instance is None:
                 raise TypeError(
                     f"save_checked of {self.model._meta.label}: check_stored is "
@@ -486,6 +502,13 @@ class ModelWorkflow:
                 assigned = set()
                 if instance is not None:
                     current = self._lock_current(instance, db)
+                    # The row as stored before the write, for every check
+                    # from here on (`core.facts`).
+                    record_write(
+                        request,
+                        stored=state_of(current),
+                        stored_contexts=contexts_of(contexts_for, current),
+                    )
                     if check_stored is not None:
                         check_stored(current)
                     # An update never writes another row through a key (a
@@ -1114,8 +1137,24 @@ class ModelWorkflow:
             contextlib.nullcontext() if api_label is None else audit_as(api_label)
         )
         item = instance is not None
+        # The facts the write records (`core.facts`), shared by the copy
+        # its checks read, are cleared once it ends.
+        with write_scope(request):
+            return self._write(
+                request,
+                labelled=labelled,
+                item=item,
+                instance=instance,
+                values=values,
+                save=save,
+                queryset=queryset,
+            )
+
+    def _write(self, request, *, labelled, item, instance, values, save, queryset):
         checked = copy.copy(request)
         checked.method = COVERED_ITEM_METHOD if item else COVERED_LIST_METHOD
+        # What it writes, before its first check.
+        record_write(checked, proposed=dict(values))
         with labelled:
             resolve_user(checked)
             with self.covering(checked, item=item):

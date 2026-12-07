@@ -42,6 +42,7 @@ only renders.
 """
 
 import copy
+import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
@@ -67,6 +68,7 @@ from scrud_django.core.authz import (
 from scrud_django.core.bodies import check_body
 from scrud_django.core.decisions import WorkflowDecision, applying
 from scrud_django.core.errors import precondition_answer
+from scrud_django.core.facts import record_write, write_scope
 from scrud_django.core.requirements import (
     Requirement,
     asks_grants_itself,
@@ -258,6 +260,19 @@ def validate_schema(resource_type, body, *, validators=None) -> None:
     if resource_type.type_uri in JSON_SCHEMA_TYPE_URIS:
         compile_json_schema(body)
     validators.validator_for(resource_type)(body)
+
+
+def _in_write_scope(write):
+    """Run `write` ``(request, ...)`` in `request`'s `write_scope`: the
+    write's facts (`scrud_django.core.facts`) are cleared once it ends,
+    unless a front end's scope holds them longer (its error answer)."""
+
+    @functools.wraps(write)
+    def scoped(request, *args, **kwargs):
+        with write_scope(request):
+            return write(request, *args, **kwargs)
+
+    return scoped
 
 
 def write_hooks(resource_type) -> TypeOptions:
@@ -464,6 +479,10 @@ def validate_write(
     check_request(
         request, resource_type, requirement, list_route=stored is None, body=body
     )
+    if stored is not None:
+        # The content before the write, for every check after this one
+        # (`scrud_django.core.facts`): check_request recorded the body.
+        record_write(request, stored=content_of(stored))
     # POST is served on the list route only, PUT on the item route only.
     refuse_unserved(
         resource_type, "POST" if stored is None else "PUT", item=stored is not None
@@ -876,6 +895,7 @@ def _validated(
     return validated[0]
 
 
+@_in_write_scope
 def create(
     request,
     resource_type,
@@ -934,6 +954,7 @@ def create(
     )
 
 
+@_in_write_scope
 def update(
     request,
     resource_type,
@@ -1142,6 +1163,7 @@ def check_write_request(
     check_request(request, resource_type, requirement, list_route=list_route, body=body)
 
 
+@_in_write_scope
 def create_answer(
     request,
     resource_type,
@@ -1220,6 +1242,7 @@ def create_answer(
     )
 
 
+@_in_write_scope
 def item_write_answer(
     request,
     resource_type,
@@ -1294,6 +1317,7 @@ def item_write_answer(
     )
 
 
+@_in_write_scope
 def write_item(
     request,
     resource_type,

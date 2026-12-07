@@ -19,6 +19,7 @@ from scrudful._django import precondition_headers
 from scrudful._hsr import is_preflight
 from scrudful.utils import join_links, merge_expose_headers
 
+from scrud_django.core.facts import write_scope
 from scrud_django.core.lists import has_list_preconditions
 from scrud_django.core.writes import write_transaction
 from scrud_django.registration import write_db
@@ -50,6 +51,9 @@ def entry(run):
        rolled back when it answers a status of 400 or more (or raises), as
        DRF's ``dispatch`` runs it.
 
+    The facts a write records for its checks (``core.facts``) are cleared
+    once the operation has answered, its error answer included.
+
     A refusal (or what a ``SCOPED_RBAC["NINJA_USER"]`` hook raises: ninja's
     ``AuthenticationError`` is a 401) is answered by the operation's API
     (``api.on_exception``). Operations are sync
@@ -66,6 +70,10 @@ def entry(run):
 
     @functools.wraps(run)
     def scrud_entry(request, *args, **kwargs):
+        with write_scope(request):
+            return _entered(request, *args, **kwargs)
+
+    def _entered(request, *args, **kwargs):
         api = _api_of(run)
         try:
             if is_preflight(request.method, request.headers.get):

@@ -26,6 +26,7 @@ class ScrudConfig(AppConfig):
             check_list_filters,
             check_overlong_contexts,
             check_rbac_context_versions,
+            check_request_fields_hook,
             check_stored_type_versions,
             check_stored_workflow_policies,
             check_version_routes,
@@ -60,5 +61,6 @@ class ScrudConfig(AppConfig):
         checks.register(check_workflow_actions)
         checks.register(check_workflow_action_types, checks.Tags.database)
         checks.register(check_code_claims_under_families, checks.Tags.database)
+        checks.register(check_request_fields_hook, checks.Tags.security)
 
         self.processor = ScrudSignalProcessor()

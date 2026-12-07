@@ -1877,3 +1877,38 @@ def check_code_claims_under_families(app_configs, databases=None, **kwargs):
                         )
                     )
     return found
+
+
+def check_request_fields_hook(app_configs, **kwargs):
+    """A Warning (``scrud_django.W014``) when scoped-rbac's
+    ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook is not scrud's
+    (``scrud_django.core.facts.request_fields``) nor one marked as extending
+    it (``extends = True``, which ``request_fields`` carries): grant
+    conditions then read none of the operation's facts (``action``,
+    ``stored``, ``proposed``, ``prior_states``, ``transition``), and a
+    content or body field of one of those names is read in its place. A
+    hook that cannot be imported is left to scoped-rbac, which fails on
+    the first condition evaluated."""
+    from scoped_rbac.conf import request_fields_hook
+
+    try:
+        hook = request_fields_hook()
+    except Exception:  # an import error: scoped-rbac's to report
+        return []
+    if getattr(hook, "extends", False) is True:
+        return []
+    return [
+        checks.Warning(
+            'SCOPED_RBAC["REQUEST_FIELDS"] is not scrud-django\'s hook: grant '
+            "conditions read none of the operation's facts (action, stored, "
+            "proposed, prior_states, transition), and a resource's or a "
+            "body's field of one of those names is read in its place.",
+            hint=(
+                'Set SCOPED_RBAC["REQUEST_FIELDS"] = '
+                '"scrud_django.core.facts.request_fields", or a hook of your own '
+                "that calls it, extends what it returns and sets "
+                "extends = True on itself."
+            ),
+            id="scrud_django.W014",
+        )
+    ]

@@ -57,6 +57,7 @@ from scrud_django.core.computed import (
     not_modified,
 )
 from scrud_django.core.errors import error_answer, precondition_answer
+from scrud_django.core.facts import write_scope
 from scrud_django.core.types import (
     drf_only_authorization,
     requirement_for,
@@ -420,10 +421,17 @@ def _page(request, slug, pk) -> HttpResponse:
         answer = _read_answer(request, resource_type, slug, pk, kind, allow)
         return _respond(request, resource_type, answer)
     handler = _HANDLERS[kind, method]
-    try:
-        answer = handler(request, resource_type, slug, pk, allow)
-    except Exception as exc:
-        answer = _refused(exc, request, _error_kind(kind, method), resource_type)
+    # The facts the write records for its checks (`core.facts`) are cleared
+    # once it is answered: a refusal's page, whose messages are its checks',
+    # is rendered with them; a written resource's without them (what it
+    # offers is decided on the resource as written, not on the write).
+    with write_scope(request):
+        try:
+            answer = handler(request, resource_type, slug, pk, allow)
+        except Exception as exc:
+            answer = _refused(exc, request, _error_kind(kind, method), resource_type)
+        if answer.status >= 400:
+            return _respond(request, resource_type, answer)
     return _respond(request, resource_type, answer)
 
 

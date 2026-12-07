@@ -37,6 +37,7 @@ from scrud_django.core.bodies import (
     max_body_depth,  # noqa: F401
 )
 from scrud_django.core.bodies import check_body as core_check_body
+from scrud_django.core.facts import record_write, write_scope
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     LIST_PRECONDITIONS,
     evaluate_list_preconditions,
@@ -110,6 +111,10 @@ from scrud_django.workflow import (
 # The methods whose lookup, authorization, preconditions, workflow check and
 # write run in one transaction with the row locked (`ResourceViewMixin.dispatch`).
 LOCKED_WRITE_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
+
+# The methods whose body the request check reads, recorded as the write's
+# ``proposed`` (`scrud_django.core.facts`).
+WRITE_FACT_METHODS = frozenset({"POST", "PUT"})
 
 # The methods whose resource type is read on its write database
 # (`ResourceViewMixin.get_resource_type`): the unsafe ones, any POST (one that
@@ -548,6 +553,12 @@ class LockedWriteMixin:
         raise NotImplementedError()
 
     def dispatch(self, request, *args, **kwargs):
+        # The facts a write records for its checks (`core.facts`) are
+        # cleared once the request is answered, its error answer included.
+        with write_scope(request):
+            return self._dispatch(request, *args, **kwargs)
+
+    def _dispatch(self, request, *args, **kwargs):
         # A view instance serves one request: forget what a reused one
         # recorded of its last (`_CREATE_STATE`).
         for name in _CREATE_STATE:
@@ -1228,6 +1239,10 @@ class ResourceViewMixin(
         # checked below has no rbac_context attribute for scoped-rbac's
         # check_object_permissions to read.
         core_resources.found_item(self.get_resource_type(), obj)
+        if self.request.method == "PUT" and not access.checks_allow(self.request):
+            # The content before the write, for its object check and every
+            # check after it (`core.facts`).
+            record_write(self.request, stored=content_of(obj))
         with checks_read_content(self):
             self.check_object_permissions(self.request, self.object_for_checks(obj))
         return obj
@@ -1547,6 +1562,10 @@ class ResourceViewMixin(
                 request
             ):
                 check_body(request, self)
+                if request.method in WRITE_FACT_METHODS:
+                    # The write's facts, before its first check
+                    # (`core.facts`).
+                    record_write(request, proposed=request.data)
             with self.write_checks(request):
                 super().check_permissions(request)
             self.check_request_hooks(request)

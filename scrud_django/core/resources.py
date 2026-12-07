@@ -53,6 +53,7 @@ from scrudful.conditional import (
 from scrud_django import collection_type_uri_for
 from scrud_django.core.authz import _not_checking_write, content_of
 from scrud_django.core.errors import precondition_answer
+from scrud_django.core.facts import record_write
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     content_filtered,
     evaluate_list_preconditions,
@@ -451,6 +452,10 @@ def load_for_read(
         # DRF's get_object_or_404: a pk that is no key is missing too.
         raise Http404 from None
     found_item(resource_type, obj)
+    if body is not None and method == request.method and _writes_a_body(request):
+        # The content before the write, for its object check and every
+        # check after it (`core.facts`).
+        record_write(request, stored=content_of(obj))
     check_object(
         _as_method(request, method),
         resource_type,
@@ -617,6 +622,13 @@ def _as_list_requirement(requirement):
     )
 
 
+def _writes_a_body(request) -> bool:
+    """Whether `request` is a write whose body its checks read: a POST or
+    PUT, not scrudful's body-less copy of an OPTIONS
+    (``access.checks_allow``)."""
+    return request.method in ("POST", "PUT") and not access.checks_allow(request)
+
+
 def check_request(
     request,
     resource_type,
@@ -666,6 +678,9 @@ def check_request(
         with authorizing_write(read, covered=False):
             allowed = _request_checks_pass(read, _as_list_requirement(requirement))
     else:
+        if body is not None and _writes_a_body(request):
+            # The write's facts, before its first check (`core.facts`).
+            record_write(request, proposed=body)
         covered = COVERED_LIST_METHOD if list_route else COVERED_ITEM_METHOD
         with authorizing_write(request, covered=request.method == covered):
             allowed = _request_checks_pass(request, requirement, body)
