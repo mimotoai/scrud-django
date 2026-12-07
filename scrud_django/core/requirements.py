@@ -19,6 +19,8 @@ route (`readable_by_grants`, `readable_by_object_checks`).
 
 import copy
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -47,6 +49,43 @@ REFUSALS = (Http404, PermissionDenied)
 # Rows fetched per chunk while candidates are evaluated one by one, as
 # scoped-rbac's ``access._CANDIDATE_CHUNK_SIZE``.
 CANDIDATE_CHUNK_SIZE = 2000
+
+#: The methods of an item's route whose request check passes a decision it
+#: cannot make (`checking_item_request`): each looks the item up and asks
+#: its object check next (a PUT then its workflow and post-save checks),
+#: every one of which must allow. A POST (a create, on the list) and a list
+#: are not among them.
+DEFERRING_ITEM_METHODS = frozenset({"GET", "HEAD", "PUT", "PATCH", "DELETE"})
+
+# Whether the request checks running are those of an item's route, whose
+# object check follows (`checking_item_request`).
+_ITEM_REQUEST: ContextVar[bool] = ContextVar("scrud_item_request", default=False)
+
+
+@contextmanager
+def checking_item_request():
+    """While the block runs, a `GrantsLeaf`'s request check of a
+    `DEFERRING_ITEM_METHODS` request passes an undetermined decision (a
+    condition reading ``stored``, ``null`` before the lookup, or a field the
+    request carries no body for), as scoped-rbac passes a list's
+    (``access.authorize_request(list_request=True)``): the request checks of
+    an item's route (`scrud_django.core.resources.check_request`, ``Allow``'s
+    of an item), and an ``AnyOf`` option's paired with its object check.
+    Run it only around checks the item's object check follows, failing
+    closed (spec ``2026-12-06-requester-grant-conditions-design``, "Left to
+    the builder": the object check reads ``stored``; a PUT's workflow and
+    post-save checks follow it)."""
+    token = _ITEM_REQUEST.set(True)
+    try:
+        yield
+    finally:
+        _ITEM_REQUEST.reset(token)
+
+
+def defers_undetermined(request) -> bool:
+    """Whether `request`'s request check passes an undetermined decision:
+    inside `checking_item_request`, for a `DEFERRING_ITEM_METHODS` request."""
+    return _ITEM_REQUEST.get() and request.method in DEFERRING_ITEM_METHODS
 
 
 class Leaf(Protocol):
@@ -400,7 +439,10 @@ class GrantsLeaf:
         (`rbac_contexts_of`, the default context ``""`` for none), with
         `body` as the resource; any other request in ``SOME_CONTEXT``. A
         refusal is ``False``; another access error (a reserved context, 400)
-        is raised. A method the route does not serve is its caller's 405."""
+        is raised. A method the route does not serve is its caller's 405.
+
+        On an item's route (`checking_item_request`), an undetermined
+        decision passes (`defers_undetermined`): the object check decides."""
         if request.method == "OPTIONS":
             return True
         if request.method in ("PUT", "POST") and not access.checks_allow(request):
@@ -423,7 +465,7 @@ class GrantsLeaf:
                 self._permission(request),
                 rbac_contexts,
                 resource,
-                list_request=False,
+                list_request=defers_undetermined(request),
                 written=written,
             )
         except access.AccessDenied:

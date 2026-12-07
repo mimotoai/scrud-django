@@ -132,6 +132,29 @@ def test_put_hands_over_ownership(front_end):
 
 
 @pytest.mark.django_db
+def test_put_hands_over_ownership_plain(front_end):
+    """`test_put_hands_over_ownership` with the plain condition: an item
+    PUT's request check, where ``stored`` is null, defers it to the checks
+    that follow (`tests.test_item_write_request_check`)."""
+    other = user_with()
+    me = user_with(({"http.GET": [PP], "http.PUT": {PP: cel(OWNS)}}, "q"))
+    mine = profile(
+        front_end, {"name": "mine", "owner": iri_of(me), "rbac_context": "q"}
+    )
+    body = {"name": "mine", "owner": iri_of(other), "rbac_context": "q"}
+    client = client_for(me)
+    response = put(client, front_end, mine, body)
+    # Every check of the PUT, the post-save check included, reads the stored
+    # owner (mine), not the saved one (the other user's).
+    assert response.status_code == 200, response.content
+    handed = Resource.objects.get(pk=mine.pk)
+    assert handed.content == body
+    response = put(client, front_end, handed, dict(body, display_name="again"))
+    assert response.status_code == 403, response.content
+    assert Resource.objects.get(pk=mine.pk).content == body
+
+
+@pytest.mark.django_db
 def test_put_reads_proposed(front_end):
     me = user_with(
         (

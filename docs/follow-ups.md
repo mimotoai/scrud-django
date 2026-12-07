@@ -489,28 +489,6 @@ without the row lock. Test: in `tests/test_generic_views.py`, a
 "stale"`, and expect 412 (or `ImproperlyConfigured`) with the note
 unchanged; it is a 200 today.
 
-<a id="conditional-only-detail-reads"></a>
-## conditional-only-detail-reads: a reader whose only grant is conditional lists resources but gets 403 on their detail route
-
-A user whose `http.GET` on a type is granted only under a condition (say
-`rbac_context != "x"`, in `"*"`) sees the resources the condition allows in
-the list, but every detail GET, HEAD and DELETE of the type is a 403 (a PUT
-is not: its request check evaluates the condition on the body):
-scoped-rbac's request check has no resource to evaluate the condition on,
-the decision is undetermined, and it lets an undetermined request through
-only where the view defers to its object checks
-(`AccessControlledAPIView.defers_to_object_checks`), which scoped-rbac's
-viewsets do for `list` alone. It fails closed, and it predates 0.13.0. It
-contradicts the README's "a list shows what the detail route shows". Found
-in the review of scrud-django#2; scrud-django#3.
-
-Fix: have the scrud viewsets defer `retrieve` (and the writes' object
-checks) to their object checks too, once it is shown that nothing produces a
-response before those checks run (validators, a 304 or 412, headers from the
-object), as `defers_to_object_checks` requires. Test: a reader granted `http.GET` on JSON-LD in `"*"` under
-`rbac_context != "x"` (and the list type outright) GETs a resource stored
-in `"y"`: expect 200 (and 404 for one in `"x"`); get 403 today.
-
 <a id="ui-name-uniqueness-race"></a>
 ## ui-name-uniqueness-race: concurrent creates can duplicate a UI component or stylesheet name
 

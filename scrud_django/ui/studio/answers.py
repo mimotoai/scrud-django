@@ -278,8 +278,12 @@ def validate_draft(request, slug: str, body: Mapping, *, pk=None) -> dict | None
     the type's ``prepare_write`` (on a copy of `body`), its JSON Schema and
     the workflow check. The checks a save makes once stored (scoped RBAC's
     re-check of the stored row, the type's ``after_write``) and its
-    preconditions (``If-Match``) are not run. A check that fails as a server
-    error (status 500 or more) is also logged at ERROR."""
+    preconditions (``If-Match``) are not run: an update's request check
+    passes a decision it cannot make (a grant condition reading ``stored``,
+    or a field `body` omits) to the checks after it, so a condition that
+    only the re-check of the stored row decides is not asked here. A check
+    that fails as a server error (status 500 or more) is also logged at
+    ERROR."""
     method = "POST" if pk is None else "PUT"
     internal = _internal(request, slug, method, pk, body, None)
     try:

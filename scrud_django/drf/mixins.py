@@ -739,15 +739,23 @@ class ListValidatorsMixin:
         anonymous user) of an object `object_readable` refuses is a 404:
         another answer would reveal that it exists. scoped-rbac's
         ``AccessControlledAPIView.check_object_permissions`` (which reads
-        only the grants) then lets the 404 through."""
-        try:
-            super().check_object_permissions(request, obj)
-            self.check_grants_in_each_context(request, obj)
-            self.check_object_hooks(request, obj)
-        except (PermissionDenied, NotAuthenticated):
-            if not self.object_readable(request, obj):
-                raise Http404 from None
-            raise
+        only the grants) then lets the 404 through.
+
+        A `Resource` (scrudful's ``Allow`` asks it of the object
+        ``get_object()`` returned) is checked as ``get_object()`` checks it:
+        as its content (`object_for_checks`), the permissions reading each
+        context as the resource is there (`checks_read_content`)."""
+        if isinstance(obj, Resource):
+            obj = self.object_for_checks(obj)
+        with checks_read_content(self):
+            try:
+                super().check_object_permissions(request, obj)
+                self.check_grants_in_each_context(request, obj)
+                self.check_object_hooks(request, obj)
+            except (PermissionDenied, NotAuthenticated):
+                if not self.object_readable(request, obj):
+                    raise Http404 from None
+                raise
 
     def type_hooks(self):
         """The `scrud_django.core.types.HookLeaf` of the hooks registered for

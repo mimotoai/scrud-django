@@ -36,6 +36,7 @@ readability ask an option's object checks alone.
 
 import copy
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import datetime
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -70,6 +71,7 @@ from scrud_django.core.requirements import (
     _trusted,
     as_get,
     asks_grants_itself,
+    checking_item_request,
     grants_allow,
     is_hook,
     option_allows_request,
@@ -195,13 +197,16 @@ def readable_content(
     grants (empty, or hooks only) is ``ImproperlyConfigured``: it would read
     as readable by anyone."""
     requirement = Requirement.of(requirement, caller="readable_content")
-    return _readable_content(
-        read,
-        content,
-        requirement,
-        permission=permission,
-        request_checks=True,
-    )
+    # A GET of the detail route: an option's request check passes what it
+    # cannot decide to its object checks, which follow (`check_request`).
+    with checking_item_request():
+        return _readable_content(
+            read,
+            content,
+            requirement,
+            permission=permission,
+            request_checks=True,
+        )
 
 
 def _readable_content(
@@ -330,8 +335,12 @@ def _object_permitted(request, resource_type, content, requirement, *, body=None
         return entry.has_object_permission(request, content)
 
     try:
-        if not all(meets(entry) for entry in requirement):
-            return False
+        # An item's object check: an option's request check passes what it
+        # cannot decide to the option's object checks, which follow, as on
+        # the route (`check_request`).
+        with checking_item_request():
+            if not all(meets(entry) for entry in requirement):
+                return False
         check_grants_in_each_context(request, content, requirement, permission)
     except (PermissionDenied, access.AccessDenied):
         return False
@@ -663,6 +672,14 @@ def check_request(
       that writes none, in the default context ``""``, unless `request` is
       the body-less copy ``Allow`` checks, ``access.checks_allow``).
 
+    On an item's route (not `list_route`), a `GrantsLeaf` passes a GET's,
+    HEAD's, PUT's, PATCH's or DELETE's undetermined decision (a condition
+    reading ``stored``, ``null`` before the lookup; `checking_item_request`),
+    as the DRF route's ``ItemRequestDefers`` does: every caller asks the
+    item's object check next (`load_for_read`, `validate_write`), and a PUT
+    its workflow and post-save checks, each of which must allow. A create
+    and a list defer nothing more than scoped-rbac does.
+
     The front end runs `scrud_django.core.bodies.check_body` on a write's
     body first: DRF answers a malformed body 400 before any 403.
 
@@ -700,7 +717,10 @@ def check_request(
                 ),
             )
         covered = COVERED_LIST_METHOD if list_route else COVERED_ITEM_METHOD
-        with authorizing_write(request, covered=request.method == covered):
+        with (
+            authorizing_write(request, covered=request.method == covered),
+            nullcontext() if list_route else checking_item_request(),
+        ):
             allowed = _request_checks_pass(request, requirement, body)
     if not allowed:
         raise access.AccessDenied()
@@ -730,7 +750,9 @@ def allowed_methods(
        as the DRF route's do, but for the list's GET, whose are those of
        `list_requirement` (by default a `GrantsLeaf` of the type's list
        type, ``collection_type_uri_for``): the DRF route names the list's
-       type for its ``list`` action only.
+       type for its ``list`` action only. An item's pass an undetermined
+       decision, as its route's request check does (`check_request`): step
+       2 decides.
     2. Only when one passed, for an item: the object is as the first method
        that passed loads it (``Http404`` for one stored in a reserved
        context, `found_item`), and each method that passed is checked
@@ -839,7 +861,10 @@ def _request_allowed(
         requirements = {"GET": list_requirement}
     allowed = {}
     for method, copy_ in copies.items():
-        with authorizing_write(copy_, covered=method == covered):
+        with (
+            authorizing_write(copy_, covered=method == covered),
+            checking_item_request() if item else nullcontext(),
+        ):
             allowed[method] = _request_checks_pass(
                 copy_, requirements.get(method, requirement)
             )
