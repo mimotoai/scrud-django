@@ -80,6 +80,8 @@ def without_reasons(exc: access.AccessDenied) -> access.AccessDenied:
 #: computed). scoped-rbac 0.13 has no public reader of it: its private
 #: ``_recorded`` is used, and, should it go, the public ``recorded_reasons``
 #: (which computes deferred reasons when read, in the block reading them).
+#: Pinned by ``tests/test_upstream_drift.py``; follow-up
+#: ``refusal-record-accessor``.
 _raw_record = getattr(access, "_recorded", access.recorded_reasons)
 
 

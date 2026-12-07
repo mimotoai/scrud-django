@@ -3197,6 +3197,24 @@ a message tells a writer who may not read the row that message. Test:
 role there; both front ends answer 403 with the message in `reasons`, and
 should answer without it.
 
+<a id="refusal-record-accessor"></a>
+## refusal-record-accessor: scrud reads scoped-rbac's record of reasons through a private function
+
+`scrud_django.core.refusals.record_kept` (the list and readability filters'
+`core.requirements.meets_object_checks`) saves the record of reasons a
+request holds (`access.record_reasons`) and restores it once the filter's
+checks end. It needs the record as scoped-rbac holds it, deferred reasons
+(a function) not yet computed. scoped-rbac 0.13 has no public reader of
+that: `access.recorded_reasons` computes deferred reasons when it reads
+them. So scrud reads the private `access._recorded`, pinned by
+`tests/test_upstream_drift.py::test_scoped_rbacs_recorded_is_what_record_kept_saves_and_restores`.
+Should `_recorded` go, `record_kept` falls back to `recorded_reasons`,
+which computes the deferred reasons at the filter's start: outside the
+block of the facts their conditions read (`core.facts`), so they can name
+conditions that did not refuse, or miss one that did. Fix upstream: a
+public reader of the record as held (or `record_reasons` / a context
+manager that saves and restores it); then use it here and drop the pin.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

@@ -19,7 +19,11 @@ internals: the ``error`` / ``error_body_func`` attributes of scrudful's
 ``ScrudfulViewFunc`` (``gate_uniform_errors``) and its ``_early_response``
 (``ListValidatorsMixin.list_precondition_response``), and scoped-rbac's
 private ``rest._problem_for`` (``scrud_django.drf.auth.AuthenticatorError``,
-the problem of an error a DRF authenticator raises on ninja). These tests fail when
+the problem of an error a DRF authenticator raises on ninja), and
+scoped-rbac's private ``access._recorded`` (``core.refusals.record_kept``,
+which saves a request's record of reasons as held, deferred reasons not
+computed, and restores it; follow-up ``refusal-record-accessor``). These
+tests fail when
 upstream drifts from what
 was re-implemented or relied on: the names the upstream code uses are
 pinned, and the re-implementations must give upstream's results where
@@ -510,3 +514,49 @@ def test_scoped_rbacs_problem_for_is_what_the_drf_auth_hook_answers_with():
         "detail": "Request was throttled. Expected available in 7 seconds.",
         "code": "throttled",
     }
+
+
+def test_scoped_rbacs_recorded_is_what_record_kept_saves_and_restores():
+    # scrud_django.core.refusals.record_kept saves a request's record of
+    # reasons with scoped-rbac's private access._recorded(request) and
+    # restores it with access.record_reasons: the record as held, deferred
+    # reasons (a function) not computed, which record_reasons takes back as
+    # they are; a DRF request copy (clone_request) shares the record
+    # (follow-up refusal-record-accessor).
+    import inspect
+
+    from django.test import RequestFactory
+    from rest_framework.request import Request, clone_request
+
+    from scrud_django.core.refusals import record_kept
+
+    assert list(inspect.signature(access._recorded).parameters) == ["request"]
+    request = RequestFactory().put("/")
+    assert access._recorded(request) == ()
+
+    computed = []
+
+    def deferred():
+        computed.append(True)
+        return ["M"]
+
+    access.record_reasons(request, deferred)
+    assert access._recorded(request) is deferred  # held, not computed
+    assert not computed
+    with record_kept(request):
+        access.record_reasons(request, ("other",))
+    assert access._recorded(request) is deferred
+    assert not computed
+    assert access.recorded_reasons(request) == ("M",)
+    assert computed == [True]
+    access.record_reasons(request, ("a", "b"))
+    assert access._recorded(request) == ("a", "b")
+
+    drf = Request(RequestFactory().put("/"))
+    access.record_reasons(drf, ("x",))
+    clone = clone_request(drf, "GET")
+    with record_kept(clone):
+        access.record_reasons(clone, ())
+    assert access.recorded_reasons(drf) == ("x",)
+    access.record_reasons(clone, ())
+    assert access.recorded_reasons(drf) == ()
