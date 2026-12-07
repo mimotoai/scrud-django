@@ -4336,3 +4336,52 @@ answered 404 and was not listed. Tests: `tests/test_versioned_ui.py`
 `::test_a_versions_type_catalog_leaves_out_an_unversioned_apis_type`,
 `::test_the_ui_versions_catalog_leaves_out_a_type_the_ui_refuses` and
 `::test_a_bound_studio_serves_and_lists_a_type_under_its_versions_slug`.
+
+<a id="own-model-stored-in-object-check"></a>
+## own-model-stored-in-object-check: an own-model route's object check never reads `stored`
+
+Own-model routes on scoped-rbac's blocks never get `stored` in their object
+check, so a plain `stored` condition cannot pass there, and an own-model GET
+condition on `stored` reads nothing (`_content()` is `None` for a model
+instance; see the `readable` lambda of `ModelWorkflow`). Test: grant
+`http.GET` on an own model with `stored.title == "t"` over a row titled
+`t`; the GET should be allowed and is refused.
+
+Their request check does not defer either: `ModelWorkflow._authorize_request`
+(a PUT's, through `write`) and `ModelWorkflow.delete` ask
+`access.authorize_request` strictly before the lookup, where `stored` is
+null, so the spec's headline condition refuses the owner of the row on PUT
+and DELETE (fails closed). Only scrud's resource, family and UI item routes
+defer (`core.requirements.checking_item_request`, DRF `ItemRequestDefers`);
+an own model's PUT needs `stored == null || stored.title == requester.iri`
+today (README, "Conditions that read the requester and the operation"). That
+form is unsafe on an own model's DELETE: its object check reads `stored` as
+null as well (no write record; `_content()` of a model instance is `None`), so
+the condition is true for every holder of the grant (the fix wave's re-review
+probe: a non-owner's DELETE answered 204). An own-model DELETE cannot be
+conditioned on `stored` until this is fixed. Fix: run
+an own model's item request check under `before_the_lookup` and pass what it
+cannot decide to `_stored_check` (which must then read `stored`), or give it
+`stored` by looking the row up first. Test (the final review's probe): on
+`tests.own_model_urls`, grant `http.GET` on `ARTICLE` and its list, and
+`http.PUT` and `http.DELETE` on `ARTICLE` conditioned on
+`stored.title == requester.iri`; as the owner of an article titled with
+their IRI, `PUT /api/articles/<pk>/` with the same title and
+`DELETE /api/articles/<pk>/` should answer 200 and 204, and answer 403 today.
+
+Fixed in d035acf ("fix: an own model's item routes, write and delete decide
+stored conditions on the row"): `ModelWorkflow.covered` asks an item
+route's request check before the lookup
+(`core.requirements.decided_before_the_lookup`, under `before_the_lookup`)
+and decides what it cannot there on the row the route names, running the
+hook under `core.facts.after_the_lookup` (`stored` the row, `proposed` a
+PUT's body; a refusal there is a 404 for a non-reader); `write` and
+`delete` leave it to their object check on the row as locked; and a
+governed model's row reads as its workflow state
+(`core.transitions.governed_state`), any other model instance as its
+`to_cel()` or `{}`, never null, so the `stored == null || ...` form no
+longer opens a DELETE (on DRF's `GenericViewMixin` views either, whose
+strict request check is follow-up `own-model-drf-request-check`). Tests:
+`tests/test_own_model_facts.py` (the probe:
+`::test_the_unlooked_form_no_longer_lets_anyone_delete`; the owner's PUT
+and DELETE: `::test_the_owner_puts_and_deletes_under_a_plain_stored_condition`).
