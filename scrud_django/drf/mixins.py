@@ -1,5 +1,6 @@
 import functools
 import inspect
+import logging
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 
@@ -25,6 +26,7 @@ from scrudful.rest_framework import ScrudfulViewFunc
 
 from scrud_django.core import resources as core_resources
 from scrud_django.core import writes as core_writes
+from scrud_django.core.authz import refusal_reasons_in_context, resource_contexts
 from scrud_django.core.bodies import (
     MARIADB_MAX_BODY_DEPTH,  # noqa: F401
     MAX_BODY_DEPTH,  # noqa: F401
@@ -109,6 +111,8 @@ from scrud_django.workflow import (
     WORKFLOW_POLICY_TYPE_URI,
     lock_workflow_policy_type,
 )
+
+logger = logging.getLogger(__name__)
 
 # The methods whose lookup, authorization, preconditions, workflow check and
 # write run in one transaction with the row locked (`ResourceViewMixin.dispatch`).
@@ -831,7 +835,17 @@ class ListValidatorsMixin:
             # requirement's grants (`grants_allow`, the core's).
             if all(map(reads_each_context, reading_content(get_rbac_permissions()))):
                 return
-            allowed = grants_allow(self, request, obj, view_permission(request, self))
+            permission = view_permission(request, self)
+            allowed = grants_allow(self, request, obj, permission)
+            if not allowed:
+                # Its reasons, as the core's refusal carries them, read now,
+                # as the grants were (the error answer reads the record).
+                access.record_reasons(
+                    request,
+                    refusal_reasons_in_context(
+                        request, permission, obj, resource_contexts(obj)
+                    ),
+                )
         if not allowed:
             # DRF's own refusal (403, or 401 for the anonymous user).
             self.permission_denied(request)
@@ -1905,15 +1919,26 @@ class GenericViewMixin(
         (`scrud_django.core.resources.refusal_shows_reasons_of`: the
         object of the view's queryset that the URL names, by
         ``lookup_field``, with `object_readable` of it as the object
-        checks get it). An object the lookup cannot find tells nothing."""
+        checks get it). An object the lookup cannot find tells nothing, and
+        neither does a view whose queryset (or readability) fails to answer
+        (fail closed: the refusal is answered as it is, without its reasons,
+        and the failure logged)."""
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
         if lookup_url_kwarg not in self.kwargs:
             return True
-        return core_resources.refusal_shows_reasons_of(
-            self.get_queryset(),
-            {self.lookup_field: self.kwargs[lookup_url_kwarg]},
-            lambda obj: self.object_readable(request, self.object_for_checks(obj)),
-        )
+        try:
+            return core_resources.refusal_shows_reasons_of(
+                self.get_queryset(),
+                {self.lookup_field: self.kwargs[lookup_url_kwarg]},
+                lambda obj: self.object_readable(request, self.object_for_checks(obj)),
+            )
+        except Exception:
+            logger.warning(
+                "Whether a refusal may show its reasons could not be read; "
+                "they are withheld",
+                exc_info=True,
+            )
+            return False
 
     def get_resource_type(self):
         """The view's resource type (``resource_type_name``), read once per

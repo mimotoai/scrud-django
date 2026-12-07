@@ -603,22 +603,24 @@ def refusal_reasons(
     the body as it is in that context), in order and each once. Computed
     at once, on the refusal's path only (ledger ruling R3): a deferred
     computation would no longer see the transition or the question. None
-    without a context (a superuser's alone, whom no condition refuses)."""
+    without a context (a superuser's alone, whom no condition refuses), and
+    none when the policy allowed it (a narrow check of `allowed_on`
+    refused: no condition of the requester's did, and one that did not
+    allow in another grant is unrelated)."""
     if rbac_context is None:
         return ()
     permission = Permission(access.action_iri_for(request.method), type_iri)
-    body = plain_body(data)
+    resource = condition_resource(plain_body(data), rbac_context, every=True)
     with (
         _checking_transition(transition),
         the_writes_checks(request),
         asking_workflow(request, permission, rbac_context),
     ):
-        return access.refusal_reasons(
-            request,
-            permission,
-            [rbac_context],
-            condition_resource(body, rbac_context, every=True),
-        )
+        if access.policy_for(request).should_allow(
+            permission, rbac_context, resource=resource
+        ):
+            return ()
+        return access.refusal_reasons(request, permission, [rbac_context], resource)
 
 
 def allowed_on(request, permission, rbac_context, body, narrow=()):

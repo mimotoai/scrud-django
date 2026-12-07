@@ -1,23 +1,6 @@
 # Follow-ups
 
-Open follow-ups come first; the entries under `<a id="context-policy-condition-objects"></a>
-## context-policy-condition-objects: a settings policy keyed by context reads a condition with a message as invalid
-
-scoped-rbac's `policy_from_json` of a whole policy (contexts first, as
-`SCOPED_RBAC["POLICY_FOR_UNAUTHENTICATED"]`, `POLICY_FOR_AUTHENTICATED` and
-`POLICY_FOR_STAFF` give it as a mapping) reads a condition object
-(`{"condition": ..., "message": ...}`, with or without the message) as an
-invalid CEL condition, which denies, where a role's definition (actions
-first) reads it as the condition and its message. Such a default grant
-therefore refuses, and tells no message. Work-around: give the setting a
-callable returning `PolicyNode.from_json({"children": {context:
-policy_from_json(actions).to_json()}})` (`tests/test_refusal_reasons.py`'s
-`anonymous_policy`). Upstream (scoped-rbac) bug. Test:
-`policy_from_json({"": {"http.PUT": {"t://x": {"condition": "true",
-"message": "M"}}}}).to_json()` holds an `invalid` condition, and should hold
-the condition with its message.
-
-# Decided` are limitations
+Open follow-ups come first; the entries under `# Decided` are limitations
 kept by a decision, each saying what was decided and why, and those under
 `# Done` were fixed, each citing its commit. Record a new known
 issue or deferred bug here, above `# Decided`, as a section with an anchor
@@ -3188,6 +3171,31 @@ save the draft inside the rolled-back transaction and ask `check_post_save`
 of it, or ask the request check strictly there. Test: in
 `tests/test_studio_*`, `validate_draft` of such a draft should answer the
 403 problem; it answers `None` today.
+
+<a id="refusal-reasons-to-non-readers"></a>
+## refusal-reasons-to-non-readers: routes outside scrud's own send a refusal's reasons to non-readers
+
+A refusal carries its `reasons` (the messages of the requester's conditions
+that refused it, #60) only to a requester who may read the item, on scrud's
+routes: the resource routes (`core.resources.item_refusal`, DRF's
+`refusal_shows_reasons`), the UI's item pages and the studio's answers,
+`GenericViewMixin` views and `ModelWorkflow`'s own-model writes
+(`covered(item=True)` hooks, `write`, `delete`). Routes scrud does not
+wrap still send them to anyone they refuse, a non-reader included, on both
+front ends alike (not a regression: they did so before #60):
+
+- an app's own ninja routes whose scoped-rbac `rbac_load` or `item_check`
+  hooks are not wrapped in `ModelWorkflow.covered`;
+- scoped-rbac's `crud_router`;
+- scoped-rbac's Role and RoleAssignment routes (`roles/`,
+  `role-assignments/`), on DRF and on ninja.
+
+A PUT refused at the request check, before the lookup, by a condition with
+a message tells a writer who may not read the row that message. Test:
+`tests/test_refusal_reasons.py::test_scoped_rbacs_role_routes_tell_non_readers_nothing`
+(strict xfail): a writer in context "a" without `http.GET` on roles PUTs a
+role there; both front ends answer 403 with the message in `reasons`, and
+should answer without it.
 
 # Decided
 

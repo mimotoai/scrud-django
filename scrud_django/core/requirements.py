@@ -631,7 +631,11 @@ def meets_object_checks(requirement, request, obj, *, request_checks=False):
     DRF's ``|`` answers an object (``OR.has_object_permission``); a refusal
     a request check raises refuses `obj`, as it refuses DRF's whole ``|``.
     Without (the DRF views' list and readability, as on ``develop``), the
-    object checks alone."""
+    object checks alone.
+
+    A filter, not a refusal: the reasons its checks record of a refused
+    `obj` (``access.record_reasons``) are cleared once it answers, so a
+    later refusal without reasons of its own does not answer with them."""
 
     def satisfied(option):
         if request_checks and not option_allows_request(option, request):
@@ -652,6 +656,8 @@ def meets_object_checks(requirement, request, obj, *, request_checks=False):
     except REFUSALS:
         # Raised by a request check: DRF's ``|`` raises it for the object.
         return False
+    finally:
+        access.record_reasons(request, ())
 
 
 def _grants_meet(requirement, request, obj, permission_of):

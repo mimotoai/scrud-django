@@ -1341,7 +1341,9 @@ class ModelWorkflow:
         object check, the DELETE on that freshly read row in its contexts
         (``access.AccessDenied``, or ``ObjectNotFound`` for a row the user
         may not read, one in a reserved context or one gone, untranslated,
-        as `write` raises them), and then what `delete_checked` does (it
+        as `write` raises them; a refusal carries its ``reasons`` only to a
+        reader of the row, `told_to_readers`), and then what
+        `delete_checked` does (it
         makes no RBAC check of its own; a route calling it directly
         authorizes the row itself): the delete and ``scrud_post_delete``.
         The object check never reads `instance` as passed, which a route
@@ -1364,20 +1366,25 @@ class ModelWorkflow:
         checked.method = "DELETE"
         with labelled:
             resolve_user(checked)
-            with self.covering(checked, item=True):
-                access.authorize_request(
+            # A refusal tells its reasons only to a reader of the row as
+            # stored (read again once the delete's transaction is over).
+            with self.told_to_readers(
+                checked, lambda: self._row_readable(checked, None, "pk", instance.pk)
+            ):
+                with self.covering(checked, item=True):
+                    access.authorize_request(
+                        checked,
+                        self._permission(checked),
+                        [access.SOME_CONTEXT],
+                        list_request=False,
+                        written=False,
+                    )
+                self._delete_checked(
                     checked,
-                    self._permission(checked),
-                    [access.SOME_CONTEXT],
-                    list_request=False,
-                    written=False,
+                    instance=instance,
+                    delete=delete,
+                    check_stored=self._stored_check(checked),
                 )
-            self._delete_checked(
-                checked,
-                instance=instance,
-                delete=delete,
-                check_stored=self._stored_check(checked),
-            )
 
 
 def _concrete_field(model: type[Model], name: str):
