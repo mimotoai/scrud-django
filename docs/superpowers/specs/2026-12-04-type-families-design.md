@@ -242,6 +242,11 @@ in `initial()`, with the same refusals and answers. `tests/test_front_end_parity
 and `tests/test_core_parity.py` gain family cases. Separate merge request,
 before the release that ships S1.
 
+As built, the function is `scrud_django.drf.families.family_urls()` (no
+`scrud_django.drf.family_urls` re-export), served by
+`scrud_django.drf.families.FamilyResourceViewSet`, and `scrud_django.drf.urls`
+includes it last; its `type_slug` is the family converter, not `<str:...>`.
+
 ### 6. Versions
 
 Family types are stored JSON types, so versioning's rule holds: one

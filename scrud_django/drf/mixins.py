@@ -46,6 +46,7 @@ from scrud_django.core.lists import (  # noqa: F401  (re-exported)
 )
 from scrud_django.core.lists import list_etag as core_list_etag
 from scrud_django.core.types import has_hooks, hook_leaf, type_options_for_slug
+from scrud_django.core.urls import type_reverse
 from scrud_django.core.workflow import (  # noqa: F401  (re-exported)
     authorizing_write,
     check_policy_is_unique,
@@ -274,7 +275,11 @@ class ScrudfulMeta:
             return view_instance.create_list_validators(request)[1]
         return view_instance.list_last_modified()
 
+    # A family route's view has no type without a request (describe mode):
+    # no link then, as of an item.
     def list_schema_link_or_func(view_instance, request, **kwargs):
+        if not view_instance.resource_type_name:
+            return None
         resource_type = view_instance.get_resource_type()
         return reverse(
             "collections-json-schema",
@@ -283,6 +288,8 @@ class ScrudfulMeta:
         )
 
     def list_context_link_or_func(view_instance, request, **kwargs):
+        if not view_instance.resource_type_name:
+            return None
         resource_type = view_instance.get_resource_type()
         return reverse(
             "collections-json-ld",
@@ -1431,15 +1438,25 @@ class ResourceViewMixin(
                 return failed
         return self.create_resource(request)
 
+    def write_body(self, request, instance=None):
+        """The body a create (`instance` ``None``) or an update of `instance`
+        validates and saves, once the request and object checks passed: the
+        request's own (``request.data``). The family routes' view gives the
+        one its type's ``prepare_write`` returns
+        (`scrud_django.drf.families.FamilyResourceViewSet`)."""
+        return request.data
+
     def create_resource(self, request):
-        """Validate the body, save it (`save_checked`) and answer 201."""
-        serializer = self.get_serializer(data=request.data)
+        """Validate the body (`write_body`), save it (`save_checked`) and
+        answer 201."""
+        serializer = self.get_serializer(data=self.write_body(request))
         serializer.is_valid(raise_exception=True)
         self.save_checked(lambda: self.perform_create(serializer))
         headers = {
-            'Location': reverse(
-                serializer.instance.resource_type.route_name_detail(),
-                args=[serializer.instance.id],
+            'Location': type_reverse(
+                serializer.instance.resource_type,
+                "detail",
+                key=serializer.instance.id,
                 request=request,
             )
         }
@@ -1449,18 +1466,17 @@ class ResourceViewMixin(
 
     def update(self, request, slug: str):
         """Update a Resource: the locked instance (`dispatch`), checked and
-        written in the request's transaction."""
+        its body (`write_body`) written in the request's transaction."""
         instance = self.get_instance(request, slug)
         self.check_every_context_of_policy(request, instance)
-        serializer = self.get_serializer(
-            data=request.data, instance=instance, many=False
-        )
+        body = self.write_body(request, instance)
+        serializer = self.get_serializer(data=body, instance=instance, many=False)
         serializer.is_valid(raise_exception=True)
         db = self.locked_write_db or write_db()
         instance = self.save_checked(
             lambda: ResourceRegistration.update_locked(
                 instance,
-                request.data,
+                body,
                 resource_type=self.get_resource_type(),
                 using=db,
             ),

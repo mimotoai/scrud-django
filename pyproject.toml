@@ -41,7 +41,8 @@ dev = [
     "pytest",
     "pytest-django",
     "pytest-cov",
-    "factory-boy",
+    # factory.django.Password (tests/factories.py) is new in 3.3.
+    "factory-boy>=3.3",
     "rdflib",
     "ruff",
     "pre-commit",

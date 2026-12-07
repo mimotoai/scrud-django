@@ -62,6 +62,7 @@ DRF_MODULES = frozenset(
         "test_error_media_types",
         "test_exact_contexts",
         "test_exceptions",
+        "test_family_router_drf",
         "test_front_end_parity",
         "test_generic_views",
         "test_json_schema_refs",

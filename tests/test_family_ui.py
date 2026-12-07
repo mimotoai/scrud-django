@@ -147,7 +147,11 @@ def test_a_family_list_page_reads_its_type_row_a_bounded_number_of_times(monkeyp
     real = core_families.served_family_type
 
     def spy(slug, **kwargs):
-        calls.append(slug)
+        # The UI's decision names the database it reads (`using`); the path
+        # converter, now in this module too, does not: only the UI's reads
+        # are counted.
+        if "using" in kwargs:
+            calls.append(slug)
         return real(slug, **kwargs)
 
     monkeypatch.setattr(core_families, "served_family_type", spy)
@@ -238,3 +242,44 @@ def test_is_resource_view_reads_a_family_route_by_its_type_slug(monkeypatch):
     assert middleware.is_resource_view(object(), "a", family)
     assert not middleware.is_resource_view(object(), "a", named_alike)
     assert not middleware.is_resource_view(object(), "b", family)
+
+
+# The UI over DRF: `tests.mounted_urls` serves DRF's routes (`tests.urls`,
+# its family routes included) under ``/api/`` and the UI at ``/``, as the UI
+# serves DRF-routed code types (`tests.test_ui_drf_only_authorization`).
+DRF_UI = pytest.mark.urls("tests.mounted_urls")
+
+
+@pytest.mark.django_db
+@pytest.mark.drf
+@DRF_UI
+def test_the_pages_and_embeds_of_a_family_type_served_by_drf_render():
+    """The UI bound to DRF's (un-namespaced) API serves a family type DRF's
+    family routes serve: its list and item pages render, linking to its
+    pages; an embed of its DRF family route renders the resource; a reader
+    without grants is refused by the core."""
+    from django.urls import resolve
+
+    client = logged_in(THING)
+    define(client, slug=SLUG)
+    item = created(client, name="on drf")
+    path = item.replace("http://testserver", "")
+    assert resolve(path).url_name == "family-detail"
+    assert resolve(path).namespace == ""
+    pk = item.rstrip("/").rsplit("/", 1)[1]
+    page = client.get(f"/{SLUG}/")
+    assert page.status_code == 200, page.content
+    assert b"on drf" in page.content
+    assert f"/{SLUG}/{pk}/".encode() in page.content
+    page = client.get(f"/{SLUG}/{pk}/")
+    assert page.status_code == 200, page.content
+    assert b"on drf" in page.content
+    request = RequestFactory().get("/x/")
+    request.user = _user_of(client)
+    html = str(embed_for(request)(path))
+    assert "on drf" in html, html
+    listed = str(embed_for(request)(f"/api/{SLUG}/"))
+    assert "on drf" in listed, listed
+    assert api_url(SLUG, None) == f"/api/{SLUG}/"
+    assert api_url(SLUG, pk) == f"/api/{SLUG}/{pk}/"
+    assert logged_in().get(f"/{SLUG}/").status_code == 403

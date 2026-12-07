@@ -169,11 +169,16 @@ def shadowed_route(slug: str, family, served) -> str | None:
         if not families.serves_definition(family, served, label):
             continue
         try:
-            full = full_namespace(namespace)
+            # An API key `None` is DRF's un-namespaced API: bare route names.
+            full = None if namespace is None else full_namespace(namespace)
+            names = {
+                kind: name if full is None else f"{full}:{name}"
+                for kind, name in FAMILY_ROUTES.items()
+            }
             paths = [
-                reverse(f"{full}:{FAMILY_ROUTES['list']}", kwargs={"type_slug": slug}),
+                reverse(names["list"], kwargs={"type_slug": slug}),
                 reverse(
-                    f"{full}:{FAMILY_ROUTES['detail']}",
+                    names["detail"],
                     kwargs={"type_slug": slug, "slug": _SAMPLE_KEY},
                 ),
             ]

@@ -278,3 +278,16 @@ def test_type_family_refuses_options_with_compute():
     with pytest.raises(ValueError, match="compute"):
         public.type_family(PREFIX, options=TypeOptions(compute=lambda request, key: {}))
     assert PREFIX not in {family.prefix for family in families.code_families()}
+
+
+def test_converter_is_importable_from_the_core():
+    from scrud_django.core.families import (
+        FamilySlug,
+        FamilyTypeConverter,
+        register_family_converter,
+    )
+    from scrud_django.ninja import families as ninja_families
+
+    assert ninja_families.FamilyTypeConverter is FamilyTypeConverter
+    assert ninja_families.FamilySlug is FamilySlug
+    assert ninja_families.register_family_converter is register_family_converter

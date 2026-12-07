@@ -313,6 +313,30 @@ def prepared_body(
     return prepare_write(request, resource_type, body, instance=instance, using=using)
 
 
+def prepared_copy(
+    request, resource_type, body, *, instance: Resource | None, using: str
+):
+    """`body` as the type's ``prepare_write`` (`write_hooks`) returns it for
+    the write `request` makes over `instance` (``None`` for a create) on
+    `using`, as `create` and `update` run it: given a copy of `body` (a
+    shallow one, of a mapping; any other body as it is), its answer the
+    body validated and saved from there on (`prepared_body`, which clears
+    the write's `hook_state` first). Without a ``prepare_write``, `body`
+    itself. A front end that validates and saves the body itself (the DRF
+    family routes' view) calls it where `validate_write` calls `prepare`."""
+    prepare_write = write_hooks(resource_type).prepare_write
+    if prepare_write is not None and isinstance(body, Mapping):
+        body = dict(body)
+    return prepared_body(
+        request,
+        resource_type,
+        body,
+        instance=instance,
+        using=using,
+        prepare_write=prepare_write,
+    )
+
+
 def refuse_unserved(resource_type, method: str) -> None:
     """Refuse (`MethodNotAllowedError`, 405) a write by `method` when the
     type's ``TypeOptions.methods`` (`write_hooks`) are set and do not name
@@ -812,7 +836,7 @@ def _validated(
     what `create` and `update` run on the body they save, always. The
     type's ``prepare_write`` (`write_hooks`), if any, is given a copy of
     `body` (a shallow one, of a mapping) as `validate_write`'s `prepare`
-    (`prepared_body`, which clears the write's `hook_state` first).
+    (`prepared_copy`).
     Returns the body to save: the one validated."""
     # Imported here: scrud_django.core.resources imports this module.
     from scrud_django.core.resources import object_readable
@@ -824,18 +848,10 @@ def _validated(
             return object_readable(request, resource_type, stored, requirement)
 
     validated = [body]
-    prepare_write = write_hooks(resource_type).prepare_write
 
     def prepare(sent):
-        if prepare_write is not None and isinstance(sent, Mapping):
-            sent = dict(sent)
-        validated[0] = prepared_body(
-            request,
-            resource_type,
-            sent,
-            instance=stored,
-            using=using,
-            prepare_write=prepare_write,
+        validated[0] = prepared_copy(
+            request, resource_type, sent, instance=stored, using=using
         )
         return validated[0]
 
