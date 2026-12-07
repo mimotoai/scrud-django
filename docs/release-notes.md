@@ -332,7 +332,11 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (the rows a type's `list_rows` shows, `listed_rows`' step after
   `readable_queryset`) and `core.writes.prepared_copy` (the body as a
   type's `prepare_write` returns it), for a front end that lists or saves
-  itself, as the DRF family routes do.
+  itself, as the DRF family routes do; `core.urls.mounts_family_router`
+  (whether the API serving a request mounts a family router, false for
+  `api(families=False)`) and `core.families.collection_type_for_slug` (the
+  type a collection document of a slug describes in that API, `None` for a
+  family type it does not serve).
 
 * **Versioned APIs.** `scrud_django.ninja.api()` takes `label` (a version,
   identified by its label: a plain `str` (not a subclass) matching
@@ -581,15 +585,17 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
 
 ### Changed
 
-* **Every API serves two more built-in types, and its services catalog
-  lists family types.** `api()` serves `TypeFamily` and `TypeDefinition` (so
-  `type-families` and `type-definitions` are reserved slugs and appear in the
-  services catalog and the studio's type browser) unless `families=False`,
-  and the services catalog (shared by ninja and DRF, whose
-  `scrud_django.drf.urls` mounts `family_urls()`) lists, per request, the
-  stored types the requesting API serves through its families. A `ResourceType` row for a
-  family type has no code registration: tools that listed only registered
-  types now see these too.
+* **Every ninja `api()` and `scrud_django.drf.urls` serve two more built-in
+  types, and the services catalog lists family types.** They serve
+  `TypeFamily` and `TypeDefinition` (so `type-families` and
+  `type-definitions` are reserved slugs and appear in the services catalog
+  and the studio's type browser; ninja's `api(families=False)` leaves them
+  out, DRF's `scrud_django.drf.urls` has no such flag), and the services
+  catalog (shared by ninja and DRF, whose `scrud_django.drf.urls` mounts
+  `family_urls()`) lists, per request, the stored types the requesting API
+  serves through its families. A `ResourceType` row for a family type has no
+  code registration: tools that listed only registered types now see these
+  too.
 
 * **`govern` refuses a non-model.** `core.transitions.govern` refuses a
   `model` that is not a Django model class with a `TypeError`, before it
