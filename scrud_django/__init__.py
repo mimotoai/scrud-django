@@ -151,10 +151,14 @@ class ScrudServices:
         end with no family router) is left out, as above. The stored
         types are read per request, so a type defined is listed at once;
         a catalog asked for outside a request (a process's ETag of its
-        registered services) lists none and reads no database."""
+        registered services) lists none and reads no database, and so does
+        one of an API that mounts no family router
+        (`core.urls.mounts_family_router`: ``api(families=False)``)."""
         from scrud_django.core.families import database_guarded, served_family_types
-        from scrud_django.core.urls import type_reverse
+        from scrud_django.core.urls import mounts_family_router, type_reverse
 
+        if not mounts_family_router(request, label=label):
+            return
         for row in database_guarded(served_family_types, [], label=label):
             if row.type_uri in catalog:
                 continue

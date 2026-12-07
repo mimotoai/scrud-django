@@ -4,9 +4,13 @@ type does; every other path falls through to what the URLconf mounts after
 the API."""
 
 import json
+import logging
 import re
 
 import pytest
+from django.db import connection
+from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import NoReverseMatch, Resolver404, resolve, reverse
 
 from scrud_django import collection_type_uri_for
@@ -344,6 +348,75 @@ def test_families_false_serves_no_family_routes_and_no_family_types():
     assert public.TYPE_FAMILY_TYPE_URI not in served
 
 
+def family_reads(queries):
+    """The SQL of the captured `queries` that names the ``TypeFamily`` or
+    ``TypeDefinition`` type IRI: a lookup of the family types."""
+    return [
+        query["sql"]
+        for query in queries
+        if public.TYPE_FAMILY_TYPE_URI in query["sql"]
+        or public.TYPE_DEFINITION_TYPE_URI in query["sql"]
+    ]
+
+
+def errors_logged(caplog):
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "scrud_django.urls" and record.levelno >= logging.ERROR
+    ]
+
+
+#: `tests.family_off_urls` as the URLconf, beside `tests.family_urls`.
+OFF = override_settings(ROOT_URLCONF="tests.family_off_urls")
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_catalog_of_an_api_without_families_lists_none_and_logs_nothing(caplog):
+    """An API that mounts no family router (``families=False``) looks no
+    family type up for its catalog: none listed, no ERROR logged for a link
+    it cannot reverse, and no family read (as many queries with a family
+    type stored as without)."""
+    client = logged_in(THING)
+    with OFF:
+        assert client.get("/off/services/").status_code == 200
+        with CaptureQueriesContext(connection) as before:
+            assert client.get("/off/services/").status_code == 200
+    define(client)
+    assert THING in client.get("/api/services/").json()
+    with OFF:
+        with caplog.at_level(logging.ERROR, logger="scrud_django.urls"):
+            with CaptureQueriesContext(connection) as after:
+                response = client.get("/off/services/")
+    assert response.status_code == 200, response.content
+    assert THING not in response.json()
+    assert errors_logged(caplog) == []
+    assert family_reads(after.captured_queries) == []
+    assert len(after.captured_queries) == len(before.captured_queries)
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_collection_documents_of_an_api_without_families_404_a_family_type():
+    """A collection document of a family type answers only in an API that
+    serves it: 200 in the family API, 404 in one built with
+    ``families=False`` (whose code-declared types' documents still
+    answer)."""
+    client = logged_in(THING)
+    define(client)
+    documents = ("collections-json-schema", "collections-json-ld")
+    for document in documents:
+        response = client.get(f"/api/{document}/{SLUG}/")
+        assert response.status_code == 200, (document, response.content)
+    with OFF:
+        for document in documents:
+            response = client.get(f"/off/{document}/{SLUG}/")
+            assert response.status_code == 404, (document, response.content)
+            code = client.get(f"/off/{document}/json-schema/")
+            assert code.status_code == 200, (document, code.content)
+
+
 # --- versions --------------------------------------------------------------
 
 
@@ -378,6 +451,32 @@ def test_versions():
 
 
 @pytest.mark.django_db
+@VERSIONED_URLS
+def test_a_versions_catalog_without_families_lists_none(caplog):
+    """A version built with ``families=False`` (``fa3``) lists, links and
+    describes no family type, even one whose stored family names no
+    versions; a version with families (``fa1``) lists it."""
+    everywhere = "https://family-t6-fa3.test/types/"
+    client = logged_in(everywhere + "A")
+    family(client, everywhere, base="/fa1/")
+    store(everywhere + "A", "family-t6-fa3-a")
+    assert everywhere + "A" in client.get("/fa1/services/").json()
+    assert (
+        client.get("/fa1/collections-json-schema/family-t6-fa3-a/").status_code == 200
+    )
+    with caplog.at_level(logging.ERROR, logger="scrud_django.urls"):
+        response = client.get("/fa3/services/")
+        documents = [
+            client.get(f"/fa3/{document}/family-t6-fa3-a/").status_code
+            for document in ("collections-json-schema", "collections-json-ld")
+        ]
+    assert response.status_code == 200, response.content
+    assert everywhere + "A" not in response.json()
+    assert documents == [404, 404]
+    assert errors_logged(caplog) == []
+
+
+@pytest.mark.django_db
 @FAMILY_URLS
 def test_a_family_listing_versions_is_not_served_by_an_unversioned_api():
     limited = "https://family-t6-unv.test/types/"
@@ -387,6 +486,45 @@ def test_a_family_listing_versions_is_not_served_by_an_unversioned_api():
     assert client.get("/api/family-t6-unv-a/").status_code == 404
     with pytest.raises(Resolver404):
         resolve("/api/family-t6-unv-a/")
+
+
+COLLECTION_DOCUMENTS = ("collections-json-schema", "collections-json-ld")
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_collection_documents_of_a_family_type_the_api_does_not_serve_are_404():
+    """In an API that mounts a family router, a collection document answers
+    only for a family type that API serves: not for one whose family names
+    versions only (an unversioned API serves it not), nor for one whose
+    definition's ``served`` names another version alone."""
+    limited = "https://family-t6-unv-docs.test/types/"
+    client = logged_in(limited + "A", PREFIX + "Elsewhere")
+    family(client, limited, versions=["fa1"])
+    store(limited + "A", "family-t6-unv-docs-a")
+    define(
+        client,
+        type_uri=PREFIX + "Elsewhere",
+        slug="family-t6-elsewhere",
+        served={"fa1": "latest"},
+    )
+    for slug in ("family-t6-unv-docs-a", "family-t6-elsewhere"):
+        for document in COLLECTION_DOCUMENTS:
+            response = client.get(f"/api/{document}/{slug}/")
+            assert response.status_code == 404, (slug, document, response.content)
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_collection_documents_of_a_type_row_with_no_definition_are_404():
+    """A type row stored under a family's prefix with no ``TypeDefinition``
+    is served by no family router (R10, `served_family_type`), so the family
+    API describes no collection of it either."""
+    store_bare(PREFIX + "BareDocs", "family-t6-bare-docs")
+    client = logged_in(PREFIX + "BareDocs")
+    for document in COLLECTION_DOCUMENTS:
+        response = client.get(f"/api/{document}/family-t6-bare-docs/")
+        assert response.status_code == 404, (document, response.content)
 
 
 # --- OpenAPI ---------------------------------------------------------------

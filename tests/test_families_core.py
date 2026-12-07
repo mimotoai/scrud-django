@@ -1,5 +1,7 @@
 """Families in code (`type_family`) and the family lookups of the core."""
 
+from types import SimpleNamespace
+
 import pytest
 from safetydance_django.test import *  # noqa: F403, F401
 
@@ -30,6 +32,19 @@ OTHER = "https://fam-core-other.test/ns#"
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
     isolate_code_families(monkeypatch)
+
+
+def note_family_apis(monkeypatch, *labels):
+    """Note an API serving each of the version `labels` (``None``:
+    unversioned) as mounting a family router (`core.urls.note_family_api`),
+    forgotten after the test: a lookup without a request looks a family
+    type up only for a label some such API serves."""
+    from scrud_django.core import urls as core_urls
+
+    for label in labels:
+        monkeypatch.setitem(
+            core_urls._family_apis, f"fam-core-{label or 'unversioned'}", label
+        )
 
 
 @pytest.mark.parametrize(
@@ -88,7 +103,8 @@ def test_type_options_falls_back_to_the_family_in_a_version_and_unversioned():
 
 
 @pytest.mark.django_db
-def test_slug_lookups_fall_back_to_the_stored_row_under_a_family():
+def test_slug_lookups_fall_back_to_the_stored_row_under_a_family(monkeypatch):
+    note_family_apis(monkeypatch, "v1", None)
     options = TypeOptions(content_filter=True)
     public.type_family(PREFIX, options=options)
     iri = PREFIX + "fam-core-thing"
@@ -221,6 +237,14 @@ def test_serving_family_type_reads_the_serving_versions_family_type(monkeypatch)
     store_defined_type(
         iri, "fc-serving", {"type": "object"}, {"@context": {}}, served={"v1": "latest"}
     )
+    from scrud_django.core import urls as core_urls
+
+    # No API mounts a family router (the process's noted ones set aside):
+    # nothing is looked up.
+    monkeypatch.setattr(core_urls, "_family_apis", {})
+    with serving_as("v1"):
+        assert families.serving_family_type("fc-serving") is None
+    note_family_apis(monkeypatch, "v1", "v2", None)
     assert families.serving_family_type("fc-serving") is None
     with serving_as("v1"):
         assert families.serving_family_type("fc-serving").type_uri == iri
@@ -234,6 +258,35 @@ def test_serving_family_type_reads_the_serving_versions_family_type(monkeypatch)
     monkeypatch.setattr(families, "served_family_type", broken)
     with serving_as("v1"):
         assert families.serving_family_type("fc-serving") is None
+
+
+@pytest.mark.django_db
+def test_mounts_family_router_by_request_and_label(django_assert_num_queries):
+    """Whether the API serving a request mounts a family router: by the API
+    a request was resolved in, else by the version label alone; it reads
+    no database."""
+    from django.test import RequestFactory
+    from django.urls import resolve
+
+    from scrud_django.core.urls import mounts_family_router
+
+    from . import family_off_urls, family_urls  # noqa: F401 (note both APIs)
+
+    def resolved(path, urlconf):
+        request = RequestFactory().get(path)
+        request.resolver_match = resolve(path, urlconf=urlconf)
+        return request
+
+    off = resolved("/off/services/", "tests.family_off_urls")
+    on = resolved("/api/services/", "tests.family_urls")
+    unresolved = RequestFactory().get("/elsewhere/")
+    with django_assert_num_queries(0):
+        assert mounts_family_router(off, label=None) is False
+        assert mounts_family_router(on, label=None) is True
+        # No API serves it: by label, as without a request.
+        assert mounts_family_router(unresolved, label=None) is True
+        assert mounts_family_router(label=None) is True
+        assert mounts_family_router(label="fam-core-no-such-label") is False
 
 
 @pytest.mark.django_db
@@ -344,3 +397,114 @@ def test_a_method_not_allowed_error_keeps_the_class_answer_headers_unshared():
     assert refused.answer_headers == {"Allow": "GET, OPTIONS, HEAD"}
     assert ScrudException.answer_headers == {}
     assert MethodNotAllowedError("PUT").answer_headers == {}
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tests.family_urls")
+def test_family_type_memo_decides_a_type_once():
+    """Inside `family_type_memo`, a stored family's type is decided once:
+    two links cost the queries of one; outside it each link decides."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from scrud_django.core.urls import family_type_memo, type_reverse
+    from scrud_django.registration import get_resource_type_for_iri
+
+    from .test_family_router import family, logged_in
+
+    iri = "https://fam-core-memo.test/types/Thing"
+    client = logged_in(iri)
+    family(client, "https://fam-core-memo.test/types/")
+    store_defined_type(iri, "fc-memo", {"type": "object"}, {"@context": {}})
+    resource_type = get_resource_type_for_iri(iri)
+
+    def cost(calls, scoped):
+        def run():
+            for _ in range(calls):
+                type_reverse(resource_type, "detail", key="1")
+
+        with CaptureQueriesContext(connection) as queries:
+            if scoped:
+                with family_type_memo():
+                    run()
+            else:
+                run()
+        return len(queries.captured_queries)
+
+    assert cost(2, scoped=True) == cost(1, scoped=True)
+    assert cost(2, scoped=False) > cost(1, scoped=False)
+
+
+class _Request:
+    """A request resolved in the URL namespace `namespace`."""
+
+    def __init__(self, namespace):
+        self.resolver_match = SimpleNamespace(namespace=namespace)
+
+
+@pytest.mark.django_db
+def test_collection_type_for_slug_decides_each_kind_of_row(monkeypatch):
+    from scrud_django import registration
+    from scrud_django.core import urls as core_urls
+
+    isolate_representations(monkeypatch)
+    # Two APIs (`fcts-on`: version v1, `fcts-v2`: version v2) mount a family
+    # router, `fcts-off` none; set aside after the test.
+    monkeypatch.setattr(core_urls, "_family_apis", {"fcts-on": "v1", "fcts-v2": "v2"})
+    monkeypatch.setattr(
+        core_urls,
+        "_api_routes",
+        {name: {} for name in ("fcts-on", "fcts-v2", "fcts-off")},
+    )
+    on, v2, off = _Request("fcts-on"), _Request("fcts-v2"), _Request("fcts-off")
+    public.type_family(PREFIX)
+
+    def found(slug, request, label=None):
+        with serving_as(label):
+            row = families.collection_type_for_slug(slug, request=request)
+        return None if row is None else row.slug
+
+    # (Rows of the unversioned API; a version reads only what it registered.)
+    # A type code declared, even under a family's prefix: its row.
+    claimed = PREFIX + "fcts-code"
+    store_defined_type(claimed, "fcts-code", {"type": "object"}, {"@context": {}})
+    registration.json_resource_type_spec(
+        claimed, "fcts-code", schema_func=lambda: {"type": "object"}
+    ).register()
+    assert found("fcts-code", on) == "fcts-code"
+    assert found("fcts-code", off) == "fcts-code"
+    # A stored row under no family: its row, in any API.
+    store_type(
+        "https://fam-core-none.test/Plain",
+        "fcts-plain",
+        1,
+        {"type": "object"},
+        {"@context": {}},
+        using="default",
+    )
+    assert found("fcts-plain", on) == "fcts-plain"
+    assert found("fcts-plain", off) == "fcts-plain"
+    # A family type the serving API serves: its row.
+    store_defined_type(
+        PREFIX + "fcts-v1only",
+        "fcts-v1only",
+        {"type": "object"},
+        {"@context": {}},
+        served={"v1": "latest"},
+    )
+    assert found("fcts-v1only", on, label="v1") == "fcts-v1only"
+    # One it does not serve (the family type is limited to another version).
+    assert found("fcts-v1only", v2, label="v2") is None
+    # A bare row under the family's prefix, with no definition.
+    store_type(
+        PREFIX + "fcts-bare",
+        "fcts-bare",
+        1,
+        {"type": "object"},
+        {"@context": {}},
+        using="default",
+    )
+    assert found("fcts-bare", on) is None
+    # An API that mounts no family router looks up no family type.
+    assert found("fcts-v1only", off, label="v1") is None
+    assert found("no-such-slug-fcts", on, label="v1") is None

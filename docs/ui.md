@@ -906,8 +906,14 @@ one ETag, so a cache must not keep either; the ETag stays, and the client sends
 it as `If-Match`). The headers apply to the UI's pages (the JSON API reads none
 of them). A page sends no `Link` header (the API's answers carry the schema and
 context links), and `OPTIONS` on a page or a studio endpoint is a 405 with
-`Allow`. An error is the same status the API answers (401, 403, 404, ...) with
-a `text/html` notice, and never includes stored resource content: a refused 400
+`Allow`. Every 405 of a page names the methods the page answers, not the API
+route's (which names `OPTIONS`, that a page refuses): a list page's `GET`
+and `HEAD` (when its type's list serves `GET` or `POST`: a creator gets the
+page, with no rows) and `POST` (when it serves `POST`), an item page's `GET`
+and `HEAD` (when it serves `GET`), `PUT` and `DELETE` (each when it serves
+it), and a computed type's page `GET` and `HEAD` (an empty `Allow` when the
+page answers none). An error is
+the same status the API answers (401, 403, 404, ...) with a `text/html` notice, and never includes stored resource content: a refused 400
 or 403 PUT may echo the body the user submitted as the edit form, and a 412 adds
 a frame that reloads the current state with the viewer's rights (see Refused
 writes, above). A success whose HTML fails to render is answered with a 500 and

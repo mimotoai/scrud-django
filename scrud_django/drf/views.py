@@ -1,3 +1,4 @@
+from django.http import Http404
 from django.utils.cache import patch_vary_headers
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets
@@ -18,6 +19,7 @@ from scrud_django.core.collections import (  # noqa: F401 (moved from here)
     collection_schema,
     embedded_schema,
 )
+from scrud_django.core.families import collection_type_for_slug
 from scrud_django.core.writes import JsonValidator
 from scrud_django.drf.filters import ResourceContentFilter, ResourceRbacFilter
 from scrud_django.drf.mixins import (
@@ -27,7 +29,6 @@ from scrud_django.drf.mixins import (
     gate_uniform_errors,
 )
 from scrud_django.drf.renderers import JSONLDRenderer, SchemaJSONRenderer
-from scrud_django.registration import get_resource_type_for
 
 
 class DocumentMediaTypeMixin:
@@ -161,6 +162,17 @@ class JsonLdViewSet(DocumentResourceViewSet):
     document_renderer_class = JSONLDRenderer
 
 
+def _collection_type(slug, request):
+    """The type a collection document of `slug` describes in the API serving
+    `request` (`core.families.collection_type_for_slug`: never a family
+    type that API does not serve); ``Http404`` for none, with the message
+    ``get_resource_type_for`` gives."""
+    found = collection_type_for_slug(slug, request=request)
+    if found is None:
+        raise Http404("No ResourceType matches the given query.")
+    return found
+
+
 class ResourceCollectionSchemaView(ScrudErrorsMixin, DocumentMediaTypeMixin, APIView):
     """The JSON Schema of a resource type's list body (the list's
     ``describedby``): the page envelope of `StandardResultsSetPagination`,
@@ -172,7 +184,7 @@ class ResourceCollectionSchemaView(ScrudErrorsMixin, DocumentMediaTypeMixin, API
     document_renderer_class = SchemaJSONRenderer
 
     def get(self, request, slug: str):
-        return Response(collection_schema(get_resource_type_for(slug)))
+        return Response(collection_schema(_collection_type(slug, request)))
 
 
 class ResourceCollectionContextView(ScrudErrorsMixin, DocumentMediaTypeMixin, APIView):
@@ -185,7 +197,7 @@ class ResourceCollectionContextView(ScrudErrorsMixin, DocumentMediaTypeMixin, AP
     document_renderer_class = JSONLDRenderer
 
     def get(self, request, slug: str):
-        return Response(collection_context(get_resource_type_for(slug)))
+        return Response(collection_context(_collection_type(slug, request)))
 
 
 def services_etag(view, request, *args, **kwargs):

@@ -2,8 +2,12 @@
 the API version the UI binds to, authorized by the core; an embed of a family
 route renders that resource; a version that does not serve the type is a 404."""
 
+import logging
+
 import pytest
+from django.db import connection
 from django.test import RequestFactory, override_settings
+from django.test.utils import CaptureQueriesContext
 
 from scrud_django import collection_type_uri_for
 from scrud_django import families as public
@@ -16,12 +20,15 @@ from .test_family_router import (
     PREFIX,
     THING,
     define,
+    errors_logged,
+    family_reads,
     logged_in,
 )
 
 SLUG = "family-t8-thing"
 FAMILY_URLS = pytest.mark.urls("tests.family_urls")
 VERSIONED_UI = pytest.mark.urls("tests.family_ui_versioned_urls")
+OFF_UI = pytest.mark.urls("tests.family_ui_off_urls")
 
 
 @pytest.fixture(autouse=True)
@@ -278,6 +285,27 @@ def test_the_bound_version_serves_the_type_page_and_links_within_it():
     pk = item.rstrip("/").rsplit("/", 1)[1]
     assert f"/{SLUG}/{pk}/".encode() in page.content
     assert b"/fui1/" not in page.content
+
+
+@pytest.mark.django_db
+@OFF_UI
+def test_the_ui_bound_to_an_api_without_families_reads_no_family(caplog):
+    """The UI bound to a version built with ``families=False`` (``fuo1``)
+    looks no family type up: the page of a type a family serves everywhere
+    is a 404, with no ERROR logged for a link it cannot reverse and no
+    family read; bound to the version beside it (``fuo2``), it renders."""
+    client = logged_in(THING)
+    define(client, base="/fuo2/", slug=SLUG)
+    with override_settings(SCRUD_UI={"API_VERSION": "fuo1"}):
+        with caplog.at_level(logging.ERROR, logger="scrud_django.urls"):
+            with CaptureQueriesContext(connection) as queries:
+                page = client.get(f"/{SLUG}/")
+    assert page.status_code == 404, page.content
+    assert errors_logged(caplog) == []
+    assert family_reads(queries.captured_queries) == []
+    with override_settings(SCRUD_UI={"API_VERSION": "fuo2"}):
+        page = client.get(f"/{SLUG}/")
+    assert page.status_code == 200, page.content
 
 
 @pytest.mark.django_db
@@ -556,7 +584,7 @@ def test_a_fault_of_the_list_check_is_not_a_withheld_page(monkeypatch):
 
 @pytest.mark.django_db
 @FAMILY_URLS
-def test_the_405_of_a_list_page_keeps_the_cores_allow():
+def test_the_405_of_a_list_page_names_the_pages_methods():
     from scrud_django.core.types import TypeOptions
 
     prefix = "https://family-t8-put-allow.test/types/"
@@ -570,12 +598,46 @@ def test_the_405_of_a_list_page_keeps_the_cores_allow():
     page = client.get("/family-t8-put-allow/")
     assert api.status_code == page.status_code == 405
     assert api.headers["Allow"] == "OPTIONS"
-    assert page.headers["Allow"] == "OPTIONS", page.headers
+    assert page.headers["Allow"] == ""
 
 
 @pytest.mark.django_db
 @FAMILY_URLS
-def test_the_405_of_an_item_page_that_serves_no_get_keeps_the_cores_allow():
+def test_the_405s_of_a_list_page_that_answers_no_method_agree():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-no-method.test/types/"
+    public.type_family(
+        prefix,
+        options=TypeOptions(methods=frozenset({"PUT", "DELETE", "OPTIONS"})),
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-no-method")
+    path = "/family-t8-no-method/"
+    answers = [client.get(path), client.options(path), client.put(path)]
+    assert [a.status_code for a in answers] == [405, 405, 405]
+    assert [a.headers["Allow"] for a in answers] == ["", "", ""]
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405_of_a_list_page_that_serves_post_names_get_head_and_post():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-post-only.test/types/"
+    public.type_family(
+        prefix, options=TypeOptions(methods=frozenset({"POST", "OPTIONS"}))
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-post-only")
+    page = client.options("/family-t8-post-only/")
+    assert page.status_code == 405
+    assert page.headers["Allow"] == "GET, HEAD, POST"
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405s_of_an_item_page_that_serves_no_get_agree():
     from scrud_django.core.types import TypeOptions
 
     prefix = "https://family-t8-item-allow.test/types/"
@@ -592,4 +654,76 @@ def test_the_405_of_an_item_page_that_serves_no_get_keeps_the_cores_allow():
     page = client.get(f"/{slug}/{pk}/")
     assert api.status_code == page.status_code == 405, page.content
     assert "GET" not in api.headers["Allow"]
-    assert page.headers["Allow"] == api.headers["Allow"], page.headers
+    options = client.options(f"/{slug}/{pk}/")
+    assert options.status_code == 405
+    assert page.headers["Allow"] == options.headers["Allow"] == "PUT, DELETE"
+
+
+STORED_PREFIX = "https://family-t8-stored.test/types/"
+
+
+def _rows(client, count, slug):
+    for number in range(count):
+        created(client, slug=slug, name=f"row {number}")
+
+
+def _queries_of(action) -> int:
+    with CaptureQueriesContext(connection) as queries:
+        action()
+    return len(queries.captured_queries)
+
+
+def _ui_list_cost(client, slug, rows) -> int:
+    _rows(client, rows, slug)
+    client.get(f"/{slug}/")  # warm the process caches
+    return _queries_of(lambda: assert_ok(client.get(f"/{slug}/")))
+
+
+def assert_ok(response):
+    assert response.status_code == 200, response.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_ui_list_page_of_a_stored_familys_type_costs_the_same_for_2_and_12_rows():
+    """The page decides once whether its type is a family's, not once per
+    row (`family_type_memo`): the queries do not grow with the rows."""
+    type_uri = STORED_PREFIX + "Thing"
+    client = logged_in(type_uri)
+    response = client.post(
+        "/api/type-families/", dict(prefix=STORED_PREFIX), format="json"
+    )
+    assert response.status_code == 201, response.content
+    define(client, type_uri=type_uri, slug="family-t8-stored")
+    few = _ui_list_cost(client, "family-t8-stored", 2)
+    many = _ui_list_cost(client, "family-t8-stored", 10)
+    assert few == many
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_ui_list_page_of_a_code_familys_type_costs_the_same_for_2_and_12_rows():
+    client = logged_in(THING)
+    define(client, slug=SLUG)
+    few = _ui_list_cost(client, SLUG, 2)
+    many = _ui_list_cost(client, SLUG, 10)
+    assert few == many
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_an_embed_of_a_stored_familys_list_costs_the_same_for_2_and_12_rows():
+    type_uri = STORED_PREFIX + "Thing"
+    client = logged_in(type_uri)
+    client.post("/api/type-families/", dict(prefix=STORED_PREFIX), format="json")
+    slug = "family-t8-stored"
+    define(client, type_uri=type_uri, slug=slug)
+    request = RequestFactory().get("/x/")
+    request.user = _user_of(client)
+
+    def embed_cost(rows):
+        _rows(client, rows, slug)
+        str(embed_for(request)(f"/api/{slug}/"))  # warm the process caches
+        return _queries_of(lambda: str(embed_for(request)(f"/api/{slug}/")))
+
+    assert embed_cost(2) == embed_cost(10)

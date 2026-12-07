@@ -71,7 +71,7 @@ from scrud_django.core.requirements import (
     require_stored_contexts,
 )
 from scrud_django.core.types import type_options
-from scrud_django.core.urls import type_reverse
+from scrud_django.core.urls import family_type_memo, type_reverse
 from scrud_django.exceptions import ContentFilterError
 from scrud_django.headers import get_link_header_for
 from scrud_django.models import Resource, ResourceContext
@@ -603,15 +603,16 @@ def list_body(request, resource_type, page: ListPage) -> dict:
     """The body of the list `request` asked for whose page is `page`, as the
     DRF list route answers it: ``count``, ``page_count``, the ``next`` and
     ``previous`` pages' URLs (`page_url`, ``None`` at either end) and the
-    page's envelopes (`resource_envelope`) as ``content``."""
+    page's envelopes (`resource_envelope`) as ``content``, deciding once
+    whether the type is a family's (`family_type_memo`)."""
+    with family_type_memo():
+        content = [resource_envelope(request, resource_type, obj) for obj in page.items]
     return {
         "count": page.count,
         "page_count": page.page_count,
         "next": page_url(request, page.number + 1) if page.has_next else None,
         "previous": page_url(request, page.number - 1) if page.has_previous else None,
-        "content": [
-            resource_envelope(request, resource_type, obj) for obj in page.items
-        ],
+        "content": content,
     }
 
 

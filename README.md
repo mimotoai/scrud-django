@@ -761,8 +761,12 @@ defines one type: its `type_uri`, `slug`, `schema` (JSON Schema) and `context`
 resources (grants, conditional requests, search, the UI and the outbox apply),
 and every ninja `api()` serves them, as it serves `WorkflowPolicy`.
 `api(..., families=False)` leaves out the two built-in types and the family
-router; `families=True` is the default, and `api(based_on=...)` carries the
-base's choice.
+router, and that API serves, lists and looks up no family type: its services
+catalog lists none, its collection documents answer 404 for one, and the UI
+bound to it serves none of their pages (each decided per request or per bound
+API; a lookup made without a request, by version label alone, cannot tell two
+unversioned APIs apart); `families=True` is the default, and
+`api(based_on=...)` carries the base's choice.
 
 ```python
 from scrud_django.core.types import TypeOptions
@@ -842,7 +846,8 @@ catalog lists the family types the requesting API serves. The UI serves a
 family type's pages in the version it is bound to, and embeds work on family
 routes; the collection documents its list links to
 (`collections-json-schema/<slug>/`, `collections-json-ld/<slug>/`) answer in
-every API that serves it, versions included. In a describe-mode hypermedia document a family route names no schema
+every API that serves it, versions included, and 404 in any other (one built
+with `families=False`, or a version that does not serve it). In a describe-mode hypermedia document a family route names no schema
 or context link, as no type is known without a request (`docs/follow-ups.md`,
 `family-describe-links`).
 
@@ -880,6 +885,11 @@ and one who may PUT a `TypeFamily` decides which APIs serve it; treat
 `http://api.openteams.com/json-ld/TypeFamily` and
 `http://api.openteams.com/json-ld/TypeDefinition` as administrative grants. The
 grants a new type's resources need are the ordinary ones, on the type's IRI.
+
+A schema change through a `TypeDefinition` is checked against every stored
+resource of the type, and its refusal names how many fail and up to 5 of their
+keys, whatever the writer may read: a writer of definitions learns that much
+of resources they may not read (definition writes being administrative).
 
 `manage.py check --database default` warns (`scrud_django.W012`) where a type
 IRI that code claims falls under the prefix of a stored family, naming both:
