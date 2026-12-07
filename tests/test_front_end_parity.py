@@ -3521,3 +3521,747 @@ def test_a_csrf_refusal_comes_before_a_versions_405_alike(method):
     assert drf.status == 403, drf
     assert "CSRF Failed" in drf.body, drf
     assert drf == ninja
+
+
+# A type defined through the API (a family type), served by each front end's
+# family routes: its row and definition stored (`store_defined_type`) under a
+# family declared in code, before the runs and outside them, as `serve_both`
+# registers the code types.
+
+FAMILY_PREFIX = "https://family-parity.test/types/"
+FAMILY_URI = FAMILY_PREFIX + "Thing"
+FAMILY_LIST_URI = collection_type_uri_for(FAMILY_URI)
+FAMILY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "rbac_context": {"type": "string"},
+        "name": {"type": "string"},
+    },
+}
+FAMILY_CONTEXT = {"@context": {"name": "https://family-parity.test/terms/name"}}
+FAMILY = ItemType(
+    "family-parity-thing",
+    FAMILY_URI,
+    lambda context: {"name": "x", "rbac_context": context},
+    lambda context: {"name": "y", "rbac_context": context},
+)
+FAMILY_LIST = "{mount}" + f"{FAMILY.slug}/"
+FAMILY_GRANTS = {
+    f"http.{method}": [FAMILY_URI, FAMILY_LIST_URI]
+    for method in ("GET", "POST", "PUT", "DELETE")
+}
+
+
+@pytest.fixture
+def family_type(monkeypatch):
+    """`FAMILY`'s type, served by the family routes of both front ends: its
+    family declared in code (forgotten after the test), its row and
+    definition stored in the test's transaction."""
+    from scrud_django import families
+
+    from .fixtures import isolate_code_families, store_defined_type
+
+    isolate_code_families(monkeypatch)
+    families.type_family(FAMILY_PREFIX)
+    serve_both()
+    return store_defined_type(FAMILY_URI, FAMILY.slug, FAMILY_SCHEMA, FAMILY_CONTEXT)
+
+
+def _family_listing(client):
+    """Two of `FAMILY`'s resources in "a" (``f0``, ``f1``), with keys of
+    their own (a list's ETag hashes them), and a user granted every method
+    on the type and its list in "a"."""
+    keys = {}
+    for index in range(2):
+        stored = store(
+            FAMILY.slug, LIST_KEYS, {"name": f"f{index}", "rbac_context": "a"}
+        )
+        keys[f"f{index}"] = stored.pk
+    _user(client, (FAMILY_GRANTS, "a"))
+    return keys
+
+
+FAMILY_CASES = [
+    (Case("family-list", "GET", FAMILY_LIST, _family_listing), 200),
+    (Case("family-list-head", "HEAD", FAMILY_LIST, _family_listing), 200),
+    (Case("family-list-options", "OPTIONS", FAMILY_LIST, _family_listing), 204),
+    (
+        Case(
+            "family-create",
+            "POST",
+            FAMILY_LIST,
+            FAMILY.setup(FAMILY_GRANTS),
+            body=FAMILY.body("a"),
+        ),
+        201,
+    ),
+    (Case("family-get", "GET", FAMILY.path(), FAMILY.setup(FAMILY_GRANTS)), 200),
+    (Case("family-head", "HEAD", FAMILY.path(), FAMILY.setup(FAMILY_GRANTS)), 200),
+    (
+        Case("family-options", "OPTIONS", FAMILY.path(), FAMILY.setup(FAMILY_GRANTS)),
+        204,
+    ),
+    (
+        Case(
+            "family-put",
+            "PUT",
+            FAMILY.path(),
+            FAMILY.setup(FAMILY_GRANTS),
+            body=FAMILY.body("a"),
+            headers=_etag("item"),
+        ),
+        200,
+    ),
+    (
+        Case(
+            "family-delete",
+            "DELETE",
+            FAMILY.path(),
+            FAMILY.setup(FAMILY_GRANTS),
+            headers=_etag("item"),
+        ),
+        204,
+    ),
+    (
+        Case(
+            "family-get-missing",
+            "GET",
+            FAMILY.path("999999999"),
+            FAMILY.setup(FAMILY_GRANTS),
+        ),
+        404,
+    ),
+    (Case("family-get-no-roles", "GET", FAMILY.path(), FAMILY.setup()), 403),
+    (Case("family-list-no-roles", "GET", FAMILY_LIST, FAMILY.setup()), 403),
+    (
+        Case("family-get-anonymous", "GET", FAMILY.path(), FAMILY.setup(login=False)),
+        401,
+    ),
+    (
+        Case(
+            "family-create-anonymous",
+            "POST",
+            FAMILY_LIST,
+            FAMILY.setup(login=False),
+            body=FAMILY.body("a"),
+        ),
+        401,
+    ),
+    (
+        Case(
+            "family-get-xml",
+            "GET",
+            FAMILY.path(),
+            FAMILY.setup(FAMILY_GRANTS),
+            headers=XML,
+        ),
+        406,
+    ),
+    # The collection documents of a family type each front end's API serves.
+    *(
+        (
+            Case(
+                f"family-{document}",
+                "GET",
+                "{mount}" + f"{document}/{FAMILY.slug}/",
+                FAMILY.setup(),
+            ),
+            200,
+        )
+        for document in ("collections-json-schema", "collections-json-ld")
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [pytest.param(case, status, id=case.id) for case, status in FAMILY_CASES],
+)
+def test_family_routes_answer_alike(case, status, family_type):
+    for mount in MOUNTS.values():
+        for path in (f"{mount}{FAMILY.slug}/", f"{mount}{FAMILY.slug}/1/"):
+            assert resolve(path).url_name.startswith("family-"), path
+    drf, ninja = parity(case)
+
+    assert drf.status == status, drf
+    assert drf == ninja
+
+
+# A code family setting every `TypeOptions` field a family may (a code
+# family's options may not have a ``compute``): its types' answers, refusals
+# included, are the same on both front ends' family routes. Two families,
+# alike but for ``methods``: `HOOKED` serves no DELETE, `READ_ONLY` serves
+# GET, HEAD and OPTIONS alone.
+
+HOOKED_PREFIX = "https://family-hooked.test/types/"
+READ_ONLY_PREFIX = "https://family-read-only.test/types/"
+UNSERVED_PREFIX = "https://family-unserved.test/types/"
+GET_ONLY_PREFIX = "https://family-get-only.test/types/"
+HEAD_POST_PREFIX = "https://family-head-post.test/types/"
+HOOKED_URI = HOOKED_PREFIX + "Thing"
+READ_ONLY_URI = READ_ONLY_PREFIX + "Thing"
+UNSERVED_URI = UNSERVED_PREFIX + "Thing"
+GET_ONLY_URI = GET_ONLY_PREFIX + "Thing"
+HEAD_POST_URI = HEAD_POST_PREFIX + "Thing"
+
+
+def _hooked_content(context, name="x"):
+    return {"name": name, "secret": "s", "rbac_context": context}
+
+
+HOOKED = ItemType(
+    "family-hooked-thing",
+    HOOKED_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
+READ_ONLY = ItemType(
+    "family-read-only-thing",
+    READ_ONLY_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
+UNSERVED = ItemType(
+    "family-unserved-thing",
+    UNSERVED_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
+GET_ONLY = ItemType(
+    "family-get-only-thing",
+    GET_ONLY_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
+HEAD_POST = ItemType(
+    "family-head-post-thing",
+    HEAD_POST_URI,
+    _hooked_content,
+    lambda context: {"name": "y", "secret": "t", "rbac_context": context},
+)
+
+
+def _grants(type_uri):
+    list_uri = collection_type_uri_for(type_uri)
+    return {
+        f"http.{method}": [type_uri, list_uri]
+        for method in ("GET", "POST", "PUT", "DELETE")
+    }
+
+
+HOOKED_GRANTS = _grants(HOOKED_URI)
+READ_ONLY_GRANTS = _grants(READ_ONLY_URI)
+UNSERVED_GRANTS = _grants(UNSERVED_URI)
+GET_ONLY_GRANTS = _grants(GET_ONLY_URI)
+HEAD_POST_GRANTS = _grants(HEAD_POST_URI)
+
+
+def _refuses_forbidden(request, resource_type, body, context):
+    """``checks``: a write of a resource named ``forbidden`` is refused."""
+    return not (isinstance(body, dict) and body.get("name") == "forbidden")
+
+
+def _hides_hidden(request, resource_type, obj):
+    """``object_checks``: a resource named ``hidden`` is not readable."""
+    return obj.get("name") != "hidden"
+
+
+def _prepared(request, resource_type, body, *, instance, using):
+    """``prepare_write``: another body than the one given (the core's
+    contract: a copy in, the body validated and saved out)."""
+    if not isinstance(body, dict):
+        return body
+    return {**body, "prepared": "create" if instance is None else "update"}
+
+
+def _around(request, resource_type, save, *, instance, using):
+    return save()
+
+
+def _answered(request, resource_type, saved, *, created, using):
+    """``after_write``: the answer is the saved content, marked."""
+    from scrud_django.core.authz import content_of
+
+    return {**content_of(saved), "answered": "create" if created else "update"}
+
+
+def _destroy_hook(request, resource_type, instance, *, using):
+    return None
+
+
+def _unlisted_rows(request, resource_type, queryset, *, html):
+    """``list_rows``: a resource named ``unlisted`` is not listed."""
+    return queryset.exclude(content__name="unlisted")
+
+
+def _redacted(request, resource_type, obj):
+    """``read_view``: the content without its ``secret``, its own ETag."""
+    content = {key: value for key, value in obj.content.items() if key != "secret"}
+    return {**content, "redacted": True}, f"{obj.etag}r"
+
+
+def _hooked_options(methods):
+    from scrud_django.core.types import CORE_AUTHORIZATION, TypeOptions
+
+    return TypeOptions(
+        checks=[_refuses_forbidden],
+        object_checks=[_hides_hidden],
+        content_filter=True,
+        prepare_write=_prepared,
+        around_save=_around,
+        after_write=_answered,
+        before_destroy=_destroy_hook,
+        after_destroy=_destroy_hook,
+        methods=frozenset(methods),
+        list_rows=_unlisted_rows,
+        read_view=_redacted,
+        ui_authorization=CORE_AUTHORIZATION,
+    )
+
+
+def test_the_hooked_families_set_every_field_a_family_may():
+    from scrud_django.core.types import TypeOptions
+
+    options = _hooked_options({"GET"})
+    unset = [
+        f.name
+        for f in dataclasses.fields(TypeOptions)
+        if getattr(options, f.name) == f.default
+    ]
+    assert unset == ["compute"]
+
+
+@pytest.fixture
+def hooked_family_types(monkeypatch):
+    """The types of `HOOKED`, `READ_ONLY`, `UNSERVED`, `GET_ONLY` and
+    `HEAD_POST`, each under a code family whose options set every field
+    (`_hooked_options`), served by both front ends' family routes."""
+    from scrud_django import families
+
+    from .fixtures import isolate_code_families, store_defined_type
+
+    isolate_code_families(monkeypatch)
+    families.type_family(
+        HOOKED_PREFIX,
+        options=_hooked_options({"GET", "HEAD", "OPTIONS", "POST", "PUT"}),
+    )
+    families.type_family(
+        READ_ONLY_PREFIX, options=_hooked_options({"GET", "HEAD", "OPTIONS"})
+    )
+    families.type_family(UNSERVED_PREFIX, options=_hooked_options({"POST", "OPTIONS"}))
+    families.type_family(GET_ONLY_PREFIX, options=_hooked_options({"GET"}))
+    families.type_family(
+        HEAD_POST_PREFIX, options=_hooked_options({"HEAD", "POST", "OPTIONS"})
+    )
+    serve_both()
+    for item_type in (HOOKED, READ_ONLY, UNSERVED, GET_ONLY, HEAD_POST):
+        store_defined_type(item_type.iri, item_type.slug, FAMILY_SCHEMA, FAMILY_CONTEXT)
+
+
+def _hooked_listing(item_type, grants):
+    """Resources named ``a``, ``b``, ``hidden`` (its object check refuses
+    it) and ``unlisted`` (its ``list_rows`` leaves it out) in "a", with keys
+    of their own, and a user granted every method in "a"."""
+
+    def setup(client):
+        keys = {}
+        for name in ("a", "b", "hidden", "unlisted"):
+            keys[name] = store(item_type.slug, LIST_KEYS, _hooked_content("a", name)).pk
+        _user(client, (grants, "a"))
+        return keys
+
+    return setup
+
+
+def _hooked_item(item_type, grants=None, name="x"):
+    """A resource named `name` in "a" (``item``), and a user holding
+    `grants` in "a" (none: no roles)."""
+
+    def setup(client):
+        item = item_type.store("a", name=name)
+        _user(client, *([(grants, "a")] if grants else []))
+        return {"item": item.pk}
+
+    return setup
+
+
+def _read_etag(name):
+    """`If-None-Match` with the ETag the ``read_view`` gives `name`."""
+
+    def headers(keys):
+        etag = Resource.objects.get(pk=keys[name]).etag
+        return {"If-None-Match": quote_etag(f"{etag}r")}
+
+    return headers
+
+
+HOOKED_LIST = "{mount}" + f"{HOOKED.slug}/"
+READ_ONLY_LIST = "{mount}" + f"{READ_ONLY.slug}/"
+HOOKED_SETUP = _hooked_item(HOOKED, HOOKED_GRANTS)
+READ_ONLY_SETUP = _hooked_item(READ_ONLY, READ_ONLY_GRANTS)
+GET_ONLY_SETUP = _hooked_item(GET_ONLY, GET_ONLY_GRANTS)
+
+HOOKED_CASES = [
+    (
+        Case("hooked-list", "GET", HOOKED_LIST, _hooked_listing(HOOKED, HOOKED_GRANTS)),
+        200,
+    ),
+    (
+        Case(
+            "hooked-list-filtered",
+            "GET",
+            HOOKED_LIST + "?name=b",
+            _hooked_listing(HOOKED, HOOKED_GRANTS),
+        ),
+        200,
+    ),
+    (
+        Case(
+            "hooked-list-filtered-unlisted",
+            "GET",
+            HOOKED_LIST + "?name=unlisted",
+            _hooked_listing(HOOKED, HOOKED_GRANTS),
+        ),
+        200,
+    ),
+    (
+        Case(
+            "hooked-list-filtered-bad-key",
+            "GET",
+            HOOKED_LIST + "?0=b",
+            _hooked_listing(HOOKED, HOOKED_GRANTS),
+        ),
+        400,
+    ),
+    (
+        Case(
+            "hooked-list-head",
+            "HEAD",
+            HOOKED_LIST,
+            _hooked_listing(HOOKED, HOOKED_GRANTS),
+        ),
+        200,
+    ),
+    (
+        Case(
+            "hooked-list-options",
+            "OPTIONS",
+            HOOKED_LIST,
+            _hooked_listing(HOOKED, HOOKED_GRANTS),
+        ),
+        204,
+    ),
+    (
+        Case(
+            "hooked-create",
+            "POST",
+            HOOKED_LIST,
+            HOOKED_SETUP,
+            body=_hooked_content("a", "c"),
+        ),
+        201,
+    ),
+    (
+        Case(
+            "hooked-create-forbidden",
+            "POST",
+            HOOKED_LIST,
+            HOOKED_SETUP,
+            body=_hooked_content("a", "forbidden"),
+        ),
+        403,
+    ),
+    (
+        Case(
+            "hooked-create-not-an-object",
+            "POST",
+            HOOKED_LIST,
+            HOOKED.setup(superuser=True),
+            body=["a"],
+        ),
+        400,
+    ),
+    (Case("hooked-get", "GET", HOOKED.path(), HOOKED_SETUP), 200),
+    (
+        Case(
+            "hooked-get-not-modified",
+            "GET",
+            HOOKED.path(),
+            HOOKED_SETUP,
+            headers=_read_etag("item"),
+        ),
+        304,
+    ),
+    (
+        Case(
+            "hooked-get-hidden",
+            "GET",
+            HOOKED.path(),
+            _hooked_item(HOOKED, HOOKED_GRANTS, name="hidden"),
+        ),
+        404,
+    ),
+    (Case("hooked-head", "HEAD", HOOKED.path(), HOOKED_SETUP), 200),
+    (Case("hooked-options", "OPTIONS", HOOKED.path(), HOOKED_SETUP), 204),
+    (
+        Case(
+            "hooked-put",
+            "PUT",
+            HOOKED.path(),
+            HOOKED_SETUP,
+            body=HOOKED.body("a"),
+            headers=_etag("item"),
+        ),
+        200,
+    ),
+    (
+        Case(
+            "hooked-put-forbidden",
+            "PUT",
+            HOOKED.path(),
+            HOOKED_SETUP,
+            body=_hooked_content("a", "forbidden"),
+            headers=_etag("item"),
+        ),
+        403,
+    ),
+    (
+        Case(
+            "hooked-delete",
+            "DELETE",
+            HOOKED.path(),
+            HOOKED_SETUP,
+            headers=_etag("item"),
+        ),
+        405,
+    ),
+    (
+        Case(
+            "hooked-delete-missing",
+            "DELETE",
+            HOOKED.path("999999999"),
+            HOOKED_SETUP,
+        ),
+        405,
+    ),
+    (
+        Case(
+            "hooked-delete-no-roles",
+            "DELETE",
+            HOOKED.path(),
+            _hooked_item(HOOKED),
+            headers=_etag("item"),
+        ),
+        403,
+    ),
+    (
+        Case(
+            "hooked-patch",
+            "PATCH",
+            HOOKED.path(),
+            HOOKED_SETUP,
+            body=HOOKED.body("a"),
+        ),
+        405,
+    ),
+    (Case("read-only-get", "GET", READ_ONLY.path(), READ_ONLY_SETUP), 200),
+    (
+        Case(
+            "read-only-list",
+            "GET",
+            READ_ONLY_LIST,
+            _hooked_listing(READ_ONLY, READ_ONLY_GRANTS),
+        ),
+        200,
+    ),
+    (
+        Case(
+            "read-only-list-options",
+            "OPTIONS",
+            READ_ONLY_LIST,
+            _hooked_listing(READ_ONLY, READ_ONLY_GRANTS),
+        ),
+        204,
+    ),
+    (Case("read-only-options", "OPTIONS", READ_ONLY.path(), READ_ONLY_SETUP), 204),
+    (Case("read-only-head", "HEAD", READ_ONLY.path(), READ_ONLY_SETUP), 200),
+    (
+        Case(
+            "read-only-create",
+            "POST",
+            READ_ONLY_LIST,
+            READ_ONLY_SETUP,
+            body=_hooked_content("a", "c"),
+        ),
+        405,
+    ),
+    (
+        Case(
+            "read-only-create-no-roles",
+            "POST",
+            READ_ONLY_LIST,
+            _hooked_item(READ_ONLY),
+            body=_hooked_content("a", "c"),
+        ),
+        403,
+    ),
+    (
+        Case(
+            "read-only-put",
+            "PUT",
+            READ_ONLY.path(),
+            READ_ONLY_SETUP,
+            body=READ_ONLY.body("a"),
+            headers=_etag("item"),
+        ),
+        405,
+    ),
+    (
+        Case(
+            "read-only-put-missing",
+            "PUT",
+            READ_ONLY.path("999999999"),
+            READ_ONLY_SETUP,
+            body=READ_ONLY.body("a"),
+        ),
+        405,
+    ),
+    (
+        Case(
+            "read-only-delete",
+            "DELETE",
+            READ_ONLY.path(),
+            READ_ONLY_SETUP,
+            headers=_etag("item"),
+        ),
+        405,
+    ),
+    (
+        Case(
+            "get-only-put",
+            "PUT",
+            GET_ONLY.path(),
+            GET_ONLY_SETUP,
+            body=GET_ONLY.body("a"),
+            headers=_etag("item"),
+        ),
+        405,
+    ),
+    (Case("get-only-head", "HEAD", GET_ONLY.path(), GET_ONLY_SETUP), 200),
+    (Case("get-only-options", "OPTIONS", GET_ONLY.path(), GET_ONLY_SETUP), 204),
+]
+
+
+# The ``Allow`` of the 405s above (RFC 9110, section 15.5.6): the methods the
+# route serves (`core.resources.route_allow`), not the method refused.
+HOOKED_405_ALLOW = {
+    "hooked-delete": "GET, PUT, OPTIONS, HEAD",
+    "read-only-put": "GET, OPTIONS, HEAD",
+    "read-only-create": "GET, OPTIONS, HEAD",
+    "read-only-delete": "GET, OPTIONS, HEAD",
+    "get-only-put": "GET, OPTIONS, HEAD",
+    "get-only-options": "GET, OPTIONS, HEAD",
+}
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [pytest.param(case, status, id=case.id) for case, status in HOOKED_CASES],
+)
+def test_hooked_family_routes_answer_alike(case, status, hooked_family_types):
+    """A code family's hooks (every `TypeOptions` field it may set) apply
+    alike on both front ends' family routes: its ``read_view`` (an item's
+    content and ETag, a list's envelopes and ETag), ``list_rows``,
+    ``content_filter``, ``methods`` (a 405 at ninja's point: after the
+    request check, before the lookup; ``Allow``), ``checks`` and
+    ``object_checks``, and its write hooks (``prepare_write`` returning
+    another body, ``after_write``'s answer)."""
+    drf, ninja = parity(case)
+
+    assert ninja.status == status, ninja
+    assert drf == ninja
+    if case.id in HOOKED_405_ALLOW:
+        assert drf.headers.get("Allow") == HOOKED_405_ALLOW[case.id], drf
+        assert ninja.headers.get("Allow") == HOOKED_405_ALLOW[case.id], ninja
+
+
+# A family whose ``methods`` are ``{"POST", "OPTIONS"}`` serves no list GET or
+# HEAD: the list's request check passes, then the method is refused 405 with
+# the route's ``Allow`` (`core.writes.refuse_unserved`), as the item route
+# refuses one, whatever the front end.
+
+UNSERVED_LIST = "{mount}" + f"{UNSERVED.slug}/"
+UNSERVED_LISTING = _hooked_listing(UNSERVED, UNSERVED_GRANTS)
+UNSERVED_ALLOW = "POST, OPTIONS"
+
+HEAD_POST_LIST = "{mount}" + f"{HEAD_POST.slug}/"
+
+UNSERVED_CASES = [
+    (Case("unserved-list-get", "GET", UNSERVED_LIST, UNSERVED_LISTING), 405),
+    (Case("unserved-list-head", "HEAD", UNSERVED_LIST, UNSERVED_LISTING), 405),
+    (Case("unserved-list-options", "OPTIONS", UNSERVED_LIST, UNSERVED_LISTING), 204),
+    (
+        Case(
+            "unserved-list-create",
+            "POST",
+            UNSERVED_LIST,
+            _hooked_item(UNSERVED, UNSERVED_GRANTS),
+            body=_hooked_content("a", "c"),
+        ),
+        201,
+    ),
+    # A ``methods`` naming HEAD without GET serves neither: ``Allow`` does
+    # not list the HEAD it refuses (HEAD is answered as GET).
+    (
+        Case(
+            "head-post-list-head",
+            "HEAD",
+            HEAD_POST_LIST,
+            _hooked_listing(HEAD_POST, HEAD_POST_GRANTS),
+        ),
+        405,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [pytest.param(case, status, id=case.id) for case, status in UNSERVED_CASES],
+)
+def test_a_family_list_refuses_the_get_its_methods_leave_out(
+    case, status, hooked_family_types
+):
+    """A family whose ``methods`` are ``{"POST", "OPTIONS"}`` answers its
+    list's GET and HEAD 405 (``Allow: POST, OPTIONS``, a HEAD with no body),
+    its OPTIONS 204 with the same ``Allow``, and its POST 201, alike on both
+    front ends; so does one whose ``methods`` are ``{"HEAD", "POST",
+    "OPTIONS"}`` (HEAD without GET), its ``Allow`` not listing HEAD."""
+    drf, ninja = parity(case)
+
+    assert ninja.status == status, ninja
+    assert drf == ninja
+    if case.method != "POST":
+        assert drf.headers.get("Allow") == UNSERVED_ALLOW, drf
+        assert ninja.headers.get("Allow") == UNSERVED_ALLOW, ninja
+    if case.method == "HEAD":
+        assert not drf.body, drf
+        assert not ninja.body, ninja
+
+
+def test_a_family_list_get_without_the_list_grant_is_refused_as_on_a_serving_family(
+    hooked_family_types,
+):
+    """A requester with no roles gets the 403 a family serving GET gives
+    them (`HOOKED`'s list), not a 405: the request check precedes the
+    method's."""
+    served = parity(
+        Case("hooked-list-no-roles", "GET", HOOKED_LIST, _hooked_item(HOOKED))
+    )
+    unserved = parity(
+        Case("unserved-list-no-roles", "GET", UNSERVED_LIST, _hooked_item(UNSERVED))
+    )
+
+    for drf, ninja in (served, unserved):
+        assert drf == ninja
+    assert served[1].status == 403, served[1]
+    assert unserved[1].status == served[1].status, unserved[1]

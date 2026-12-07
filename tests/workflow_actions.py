@@ -124,3 +124,43 @@ transition_valid = {
 transition_string = {
     "tests://ToDo": {"on_transition": "tests.workflow_actions.record_start"}
 }
+
+
+# The ``on_transition`` actions of ``tests://Post`` (`tests.versioned`) that
+# ran, as ``(transition, kwargs)``; a test clears it first.
+post_calls = []
+
+
+def record_publish(sender, **kwargs):
+    post_calls.append(("publish", kwargs))
+
+
+posts = {"tests://Post": {"on_transition": {"publish": record_publish}}}
+
+
+# The labels the ``publish`` action of ``tests://Post`` ran under, as
+# ``(serving_label(), audit_label())``, and the workflow policy it then saves
+# (for ``tests://LabelledNested``, whose ``scrud_post_save`` records the
+# action's ``api_label``): `labelled_posts`; a test clears it first.
+label_calls = []
+NESTED_POLICY_TYPE = "tests://LabelledNested"
+
+
+def record_publish_labels(sender, **kwargs):
+    from scrud_django.core.versions import audit_label, serving_label
+    from scrud_django.registration import ResourceRegistration
+
+    label_calls.append((serving_label(), audit_label()))
+    ResourceRegistration.register(
+        {
+            "resource_type": NESTED_POLICY_TYPE,
+            "rbac_context": "a",
+            "initial_states": {"draft": 'state == "draft"'},
+            "states": {},
+            "transitions": {},
+        },
+        "workflow-policies",
+    )
+
+
+labelled_posts = {"tests://Post": {"on_transition": {"publish": record_publish_labels}}}

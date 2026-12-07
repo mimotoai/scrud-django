@@ -1,4 +1,10 @@
-from django.urls import NoReverseMatch, reverse
+import logging
+from collections.abc import Sequence
+
+from django.urls import NoReverseMatch
+
+#: Where a server error's message, which its answer leaves out, is logged.
+errors_logger = logging.getLogger("scrud_django.errors")
 
 
 def _drf_is_absent(error: ImportError) -> bool:
@@ -229,10 +235,16 @@ class ContentFilterError(QueryParameterError):
 
 
 class RequestFieldsInvalidError(ContentFilterError):
-    """A request's fields that the studio refuses (a missing name, a value of
-    the wrong type): 400, answered as DRF's ``ValidationError`` of ``errors``
-    (each field to its messages, code ``invalid``) was, as
-    `ContentFilterError` answers it."""
+    """A request's fields that are refused: the studio's (a missing name, a
+    value of the wrong type), or a checked create
+    (``ModelWorkflow.save_checked``, ``.write``) naming a primary key the
+    database assigns (stored or free), a key value its field cannot take,
+    or the key of a stored row, which a create never updates, or a checked
+    update naming a key of the row with a value its field cannot take, or
+    with another value than the stored row's (``None`` included), before
+    the save. 400,
+    answered as DRF's ``ValidationError`` of ``errors`` (each field to its
+    messages, code ``invalid``) was, as `ContentFilterError` answers it."""
 
     default_detail = "Invalid input."
 
@@ -268,6 +280,61 @@ class WorkflowPolicyInvalidError(ScrudException):
         super().__init__(message)
         self.type = "https://api.openteams.com/http-problem/workflow-policy-invalid"
         self.title = "Invalid workflow policy"
+
+
+class TypeDefinitionInvalidError(ScrudException):
+    """A write of a runtime type definition that is refused, with the reason as
+    ``detail``."""
+
+    status_code = 400
+    default_detail = "Bad Request"
+    default_code = "type_definition_invalid"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-definition-invalid"
+        self.title = "Invalid type definition"
+
+
+class TypeFamilyInvalidError(ScrudException):
+    """A write of a type family that is refused, with the reason as ``detail``."""
+
+    status_code = 400
+    default_detail = "Bad Request"
+    default_code = "type_family_invalid"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-family-invalid"
+        self.title = "Invalid type family"
+
+
+class TypeInUseError(ScrudException):
+    """A change to a type that resources or families still use: 409 Conflict, with
+    the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "type_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-in-use"
+        self.title = "Type in use"
+
+
+class TypeFamilyInUseError(ScrudException):
+    """A change to a type family that types or resources still use: 409 Conflict,
+    with the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "type_family_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/type-family-in-use"
+        self.title = "Type family in use"
 
 
 class UIComponentNameTakenError(ScrudException):
@@ -725,8 +792,9 @@ class MethodNotAllowedError(ScrudException):
     """A write by a method its type does not serve (``TypeOptions.methods``,
     as `scrud_django.core.writes` refuses it): 405, answered as the DRF
     route answers the method (DRF's ``MethodNotAllowed``, through
-    scoped-rbac's handler). While uniform errors are on, scoped-rbac's
-    problem (`response_data`: ``error_problem`` of a 405, whose ``detail`` is
+    scoped-rbac's handler), with an ``Allow`` of the methods the route serves
+    (`allow`, when given: ``answer_headers``). While uniform errors are on,
+    scoped-rbac's problem (`response_data`: ``error_problem`` of a 405, whose ``detail`` is
     the reason phrase) with its problem-details Links; off, DRF's native
     body (`native_response_data`: ``Method "PUT" not allowed.``) as
     ``application/json``. The message (``detail``) is DRF's."""
@@ -736,9 +804,13 @@ class MethodNotAllowedError(ScrudException):
     default_code = "method_not_allowed"
     problem_links = True
 
-    def __init__(self, method):
+    def __init__(self, method, allow: Sequence[str] = ()):
         super().__init__(f'Method "{method}" not allowed.')
         self.method = method
+        if allow:
+            # RFC 9110 (section 15.5.6): a 405 lists the methods the route
+            # serves. On the instance: the class's dict is shared.
+            self.answer_headers = {"Allow": ", ".join(allow)}
 
     def response_data(self, context):
         from scoped_rbac.problems import error_problem
@@ -893,20 +965,22 @@ class StoredPolicyReference:
 
     def url(self, request=None):
         """The policy's detail URL (absolute given a `request`), on the API
-        serving `request`: within the URL namespace it was resolved under (a
-        ninja API's ``urls_namespace``) first, as `core.urls.absolute_reverse`
-        links, else by the route's global name (the DRF routes'). ``None``
-        when neither reverses."""
-        name = self.resource.resource_type.route_name_detail()
-        match = getattr(request, "resolver_match", None)
-        namespace = getattr(match, "namespace", "")
-        for candidate in [f"{namespace}:{name}", name] if namespace else [name]:
-            try:
-                path = reverse(candidate, args=[self.resource.pk])
-            except NoReverseMatch:
-                continue
-            return request.build_absolute_uri(path) if request is not None else path
-        return None
+        serving `request`, as `core.urls.type_reverse` links: within the
+        URL namespace it was resolved under (a ninja API's
+        ``urls_namespace``) first, else by the route's global name (the DRF
+        routes'); within an API version, that version's route alone.
+        ``None`` when none reverses."""
+        from scrud_django.core.urls import type_reverse
+
+        try:
+            return type_reverse(
+                self.resource.resource_type,
+                "detail",
+                key=self.resource.pk,
+                request=request,
+            )
+        except NoReverseMatch:
+            return None
 
     def _version(self):
         return (self.resource.pk, self.resource.etag)
@@ -1059,3 +1133,62 @@ class WorkflowAmbiguousStateError(WorkflowInvalidStateError):
         data = super().response_data(context)
         data["matching_states"] = list(self.matching_states)
         return data
+
+
+class CheckedBodyMismatch(ScrudException):
+    """A checked save (``ModelWorkflow.save_checked``, ``.write``) whose
+    `save` wrote other content than the workflow check authorized: a field
+    the checked values name holds another value in the saved row (compared
+    as the field stores both, by ``==`` of the prepared values: a JSON
+    field's ``1``, ``1.0`` and ``true`` are one value, follow-up
+    ``checked-write-json-equality``), or the saved row takes other
+    transitions than the authorized ones.
+
+    A create's save must also return a row it inserted: one of the
+    workflow's own concrete model, with a ``post_save`` with ``created``
+    for its key. It is this error too when the save returned a row it
+    updated (one whose key `values` does not name, else that key was
+    stored concurrently, the client's 400), inserted an instance of
+    another model (a subclass's included), or wrote by a means that sends
+    no ``post_save`` (a queryset ``update``, ``bulk_create``, raw SQL). A
+    save that inserts the key `values` names by such a means and then
+    saves that row again cannot be told from the concurrent write: the
+    client's 400, not this error.
+
+    What a checked save guarantees is that the
+    checked values are saved, field by field as the field stores them, and
+    that the transitions are the authorized ones. `checked` and `saved` are
+    the workflow states (the check's proposed state, and the saved row's),
+    for diagnosis: they are not what is compared. The write is rolled back
+    and nothing is sent. It is the route's error (its `save`, or a
+    ``Model.save`` override, writing what was not checked), not the
+    client's: a 500.
+
+    Its `diagnosis` names the model, the primary key, the type IRI and the
+    fields that differ (none when only the transitions differ), not their
+    values: it is for the server's log, and is kept apart. Where it is
+    raised (``ModelWorkflow.save_checked``), the diagnosis is logged once at
+    ERROR on ``scrud_django.errors``, whether a handler answers the error
+    or it escapes as a 500. Its ``detail``, ``str()`` of it and DRF's view
+    of it (``as_drf``, DRF's own exception handler) are the generic
+    `default_detail`, and its ``args`` hold only that (so ``repr()`` shows
+    no more), so a route answering ``str(e)`` or logging ``repr(e)``
+    reveals nothing, and
+    `response_data`, which scrud's error handlers answer with (ninja's,
+    DRF's ``scrud_exception_handler`` and the UI's notices), answers it as
+    the problem's ``detail``."""
+
+    status_code = 500
+    default_detail = "The save wrote other content than the workflow check authorized."
+    default_code = "checked_body_mismatch"
+    title = "Checked body mismatch"
+
+    def __init__(self, diagnosis=None, *, checked=None, saved=None):
+        super().__init__()
+        # BaseException.__new__ recorded the diagnosis in ``args``, which
+        # ``repr()`` shows: keep it to the generic detail. (Pickling rebuilds
+        # the error from ``args`` and restores `diagnosis` from its dict.)
+        self.args = (self.default_detail,)
+        self.diagnosis = self.default_detail if diagnosis is None else str(diagnosis)
+        self.checked = checked
+        self.saved = saved

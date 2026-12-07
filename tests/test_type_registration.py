@@ -34,7 +34,11 @@ from scrud_django import registration, services
 from scrud_django.models import Resource, ResourceType
 
 from .factories import UserFactory
-from .fixtures import unapply_a_scrud_migration
+from .fixtures import (
+    forget_pending_slugs,
+    isolate_representations,
+    unapply_a_scrud_migration,
+)
 
 TYPE_URI = "tests://Deferred"
 SLUG = "deferred-things"
@@ -85,6 +89,13 @@ def resource_types_denied(execute, sql, params, many, context):
 
 
 @pytest.fixture(autouse=True)
+def own_representations(monkeypatch):
+    """The tests register `TYPE_URI` with schema functions of their own
+    (one representation per test): each test's are forgotten after it."""
+    isolate_representations(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def forgotten_probes():
     """No answer of `registration.migrated_and_reachable` is kept from one
     test to the next (`registration.register_or_defer` keeps them)."""
@@ -98,7 +109,8 @@ def deferred_routes():
     """The routes `json_resource_type` returns for a new type while the
     database is unreachable (a process start whose URLconf import could not
     reach it), served beside the test URLconf's. Afterwards the pending
-    registration and the service catalog entry are forgotten."""
+    registration (and the deferral behind it) and the service catalog
+    entry are forgotten."""
     with type_connection().execute_wrapper(unreachable):
         urls = registration.json_resource_type(
             resource_type_uri=TYPE_URI,
@@ -111,7 +123,7 @@ def deferred_routes():
         with override_settings(ROOT_URLCONF=urlconf):
             yield urls
     finally:
-        registration._PENDING_REGISTRATIONS.pop(SLUG, None)
+        forget_pending_slugs(SLUG)
         services.services.pop(TYPE_URI, None)
 
 
@@ -334,7 +346,7 @@ def test_a_failed_registration_is_an_error_on_a_migrated_database(
         assert [route.name for route in urls] == [f"{SLUG}-list", f"{SLUG}-detail"]
         assert SLUG in registration._PENDING_REGISTRATIONS
     finally:
-        registration._PENDING_REGISTRATIONS.pop(SLUG, None)
+        forget_pending_slugs(SLUG)
         services.services.pop(TYPE_URI, None)
     logged = [
         (record.levelno, record.getMessage())
@@ -374,7 +386,7 @@ def register_deferred(slug=SLUG, type_uri=TYPE_URI):
 
 def forget_deferred(*slugs_and_type_uris):
     for slug, type_uri in slugs_and_type_uris:
-        registration._PENDING_REGISTRATIONS.pop(slug, None)
+        forget_pending_slugs(slug)
         services.services.pop(type_uri, None)
 
 
@@ -512,15 +524,14 @@ def test_the_probe_is_asked_once_per_database_until_a_retry(
 def forgotten_built_in_types():
     """The built-in types `registration` caches forgotten, as in a process
     that has not registered them yet, and restored afterwards (with their
-    pending registrations forgotten)."""
+    pending registrations, and the deferrals behind them, forgotten)."""
     saved = {name: getattr(registration, name) for name in BUILT_IN_CACHES}
     for name in BUILT_IN_CACHES:
         setattr(registration, name, None)
     try:
         yield
     finally:
-        for slug in BUILT_IN_SLUGS:
-            registration._PENDING_REGISTRATIONS.pop(slug, None)
+        forget_pending_slugs(*BUILT_IN_SLUGS)
         for name, value in saved.items():
             setattr(registration, name, value)
 
@@ -562,6 +573,37 @@ def test_a_pending_built_in_type_is_registered_again_not_read_from_its_cache(
     registration.JSON_SCHEMA_REGISTRATION_ = SimpleNamespace(
         resource_type=ghost, urls=[]
     )
+    with django_capture_on_commit_callbacks(execute=True):
+        schema_type = registration.get_resource_type_for("json-schema")
+    assert schema_type.pk == ResourceType.objects.get(slug="json-schema").pk
+    assert registration.JSON_SCHEMA_RESOURCE_TYPE_.pk == schema_type.pk
+    assert "json-schema" not in registration._PENDING_REGISTRATIONS
+
+
+@pytest.mark.django_db
+def test_a_cached_built_in_type_leaves_its_pending_registration(
+    forgotten_built_in_types, django_capture_on_commit_callbacks
+):
+    with type_connection().execute_wrapper(unreachable):
+        registration.built_in_resource_type_urls()
+    # Registered since, as another type's document type, in a transaction
+    # that was rolled back: cached, but not stored.
+    ghost = ResourceType(pk=0, type_uri="http://json-schema.org/draft-04/schema")
+    ghost.slug = "json-schema"
+    registration.JSON_SCHEMA_RESOURCE_TYPE_ = ghost
+    registration.JSON_SCHEMA_REGISTRATION_ = SimpleNamespace(
+        resource_type=ghost, urls=[]
+    )
+    (json_schema,) = [
+        spec
+        for spec in registration.built_in_type_specs()
+        if spec.slug == "json-schema"
+    ]
+    # Registered from its cache, it writes nothing: its pending registration,
+    # which registers it again, stays.
+    with django_capture_on_commit_callbacks(execute=True):
+        json_schema.register()
+    assert "json-schema" in registration._PENDING_REGISTRATIONS
     with django_capture_on_commit_callbacks(execute=True):
         schema_type = registration.get_resource_type_for("json-schema")
     assert schema_type.pk == ResourceType.objects.get(slug="json-schema").pk

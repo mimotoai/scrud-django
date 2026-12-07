@@ -1281,7 +1281,7 @@ wheels = [
 
 [[package]]
 name = "scrud-django"
-version = "0.18.0"
+version = "0.19.0"
 source = { editable = "." }
 dependencies = [
     { name = "django" },
@@ -1353,7 +1353,7 @@ provides-extras = ["search", "ui", "drf", "ninja"]
 [package.metadata.requires-dev]
 dev = [
     { name = "django-extensions" },
-    { name = "factory-boy" },
+    { name = "factory-boy", specifier = ">=3.3" },
     { name = "pre-commit" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "pytest" },

@@ -21,7 +21,10 @@ def fake_resource():
 class UserFactory(factory.django.DjangoModelFactory):
     username = factory.Sequence(lambda n: f'test_user_{n}')
     email = factory.LazyAttribute(lambda obj: f'{obj.username}@example.com')
-    password = factory.PostGenerationMethodCall('set_password', 'test_password')
+    # Hashed as the user is built: a post-generation `set_password` would
+    # need a second save, which factory_boy deprecates (a DeprecationWarning
+    # per user).
+    password = factory.django.Password('test_password')
     is_staff = False
 
     class Meta:

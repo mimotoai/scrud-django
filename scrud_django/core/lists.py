@@ -71,7 +71,7 @@ from scrud_django.core.requirements import (
     require_stored_contexts,
 )
 from scrud_django.core.types import type_options
-from scrud_django.core.urls import absolute_reverse
+from scrud_django.core.urls import family_type_memo, type_reverse
 from scrud_django.exceptions import ContentFilterError
 from scrud_django.headers import get_link_header_for
 from scrud_django.models import Resource, ResourceContext
@@ -238,7 +238,10 @@ def readable_queryset(
     list grant (``http.GET`` on the list type, ``collection_type_uri_for``)
     and the other entries' ``has_permission`` of the GET (a type's hooks),
     as the DRF route asks them before it lists; a refusal is
-    ``access.AccessDenied`` (a 403). A request of another method (a write's
+    ``access.AccessDenied`` (a 403). Then, a type whose ``methods`` leave
+    out GET refuses it (`scrud_django.core.writes.refuse_unserved`, a 405
+    with the list route's ``Allow``), after the request check as an item's
+    is. A request of another method (a write's
     list validators, a conditional create's) is not checked here: the
     write's own request check governs it (`validate_write`'s), as DRF
     evaluates a conditional create's list validators without the list
@@ -253,11 +256,13 @@ def readable_queryset(
     first (``request_checks``), as DRF's ``|`` answers the detail route."""
     # Imported here: scrud_django.core.resources imports this module.
     from scrud_django.core.resources import check_request
+    from scrud_django.core.writes import refuse_unserved
 
     requirement = Requirement.of(requirement, caller="readable_queryset")
     require_stored_contexts(requirement, "readable_queryset")
     if request.method in ("GET", "HEAD"):
         check_request(request, resource_type, requirement, list_route=True)
+        refuse_unserved(resource_type, "GET", item=False)
     else:
         request = as_get(request)
     queryset = Resource.objects.filter(resource_type=resource_type)
@@ -332,7 +337,13 @@ def list_queryset(
         raise ValueError(
             f"list_queryset lists for a GET or HEAD, not a {request.method}"
         )
-    queryset = listed_rows(request, resource_type, requirement, using=using, html=html)
+    queryset = listed_rows(
+        request,
+        resource_type,
+        requirement,
+        using=using,
+        html=html,
+    )
     return _listed(queryset, resource_type, params, ignored)
 
 
@@ -345,13 +356,27 @@ def listed_rows(
     html: bool = False,
 ) -> QuerySet[Resource]:
     """The rows of `resource_type`'s list `request`'s user gets, before its
-    content filter and order: `readable_queryset` (`requirement` and
-    `using` as it takes them), then the rows the type's
+    content filter and order: `readable_queryset` (`requirement` and `using`
+    as it takes them), then the rows the type's
     ``TypeOptions.list_rows`` shows of them, when it has one (`html`: the
     list is asked for as HTML). `list_queryset` (a GET's) and
     `create_list_validators` (a POST's, never as HTML) read the list
     through it."""
-    queryset = readable_queryset(request, resource_type, requirement, using=using)
+    queryset = readable_queryset(
+        request,
+        resource_type,
+        requirement,
+        using=using,
+    )
+    return shown_rows(request, resource_type, queryset, html=html)
+
+
+def shown_rows(request, resource_type, queryset, *, html: bool = False):
+    """The rows of `queryset` (those `request`'s user may list) the type's
+    ``TypeOptions.list_rows`` shows, when it has one (`html`: the list is
+    asked for as HTML), else `queryset` itself: `listed_rows`' step after
+    `readable_queryset`, which the DRF family routes' view takes after its
+    RBAC filter."""
     list_rows = type_options(resource_type.type_uri).list_rows
     if list_rows is not None:
         queryset = list_rows(request, resource_type, queryset, html=html)
@@ -561,12 +586,12 @@ def resource_envelope(request, resource_type, obj: Resource) -> dict:
     within the URL namespace `request` was resolved under), ``last_modified``
     (an HTTP date), its quoted ``etag``, its ``link`` (the Link field value
     of its schema and JSON-LD context) and its ``content``, the last two as
-    its reader gets them (`read_view`)."""
+    its reader gets them (`read_view`). The detail route is the serving
+    version's (`core.urls.type_reverse`: the slug it serves the type under,
+    else a family's route)."""
     content, etag = read_view(request, resource_type, obj)
     return {
-        "href": absolute_reverse(
-            resource_type.route_name_detail(), args=[obj.pk], request=request
-        ),
+        "href": type_reverse(resource_type, "detail", key=obj.pk, request=request),
         "last_modified": http_date_for(obj.modified_at),
         "etag": quote_django_etag(etag),
         "link": get_link_header_for(resource_type, request),
@@ -578,15 +603,16 @@ def list_body(request, resource_type, page: ListPage) -> dict:
     """The body of the list `request` asked for whose page is `page`, as the
     DRF list route answers it: ``count``, ``page_count``, the ``next`` and
     ``previous`` pages' URLs (`page_url`, ``None`` at either end) and the
-    page's envelopes (`resource_envelope`) as ``content``."""
+    page's envelopes (`resource_envelope`) as ``content``, deciding once
+    whether the type is a family's (`family_type_memo`)."""
+    with family_type_memo():
+        content = [resource_envelope(request, resource_type, obj) for obj in page.items]
     return {
         "count": page.count,
         "page_count": page.page_count,
         "next": page_url(request, page.number + 1) if page.has_next else None,
         "previous": page_url(request, page.number - 1) if page.has_previous else None,
-        "content": [
-            resource_envelope(request, resource_type, obj) for obj in page.items
-        ],
+        "content": content,
     }
 
 

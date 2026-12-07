@@ -8,7 +8,6 @@ from django.utils.encoding import escape_uri_path
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString
 
-from scrud_django.core.urls import api_reverse
 from scrud_django.ui.branches import (
     UI_BRANCH_SLUG,
     UI_BRANCH_TYPE_URI,
@@ -20,6 +19,7 @@ from scrud_django.ui.branches import (
 from scrud_django.ui.branches.effective import SAFE_PARAMETER
 from scrud_django.ui.branches.selection import mount_at
 from scrud_django.ui.branches.store import branches
+from scrud_django.ui.conf import ui_reverse
 from scrud_django.ui.html import MODE_PARAMETER, SCOPE_PARAMETER, VIEW_MODE
 from scrud_django.ui.types import UI_COMPONENT_TYPE_URI, UI_STYLESHEET_TYPE_URI
 
@@ -87,7 +87,7 @@ def studio_href() -> str | None:
     mount = mount_at(branch)
     if mount is None:
         return None
-    detail = api_reverse(UI_BRANCH_SLUG, "detail", args=[branch.pk])
+    detail = ui_reverse(UI_BRANCH_SLUG, "detail", args=[branch.pk])
     return (
         f"{mount.href(detail)}?{SCOPE_PARAMETER}={STUDIO_SCOPE}"
         f"&{MODE_PARAMETER}={VIEW_MODE}"

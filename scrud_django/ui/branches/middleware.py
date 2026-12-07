@@ -32,7 +32,7 @@ from scrud_django.ui.branches.file_urls import (  # noqa: F401
 from scrud_django.ui.branches.selection import (
     MOUNT_ATTR,
     Mount,
-    api_base_info,
+    api_bases_info,
     as_path_info,
     check_mount_access,
     mount_of,
@@ -88,8 +88,9 @@ class PublishedBranchMiddleware:
 
 def find_mount(path_info: str) -> tuple[Mount, str] | None:
     """The `Mount` of a request for `path_info` and the UI path it is
-    routed to, or ``None``. A path under the API's base is never mounted,
-    and reads no branch (ruling R1); nor is a prefix that is the UI's own
+    routed to, or ``None``. A path under a scrud API's base (any routed
+    one's: `selection.api_bases_info`) is never mounted, and reads no
+    branch (ruling R1); nor is a prefix that is the UI's own
     base, whose pages are ``main``'s (``/`` is the site's normal
     presentation). A database error reading the branches is logged (a
     warning) and mounts nothing, so that the project's other pages still
@@ -102,9 +103,9 @@ def find_mount(path_info: str) -> tuple[Mount, str] | None:
     if not base.startswith(script):
         return None
     base_info = as_path_info(base, script)
-    api_info = api_base_info()
-    if api_info is not None and path_info.startswith(api_info):
-        # The API's URLs are never mounted, and read no branch (ruling R1).
+    if any(path_info.startswith(api) for api in api_bases_info()):
+        # A scrud API's URLs (each routed API's, not only the one the UI
+        # binds to) are never mounted, and read no branch (ruling R1).
         return None
     # Every other request reads the stored branches: one query per request,
     # the cost of prefixes (ruling R1). The Mount keeps the branch's content
@@ -158,19 +159,29 @@ def routes_to_ui(path_info: str, rest: str) -> bool:
     return match.url_name in ("list", "detail") and match.kwargs.get("slug") == segment
 
 
-def is_resource_view(view, slug: str) -> bool:
+def is_resource_view(view, slug: str, match=None) -> bool:
     """Whether `view` is a scrud resource view serving the type `slug`: a
     view a trusted builder marked as built for `slug`
     (`scrud_django.core.types.mark_route`: registration's DRF routes,
     ninja's ``api()``), and, for a DRF view, one whose ``resource_type_name``
-    is `slug` too."""
+    is `slug` too. A family route's view (its mark names no slug: the
+    type is the request's) is one when the resolved `match` is the family
+    route of the type `slug` (its ``type_slug`` kwarg names it; not its
+    route name, which a code type slugged ``family`` shares)."""
     from scrud_django.core.types import (
         UNRECORDED_ROUTE,
         route_authorization,
         route_slug,
     )
+    from scrud_django.core.urls import FAMILY_TYPE_KWARG
 
-    if route_authorization(view) == UNRECORDED_ROUTE or route_slug(view) != slug:
+    if route_authorization(view) == UNRECORDED_ROUTE:
+        return False
+    if route_slug(view) is None and match is not None:
+        return FAMILY_TYPE_KWARG in match.kwargs and (
+            str(match.kwargs[FAMILY_TYPE_KWARG] or "") == slug
+        )
+    if route_slug(view) != slug:
         return False
     initkwargs = getattr(view, "initkwargs", None) or {}
     return initkwargs.get("resource_type_name", slug) == slug

@@ -253,6 +253,14 @@ def test_page_and_api_refuse_alike(
         assert stored(resource).etag == resource.etag
         assert Resource.objects.count() == count
     api_status = send(method, api, resource, body, HTTP_ACCEPT=JSON)
+    if (who, target, method, item) == (None, "partner-profiles", "GET", False):
+        # The anonymous user may create partner profiles but not list them:
+        # the page is the intake form's, 200 with no rows, where the API's
+        # list is refused (401).
+        assert (page_status, api_status) == (200, 401), (page_status, api_status)
+        assert "scrud-count" not in page
+        assert str(resource.content["name"]) not in page
+        return
     assert page_status == api_status, (page_status, api_status)
 
 

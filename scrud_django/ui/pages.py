@@ -35,6 +35,7 @@ from django.core.paginator import InvalidPage
 from django.db import DatabaseError, transaction
 from django.http import Http404, HttpResponse
 from django.urls import (
+    NoReverseMatch,
     Resolver404,
     get_script_prefix,
     resolve,
@@ -60,8 +61,9 @@ from scrud_django.core.types import (
     drf_only_authorization,
     requirement_for,
     type_options_for_slug,
+    type_slugs,
 )
-from scrud_django.core.urls import api_route_name
+from scrud_django.core.urls import type_reverse
 from scrud_django.exceptions import MethodNotAllowedError, ScrudException
 from scrud_django.registration import get_resource_type_for, type_db, write_db
 from scrud_django.ui import UI_NAMESPACE
@@ -72,6 +74,12 @@ from scrud_django.ui.branches.selection import (
     UI_BASE_ATTR,
     check_mount_access,
     in_mount,
+)
+from scrud_django.ui.conf import (
+    ui_family_type,
+    ui_namespace,
+    ui_route_name,
+    ui_serving,
 )
 from scrud_django.ui.html import (
     CONTENT_TYPE,
@@ -99,13 +107,17 @@ PAGE_METHODS = {
 
 class ServedSlug(str):
     """The slug of a type the UI serves (`served`), carrying the
-    `resource_type` read for it, so that a page's GET reads it once."""
+    `resource_type` read for it, so that a page's GET reads it once, and
+    whether a family serves it (`family`: no route of its own, so its
+    options are its code family's, read without the database)."""
 
     resource_type = None
+    family = False
 
-    def __new__(cls, slug: str, resource_type):
+    def __new__(cls, slug: str, resource_type, family: bool = False):
         self = super().__new__(cls, slug)
         self.resource_type = resource_type
+        self.family = family
         return self
 
 
@@ -153,7 +165,15 @@ def served(slug: str) -> ServedSlug | None:
     `slug`, whose converter asks `served(slug)` again: that inner call
     answers ``None`` (the UI's pattern does not match, so the API's route
     resolves), and the outer one answers ``None`` too: the UI does not
-    serve a type whose API routes it would shadow, and never recurses."""
+    serve a type whose API routes it would shadow, and never recurses.
+
+    It decides as the API version the UI binds to
+    (`scrud_django.ui.conf.ui_serving`): `slug` is that version's."""
+    with ui_serving():
+        return _served_slug(slug)
+
+
+def _served_slug(slug):
     memo = _served_memo.get()
     if memo is not None and slug in memo:
         return memo[slug]
@@ -187,21 +207,65 @@ def route_views(slug: str) -> tuple | None:
     nothing), or for a computed type, one with a registered ``compute``, its
     detail's; ``None`` when the type has no list route (no computed detail
     route), which the API does not serve. Each route is found by its name
-    outside any URL namespace or in a ninja ``api()``'s
+    in the API the UI binds to (`scrud_django.ui.conf.ui_route_name`:
+    within a version alone; none when it binds to no API), else outside any
+    URL namespace or in a ninja ``api()``'s
     (`scrud_django.core.urls.api_route_name`); its view's mark says who
     built it (`refusal`)."""
-    names = ("detail",) if is_computed(slug) else ("list", "detail")
+    views, family = _route_views(slug)
+    _routed_family.set((slug, family))
+    return views
+
+
+_LOOKUP = object()
+
+# The type a family serves under the slug `route_views` last decided, with
+# the slug (read once with its routes: `_served` takes it from here).
+_routed_family: contextvars.ContextVar[tuple | None] = contextvars.ContextVar(
+    "scrud_ui_routed_family", default=None
+)
+
+
+def _route_views(slug: str) -> tuple[tuple | None, object]:
+    """`route_views` of `slug`, with the type a family serves under it in
+    the bound version when it has no route of its own there (``None``
+    otherwise), read once."""
+    family = _LOOKUP
+    if ui_route_name(slug, "list") is None and slug not in type_slugs():
+        # No route of its own and no code declared it: a family's, one read
+        # that also answers `is_computed` (a family's type never is).
+        family = ui_family_type(slug)
+    computed = (family is _LOOKUP or family is None) and is_computed(slug)
+    names = ("detail",) if computed else ("list", "detail")
     views = []
     for kind in names:
-        name = api_route_name(slug, kind)
-        if name is None:
+        args = ["key"] if kind == "detail" else ()
+        name = ui_route_name(slug, kind)
+        url = None
+        if name is not None:
+            url = reverse(name, args=args)
+        else:
+            # A type only a family serves in the bound version: the family
+            # router's route, never another version's.
+            if family is _LOOKUP:
+                family = ui_family_type(slug)
+            if family is not None:
+                try:
+                    url = type_reverse(
+                        family,
+                        kind,
+                        key="key" if kind == "detail" else None,
+                        namespace=ui_namespace(),
+                    )
+                except NoReverseMatch:
+                    url = None
+        if url is None:
             if kind == names[0]:
-                return None
+                return None, None if family is _LOOKUP else family
             views.append(None)
             continue
-        url = reverse(name, args=["key"] if kind == "detail" else ())
         views.append(_resolved_view(url))
-    return tuple(views)
+    return tuple(views), None if family is _LOOKUP else family
 
 
 def _resolved_view(url):
@@ -240,10 +304,13 @@ def _refusal_of(slug, views) -> str | None:
 
 def _served(slug):
     views = route_views(slug)
+    decided = _routed_family.get()
+    family = decided[1] if decided is not None and decided[0] == slug else None
     if views is None or _refusal_of(slug, views) is not None:
         return None
     try:
-        resource_type = get_resource_type_for(slug)
+        # The family's row, read once with its routes.
+        resource_type = family or get_resource_type_for(slug)
     except Http404:
         return None
     except DatabaseError as error:
@@ -254,12 +321,30 @@ def _served(slug):
             error,
         )
         return None
-    return ServedSlug(slug, resource_type)
+    return ServedSlug(slug, resource_type, family=family is not None)
+
+
+def _registered_type(slug, using=None):
+    """The type `slug` names, read on `using` with its documents: the row
+    of the type a family serves under it in the API version the UI binds to
+    when its API routes none of its own (``get_resource_type_for`` finds none
+    in a version that registered no such slug), else
+    ``get_resource_type_for``'s. ``Http404`` for none."""
+    if ui_route_name(slug, "list") is None:
+        found = ui_family_type(slug, using=using)
+        if found is not None:
+            return found
+    return get_resource_type_for(slug, using=using)
 
 
 def is_computed(slug: str) -> bool:
     """Whether `slug` is a computed type's, which registered its
-    ``compute`` (``registration.computed_resource_type(..., compute=)``)."""
+    ``compute`` (``registration.computed_resource_type(..., compute=)``). A
+    `ServedSlug` of a family's type never is (a family's options have no
+    ``compute``: `scrud_django.families.type_family`), and reads no
+    database."""
+    if getattr(slug, "family", False):
+        return False
     return type_options_for_slug(slug).compute is not None
 
 
@@ -269,9 +354,10 @@ def list_page(request, slug: str) -> HttpResponse:
     """The page of the list of the type `slug` (a page of it, as the API's
     list pages it): GET and HEAD; POST creates a resource of it and answers
     with its frame (201). A computed type has no list: ``Http404``."""
-    if is_computed(slug):
-        raise Http404
-    return _page(request, slug, None)
+    with ui_serving():
+        if is_computed(slug):
+            raise Http404
+        return _page(request, slug, None)
 
 
 @no_append_slash
@@ -280,7 +366,8 @@ def item_page(request, slug: str, pk: str) -> HttpResponse:
     """The page of the resource `pk` of the type `slug` (of a computed type,
     its content for the key `pk`): GET and HEAD; PUT replaces it and answers
     with its re-rendered frame; DELETE deletes it (204)."""
-    return _page(request, slug, pk)
+    with ui_serving():
+        return _page(request, slug, pk)
 
 
 @dataclass
@@ -324,10 +411,10 @@ def _page(request, slug, pk) -> HttpResponse:
     if method in SAFE_METHODS:
         resource_type = _type_of(slug)
     else:
-        resource_type = get_resource_type_for(slug, using=type_db())
+        resource_type = _registered_type(slug, using=type_db())
     allow = _allowed(resource_type, kind)
     if method not in allow:
-        answer = _refused(MethodNotAllowedError(method), request, kind, allow)
+        answer = _refused(MethodNotAllowedError(method), request, kind, resource_type)
         return _respond(request, resource_type, answer)
     if method in SAFE_METHODS:
         answer = _read_answer(request, resource_type, slug, pk, kind, allow)
@@ -336,7 +423,7 @@ def _page(request, slug, pk) -> HttpResponse:
     try:
         answer = handler(request, resource_type, slug, pk, allow)
     except Exception as exc:
-        answer = _refused(exc, request, _error_kind(kind, method), allow)
+        answer = _refused(exc, request, _error_kind(kind, method), resource_type)
     return _respond(request, resource_type, answer)
 
 
@@ -380,7 +467,7 @@ def _kind(slug, pk) -> str:
 def _type_of(slug):
     """The type of `slug`: the one its `ServedSlug` carries, else read."""
     resource_type = getattr(slug, "resource_type", None)
-    return resource_type or get_resource_type_for(slug)
+    return resource_type or _registered_type(slug)
 
 
 def _read_answer(request, resource_type, slug, pk, kind, allow) -> _Answer:
@@ -392,7 +479,7 @@ def _read_answer(request, resource_type, slug, pk, kind, allow) -> _Answer:
         with stored_state():
             return _HANDLERS[kind, "GET"](request, resource_type, slug, pk, allow)
     except Exception as exc:
-        return _refused(exc, request, kind, allow)
+        return _refused(exc, request, kind, resource_type)
 
 
 def _entered(request) -> None:
@@ -427,6 +514,26 @@ def _allowed(resource_type, kind) -> tuple[str, ...]:
     )
 
 
+def _page_allow(resource_type, kind) -> tuple[str, ...]:
+    """The methods the page of `kind` ("create" is the list's) answers
+    otherwise than with a 405 for some requester (the ``Allow`` of its
+    405s, `_refused`): `_allowed` is the gate that asks for grants, this is
+    what the page may answer. A list answers GET and HEAD when its type's
+    route serves GET or POST (a creator gets the page withheld), an item
+    only when it serves GET."""
+    kind = "list" if kind == "create" else kind
+    if kind == "computed":
+        return SAFE_METHODS
+    item = kind == "item"
+    served = resources.served_methods(resource_type, item=item)
+    readable = "GET" in served or (not item and "POST" in served)
+    return tuple(
+        method
+        for method in PAGE_METHODS[kind]
+        if (method in SAFE_METHODS and readable) or method in served
+    )
+
+
 def _error_kind(kind, method):
     return "create" if kind == "list" and method == "POST" else kind
 
@@ -434,13 +541,40 @@ def _error_kind(kind, method):
 def _read_list(request, resource_type, slug, pk, allow) -> _Answer:
     """A GET (or HEAD) of the list, as the API's list route reads it: the
     rows its user may list (as HTML: `lists.list_queryset`), the page asked
-    for (an invalid page is a 404), its validators and preconditions."""
+    for (an invalid page is a 404), its validators and preconditions.
+
+    That is for a requester who may list: the type serves GET
+    (`resources.served_methods`) and the list's request check passes. A
+    requester who may not, but may create (POST in the list's ``Allow`` for
+    them, `resources.allowed_methods_for`), gets the page with no rows
+    (`_withheld`). Anyone else gets the refusal of the request check, or, for
+    a type that serves GET to nobody, the API's 405
+    (`writes.refuse_unserved`)."""
     requirement = requirement_for(resource_type, slug)
-    resources.check_request(request, resource_type, requirement, list_route=True)
+    refusal = None
+    try:
+        resources.check_request(request, resource_type, requirement, list_route=True)
+    except access.AccessDenied as exc:
+        refusal = exc
+    served = "GET" in resources.served_methods(resource_type, item=False)
+    if refusal is not None or not served:
+        creates = "POST" in resources.allowed_methods_for(
+            request, resource_type, None, requirement
+        )
+        if not creates:
+            if refusal is not None:
+                raise refusal
+            writes.refuse_unserved(resource_type, "GET", item=False)
+        _entered(request)
+        return _withheld()
     _entered(request)
     # (`list_queryset` asks the list's request check again: as it passed.)
     queryset = lists.list_queryset(
-        request, resource_type, request.GET, requirement=requirement, html=True
+        request,
+        resource_type,
+        request.GET,
+        requirement=requirement,
+        html=True,
     )
     page = _requested(lambda: lists.requested_page(queryset, request.GET))
     etag, last_modified = lists.list_validators(
@@ -461,6 +595,15 @@ def _read_list(request, resource_type, slug, pk, allow) -> _Answer:
         etag=quote_etag(etag),
         headers=_validators(etag, last_modified),
     )
+
+
+def _withheld() -> _Answer:
+    """The page of a list to a requester who may create but not list: 200
+    with an empty envelope marked ``withheld`` (`render_collection`), no
+    validators (nothing of the rows is compared or revealed), and no row
+    read."""
+    body = {"count": 0, "next": None, "previous": None, "content": [], "withheld": True}
+    return _Answer(200, body, "list")
 
 
 def _create(request, resource_type, slug, pk, allow) -> _Answer:
@@ -580,7 +723,7 @@ def _update(request, resource_type, slug, pk, allow) -> _Answer:
                 loaded=loaded,
             )
     except Exception as exc:
-        answer = _refused(exc, request, "item", allow)
+        answer = _refused(exc, request, "item", resource_type)
         # Not for invalid UI headers: the answer is then a notice.
         if answer.status in (400, 403) and pointer_of(request) is not None:
             if stored is None:
@@ -717,17 +860,19 @@ def _validators(etag, last_modified) -> dict:
     )
 
 
-def _refused(exc, request, kind, allow) -> _Answer:
+def _refused(exc, request, kind, resource_type) -> _Answer:
     """`exc` answered as the API answers it (`error_answer`: its status, its
-    problem as the notice's, its own headers; a 405 names the page's
-    methods in ``Allow``); any other exception is raised again."""
+    problem as the notice's, its own headers; a 405's ``Allow`` names the
+    methods the page answers (`_page_allow`, empty when none), not the
+    core's, from `route_allow`, which names OPTIONS, that a page refuses);
+    any other exception is raised again."""
     answered = error_answer(exc, request)
     if answered is None:
         raise exc
     status, body, headers = answered
     headers = dict(headers)
     if status == 405:
-        headers["Allow"] = ", ".join(allow)
+        headers["Allow"] = ", ".join(_page_allow(resource_type, kind))
     return _Answer(status, body, kind, headers=headers)
 
 

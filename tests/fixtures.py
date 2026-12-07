@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 import threading
@@ -72,6 +73,53 @@ DATA_PATH = os.path.join(ROOT_PATH, 'data')
 RESOURCE_ENDPOINT_PREFIX = "partner-profiles"
 RESOURCE_ENDPOINT_DETAIL_NAME = f"{RESOURCE_ENDPOINT_PREFIX}-detail"
 RESOURCE_ENDPOINT_LIST_NAME = f"{RESOURCE_ENDPOINT_PREFIX}-list"
+
+
+def isolate_representations(monkeypatch):
+    """The representations and kind claims registered in the process
+    (`scrud_django.registration._REPRESENTATIONS`, one per type IRI: a
+    stored type's representation, or a computed type's claim), and the
+    router factories' document claims (`_ROUTER_DOCUMENTS`), as they
+    are, for a test registering its own type IRIs with representations
+    of its own, test by test: what it registers is forgotten after it."""
+    from scrud_django import registration
+
+    monkeypatch.setattr(
+        registration,
+        "_REPRESENTATIONS",
+        {
+            iri: dataclasses.replace(
+                entry,
+                registrants=dict(entry.registrants),
+                claims=dict(entry.claims),
+                computed_specs=dict(entry.computed_specs),
+            )
+            for iri, entry in registration._REPRESENTATIONS.items()
+        },
+    )
+    monkeypatch.setattr(
+        registration, "_ROUTER_DOCUMENTS", set(registration._ROUTER_DOCUMENTS)
+    )
+
+
+def forget_pending_slugs(*slugs):
+    """Forget the registrations pending by each of `slugs`
+    (`scrud_django.registration._PENDING_REGISTRATIONS`) and the deferrals
+    recorded behind them (`_DEFERRALS`), so that none is pending in their
+    place in a later test."""
+    from scrud_django import registration
+
+    with registration._PENDING_LOCK:
+        registration._DEFERRALS[:] = [
+            deferral
+            for deferral in registration._DEFERRALS
+            if not (
+                deferral.pending is registration._PENDING_REGISTRATIONS
+                and deferral.key in slugs
+            )
+        ]
+        for slug in slugs:
+            registration._PENDING_REGISTRATIONS.pop(slug, None)
 
 
 def unapply_a_scrud_migration(alias="default"):
@@ -245,6 +293,23 @@ def assign_role(definition, *rbac_contexts):
             user=user,
             role=role,
             rbac_context=rbac_context,
+            etag=uuid4().hex,
+            modified_at=now(),
+        ).save()
+    return user
+
+
+def user_with(*grants):
+    """A user holding each ``(role definition, context)`` of `grants`, each
+    a role of its own."""
+    user = UserFactory()
+    for definition, context in grants:
+        role = Role(definition=definition, etag=uuid4().hex, modified_at=now())
+        role.save()
+        RoleAssignment(
+            user=user,
+            role=role,
+            rbac_context=context,
             etag=uuid4().hex,
             modified_at=now(),
         ).save()
@@ -485,3 +550,43 @@ def uniform_errors_set(uniform):
     return override_settings(
         SCOPED_RBAC=dict(settings.SCOPED_RBAC, UNIFORM_ERRORS=uniform)
     )
+
+
+def isolate_code_families(monkeypatch):
+    """The families declared in code (`scrud_django.families.type_family`),
+    as they are, for a test declaring its own: what it declares is
+    forgotten after it."""
+    from scrud_django.core import families
+
+    monkeypatch.setattr(families, "_code_families", dict(families._code_families))
+
+
+def store_defined_type(type_uri, slug, schema, context, *, served=None):
+    """The type `type_uri` stored (`registration.store_type`, revision 1,
+    on `type_db`) with the ``TypeDefinition`` resource defining it, as a
+    definition written through the API leaves them (its write hooks not
+    run): only a type with a definition is served by its family (R10).
+    `served` is the definition's ``served`` map (``{"*": "latest"}`` by
+    default). Returns the type's row."""
+    from scrud_django.core.families import SERVED_EVERYWHERE, TYPE_DEFINITION_TYPE_URI
+    from scrud_django.models import Resource
+    from scrud_django.registration import (
+        get_resource_type_for_iri,
+        store_type,
+        type_db,
+    )
+
+    row = store_type(type_uri, slug, 1, schema, context, using=type_db())
+    definition_type = get_resource_type_for_iri(TYPE_DEFINITION_TYPE_URI)
+    content = {
+        "type_uri": type_uri,
+        "slug": slug,
+        "revision": 1,
+        "schema": schema,
+        "context": context,
+        "served": dict(SERVED_EVERYWHERE if served is None else served),
+    }
+    ResourceRegistration.register_instance(
+        Resource(content=content, resource_type=definition_type)
+    )
+    return row

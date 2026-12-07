@@ -3,6 +3,7 @@ served by a hand-written ninja router (`tests.own_models`) gets scrud's
 workflow check, its signals and its workflow actions, as a resource does."""
 
 import logging
+import pickle
 
 import pytest
 from django.db import connections
@@ -16,7 +17,10 @@ from scoped_rbac import access
 from scrud_django.core import transitions
 from scrud_django.core.authz import _workflow_authorized
 from scrud_django.core.signals import scrud_post_delete, scrud_post_save
-from scrud_django.exceptions import HiddenWorkflowTransitionError
+from scrud_django.exceptions import (
+    CheckedBodyMismatch,
+    HiddenWorkflowTransitionError,
+)
 from scrud_django.ninja import ModelWorkflow, workflow_check
 from scrud_django.ninja.errors import PROBLEM_JSON
 from scrud_django.registration import (
@@ -25,7 +29,7 @@ from scrud_django.registration import (
 )
 
 from .factories import UserFactory
-from .fixtures import admin_login, assign_role  # noqa: F401
+from .fixtures import admin_login, assign_role, user_with  # noqa: F401
 from .models import Article
 from .workflow_actions import article_calls
 from .workflow_defaults import ARTICLE, article_state
@@ -548,6 +552,176 @@ def test_a_delete_of_a_row_deleted_meanwhile_is_missing(
         ]
 
 
+def moved_before_the_lock(monkeypatch, article, context):
+    """`article`'s row moved to `context` by another request's committed
+    write after the route has loaded and authorized it (``rbac_load``),
+    just before ``save_checked`` or ``delete_checked`` opens its transaction
+    and reads the row again under the lock: the interleaving two concurrent
+    requests can take, made deterministic."""
+
+    def moved_first(write):
+        def run(self, *args, **kwargs):
+            with transitions.checked_save(Article):
+                Article.objects.filter(pk=article.pk).update(rbac_context=context)
+            return write(self, *args, **kwargs)
+
+        return run
+
+    for name in ("_save_checked", "_delete_checked"):
+        monkeypatch.setattr(
+            ModelWorkflow, name, moved_first(getattr(ModelWorkflow, name))
+        )
+
+
+#: Whether the writer in "a" may also read articles in "b": a write to a row
+#: moved there is then refused with 403, else 404 (the row is hidden), as
+#: ``rbac_load`` answers for a row it loads in "b".
+READS_B = pytest.mark.parametrize(
+    "reads_b, status", [(False, 404), (True, 403)], ids=["unreadable", "readable"]
+)
+
+
+def writer_in_a(client, reads_b):
+    """`client` logged in as a non-superuser who may write articles in "a"
+    only (and, with `reads_b`, read them in "b")."""
+    grants = [(WRITER, "a"), (READER, "b")] if reads_b else [(WRITER, "a")]
+    client.force_login(user_with(*grants))
+    return client
+
+
+@READS_B
+@pytest.mark.parametrize(
+    "body",
+    [{"title": "x"}, {"title": "x", "rbac_context": "a"}],
+    ids=["title", "old-context"],
+)
+def test_a_put_to_a_row_moved_after_its_load_is_refused(
+    client, monkeypatch, reported, reads_b, status, body
+):
+    # The route's rbac_load allowed the PUT on the row in "a"; another
+    # request moved it to "b", where the writer may not write, before the
+    # lock. The route checks the row again as locked (check_stored=), so
+    # a PUT sending the old context back does not move it out of "b".
+    writer = writer_in_a(client, reads_b)
+    article = draft_in_a()
+    moved_before_the_lock(monkeypatch, article, "b")
+    response = writer.put(item(article.pk), body, content_type="application/json")
+    assert response.status_code == status, response.content
+    stored = Article.objects.get(pk=article.pk)
+    assert (stored.title, stored.rbac_context) == ("t", "b")
+    assert reported == []
+
+
+@READS_B
+def test_a_delete_of_a_row_moved_after_its_load_is_refused(
+    client, monkeypatch, reported_deletes, reads_b, status
+):
+    writer = writer_in_a(client, reads_b)
+    article = draft_in_a()
+    moved_before_the_lock(monkeypatch, article, "b")
+    response = writer.delete(item(article.pk))
+    assert response.status_code == status, response.content
+    assert Article.objects.get(pk=article.pk).rbac_context == "b"
+    assert reported_deletes == []
+
+
+def test_a_put_and_delete_of_a_row_still_where_it_was_loaded_pass(
+    client, reported, reported_deletes
+):
+    # The check of the locked row allows what rbac_load allowed when the row
+    # has not moved.
+    writer = writer_in_a(client, reads_b=False)
+    article = draft_in_a()
+    response = writer.put(
+        item(article.pk), {"title": "x"}, content_type="application/json"
+    )
+    assert response.status_code == 200, response.content
+    assert Article.objects.get(pk=article.pk).title == "x"
+    assert len(reported) == 1
+    assert writer.delete(item(article.pk)).status_code == 204
+    assert not Article.objects.filter(pk=article.pk).exists()
+    assert len(reported_deletes) == 1
+
+
+def test_check_stored_runs_on_the_locked_row_before_the_write(reported):
+    # save_checked and delete_checked run check_stored on the row as read
+    # again under the lock (a fresh instance, not the caller's), before the
+    # workflow check, the save or the delete; a refusal there leaves the
+    # row and the caller's instance as they were and sends nothing.
+    workflow = own_models().ARTICLE_WORKFLOW
+    article = draft_in_a()
+    stale = Article.objects.get(pk=article.pk)
+    Article.objects.filter(pk=article.pk).update(rbac_context="b")
+    seen = []
+
+    def refuse(stored):
+        seen.append((stored is stale, stored.pk, stored.rbac_context))
+        raise access.AccessDenied()
+
+    values = {"title": "x"}
+    with pytest.raises(access.AccessDenied):
+        workflow.save_checked(
+            put_request(assign_role(WRITER, "a")),
+            instance=stale,
+            values=values,
+            save=own_models().updater(stale, values),
+            check_stored=refuse,
+        )
+    with pytest.raises(access.AccessDenied):
+        workflow.delete_checked(
+            put_request(assign_role(WRITER, "a"), method="delete"),
+            instance=stale,
+            check_stored=refuse,
+        )
+    assert seen == [(False, article.pk, "b")] * 2
+    assert (stale.title, stale.rbac_context) == ("t", "a")
+    stored = Article.objects.get(pk=article.pk)
+    assert (stored.title, stored.rbac_context) == ("t", "b")
+    assert reported == []
+
+
+@pytest.mark.parametrize("method", ["put", "delete"])
+def test_the_routers_stored_check_refuses_any_reserved_context(method):
+    # tests.own_models' stored_check (the README's) refuses, as
+    # ModelWorkflow's own object check does, a row any of whose contexts
+    # (contexts_for's: here object_contexts reading an rbac_contexts
+    # attribute) is reserved, even to a superuser the object check would
+    # allow (it drops reserved contexts).
+    article = draft_in_a()
+    request = put_request(UserFactory(is_staff=True, is_superuser=True), method)
+    check = own_models().stored_check(request)
+    check(article)  # The control: allowed in "a".
+    article.rbac_contexts = ["a", "__reserved"]
+    with pytest.raises(access.ObjectNotFound):
+        check(article)
+
+
+def test_a_create_with_a_stored_check_is_a_type_error(calls, reported):
+    # A create has no stored row to run check_stored on: a route passing
+    # its object check to a create meant it to run, so the call is refused
+    # (TypeError), never skipped, before anything is checked or saved.
+    workflow = own_models().ARTICLE_WORKFLOW
+    request = put_request(assign_role(WRITER, "a"), method="post")
+    values = {"title": "t", "state": "draft", "rbac_context": "a"}
+    ran = []
+
+    def stored_check(stored):
+        ran.append("check_stored")
+
+    def save():
+        ran.append("save")
+        return Article.objects.create(**values)
+
+    with pytest.raises(TypeError, match="check_stored"):
+        workflow.save_checked(
+            request, instance=None, values=values, save=save, check_stored=stored_check
+        )
+    assert ran == []
+    assert not Article.objects.exists()
+    assert (calls, reported) == ([], [])
+    assert not _workflow_authorized(request, type_iri=ARTICLE, stored_pk=None)
+
+
 def test_a_model_in_no_context_reports_under_the_default_policy(
     registry, calls, django_capture_on_commit_callbacks
 ):
@@ -575,12 +749,16 @@ def test_a_model_in_no_context_reports_under_the_default_policy(
     assert kwargs["transition_error"] is None
 
 
-def test_a_save_writing_other_than_the_checked_values_warns(
+def test_a_save_writing_other_than_the_checked_values_is_refused(
     calls, django_capture_on_commit_callbacks, caplog
 ):
     # The workflow check passed draft -> published; the router's save (or a
-    # Model.save override) writes archived instead, which the checked save
-    # does not log at pre-save: the toolkit logs it once the row is saved.
+    # Model.save override) writes archived instead. Until 0.18 that was
+    # saved and logged as a skipped check; now each field the checked
+    # values name must hold its checked value in the saved row (as the
+    # field stores it), and the transitions must be the authorized ones:
+    # CheckedBodyMismatch, the write rolled back, nothing sent and nothing
+    # logged.
     workflow = own_models().ARTICLE_WORKFLOW
     request = put_request(assign_role(WRITER, "a"))
     article = draft_in_a()
@@ -592,27 +770,107 @@ def test_a_save_writing_other_than_the_checked_values_warns(
 
     with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
         with django_capture_on_commit_callbacks(execute=True):
+            with pytest.raises(CheckedBodyMismatch) as raised:
+                workflow.save_checked(
+                    request,
+                    instance=article,
+                    values={"state": "published"},
+                    save=archived,
+                )
+    # The diagnosis is on `diagnosis`; str() is the generic detail.
+    assert f"tests.Article pk {article.pk}" in raised.value.diagnosis
+    assert "differs in state" in raised.value.diagnosis
+    assert str(raised.value) == CheckedBodyMismatch.default_detail
+    assert raised.value.status_code == 500
+    assert raised.value.saved["state"] == "archived"
+    assert raised.value.checked["state"] == "published"
+    assert [r for r in caplog.records if r.name == "scrud_django.workflow"] == []
+    assert Article.objects.get(pk=article.pk).state == "draft"
+    assert calls == []
+    # The request's workflow mark is consumed all the same.
+    assert not _workflow_authorized(request, type_iri=ARTICLE, stored_pk=article.pk)
+
+
+def test_a_checked_body_mismatchs_args_and_repr_carry_no_diagnosis():
+    # BaseException records the positional argument whatever __init__ does,
+    # so a route logging or answering repr(e) or e.args would reveal the
+    # diagnosis: they carry the generic detail, as str(e) does. Pickled (a
+    # task queue, a multiprocessing pool), it keeps its diagnosis apart
+    # (the test pickles its own error: nothing untrusted is loaded).
+    diagnosis = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    error = CheckedBodyMismatch(diagnosis, checked={"state": "a"}, saved={"state": "b"})
+    assert error.args == (CheckedBodyMismatch.default_detail,)
+    for shown in (repr(error), str(error), str(error.args)):
+        for internal in ("tests.Article", "tests://Article", "pk 7", "state"):
+            assert internal not in shown, (internal, shown)
+    copy = pickle.loads(pickle.dumps(error))
+    assert type(copy) is CheckedBodyMismatch
+    assert copy.diagnosis == diagnosis
+    assert (copy.checked, copy.saved) == ({"state": "a"}, {"state": "b"})
+    assert copy.args == (CheckedBodyMismatch.default_detail,)
+    assert str(copy) == copy.detail == CheckedBodyMismatch.default_detail
+    assert copy.detail.code == "checked_body_mismatch"
+
+
+def test_an_own_model_route_answers_a_mismatched_save_without_its_internals(
+    writer, calls, monkeypatch, caplog
+):
+    # A Model.save override rewriting the checked state: the route's bug, a
+    # 500 whose message (the model, its key, the type IRI, the fields) is
+    # logged at ERROR, never answered: the body's detail is the generic
+    # default_detail.
+    article = draft_in_a()
+    original = Article.save
+
+    def rewriting(self, *args, **kwargs):
+        if self.state == "published":
+            self.state = "archived"
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Article, "save", rewriting)
+    with caplog.at_level(logging.ERROR):
+        response = writer.put(
+            item(article.pk), {"state": "published"}, content_type="application/json"
+        )
+    assert response.status_code == 500, response.content
+    assert response["Content-Type"] == PROBLEM_JSON
+    body = response.json()
+    assert body["detail"] == CheckedBodyMismatch.default_detail, body
+    assert body["status"] == 500
+    for internal in ("tests.Article", ARTICLE, f"pk {article.pk}", "differs in"):
+        assert internal not in response.content.decode(), (internal, body)
+    # (Django's own django.request record of the 500 names the path only.)
+    (logged,) = [r for r in caplog.records if r.name == "scrud_django.errors"]
+    assert logged.levelno == logging.ERROR
+    assert f"tests.Article pk {article.pk}" in logged.getMessage()
+    assert ARTICLE in logged.getMessage()
+    assert "differs in state" in logged.getMessage()
+    assert Article.objects.get(pk=article.pk).state == "draft"
+    assert calls == []
+
+
+def test_a_save_writing_another_checked_value_in_the_same_state_is_refused(
+    calls, django_capture_on_commit_callbacks
+):
+    # The same transitions (draft -> draft), another title than the checked
+    # one: the saved body is not the checked body.
+    workflow = own_models().ARTICLE_WORKFLOW
+    request = put_request(assign_role(WRITER, "a"))
+    article = draft_in_a()
+
+    def retitled():
+        article.title = "not checked"
+        article.save()
+        return article
+
+    with django_capture_on_commit_callbacks(execute=True):
+        with pytest.raises(CheckedBodyMismatch) as raised:
             workflow.save_checked(
-                request,
-                instance=article,
-                values={"state": "published"},
-                save=archived,
+                request, instance=article, values={"title": "u"}, save=retitled
             )
-    found = [
-        record.getMessage()
-        for record in caplog.records
-        if record.name == "scrud_django.workflow" and record.levelno == logging.WARNING
-    ]
-    assert len(found) == 1, found
-    assert found[0].startswith(
-        f"Saving tests.Article pk {article.pk} of tests://Article skipped the "
-        "workflow check, which it fails in context 'a'"
-    )
-    # Saved, and reported as for a resource: the signal names the error.
-    assert Article.objects.get(pk=article.pk).state == "archived"
-    [(_, kwargs)] = calls
-    assert kwargs["transition_data"] is None
-    assert kwargs["transition_error"] is not None
+    assert "differs in title" in raised.value.diagnosis
+    assert Article.objects.get(pk=article.pk).title == "t"
+    assert calls == []
 
 
 def test_a_save_must_return_one_instance(calls, django_capture_on_commit_callbacks):
@@ -667,9 +925,10 @@ def test_an_own_model_create_sends_the_checked_decision(writer, reported):
     assert decision.transition_data.transition == "__INITIALIZE__"
 
 
-def test_an_own_model_save_that_wrote_another_state_sends_the_recomputed_decision(
-    reported, caplog
-):
+def test_an_own_model_save_that_wrote_another_state_sends_nothing(reported, caplog):
+    # Until 0.18 the decision recomputed from the saved state (checked
+    # false) was sent and the invalid context logged; the save is refused
+    # now (CheckedBodyMismatch), so nothing is sent or logged.
     workflow = own_models().ARTICLE_WORKFLOW
     request = put_request(assign_role(WRITER, "a"))
     article = draft_in_a()
@@ -680,25 +939,13 @@ def test_an_own_model_save_that_wrote_another_state_sends_the_recomputed_decisio
         return article
 
     with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
-        workflow.save_checked(
-            request, instance=article, values={"state": "published"}, save=archived
-        )
-    [kwargs] = reported
-    decision = kwargs["decision"]
-    assert decision.checked is False
-    assert decision.proposed["state"] == "archived"
-    # The saved state (draft -> archived) is invalid in context "a": no
-    # transition there, and the error is the one reported.
-    assert dict(kwargs["transitions"]) == {"a": None}
-    assert set(decision.errors) == {"a"}
-    assert kwargs["transition_error"] is decision.errors["a"]
-    assert kwargs["transitions"] == decision.transitions
-    assert kwargs["transition_data"] is None
-    assert kwargs["transition_error"] is not None
-    assert any(
-        r.name == "scrud_django.workflow" and r.levelno == logging.WARNING
-        for r in caplog.records
-    )
+        with pytest.raises(CheckedBodyMismatch):
+            workflow.save_checked(
+                request, instance=article, values={"state": "published"}, save=archived
+            )
+    assert reported == []
+    assert [r for r in caplog.records if r.name == "scrud_django.workflow"] == []
+    assert Article.objects.get(pk=article.pk).state == "draft"
 
 
 def test_an_own_model_update_leaving_a_context_sends_the_checked_decision(reported):
@@ -752,14 +999,15 @@ def test_an_own_model_superuser_override_is_reported_and_logged(
     assert decision.get("a").overridden.message in message
 
 
-def test_an_own_model_override_whose_save_drifted_sends_the_recomputed_decision(
+def test_an_own_model_override_whose_save_drifted_is_refused(
     admin_login, reported, caplog
 ):
     # The superuser's override checked draft -> archived in "a" (refused by
     # the policy); the save wrote another invalid state there (draft ->
-    # bogus): another error than the one overridden, so another write. The
-    # recompute is sent, unchecked, and the context logged as a skipped
-    # check, not as an override.
+    # bogus): another write than the one overridden. Until 0.18 the
+    # recompute was sent, unchecked, and logged as a skipped check; it is
+    # refused now (CheckedBodyMismatch), and neither the override nor a
+    # skipped check is logged.
     workflow = own_models().ARTICLE_WORKFLOW
     request = put_request(admin_login)
     article = draft_in_a()
@@ -770,19 +1018,14 @@ def test_an_own_model_override_whose_save_drifted_sends_the_recomputed_decision(
         return article
 
     with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
-        workflow.save_checked(
-            request, instance=article, values={"state": "archived"}, save=bogus
-        )
-    [kwargs] = reported
-    decision = kwargs["decision"]
-    assert decision.checked is False
-    assert decision.proposed["state"] == "bogus"
-    assert decision.overrides == ()
-    assert dict(kwargs["transitions"]) == {"a": None}
-    assert set(decision.errors) == {"a"}
-    records = [r for r in caplog.records if r.name == "scrud_django.workflow"]
-    assert [r.levelno for r in records] == [logging.WARNING]
-    assert "skipped the workflow check" in records[0].getMessage()
+        with pytest.raises(CheckedBodyMismatch) as raised:
+            workflow.save_checked(
+                request, instance=article, values={"state": "archived"}, save=bogus
+            )
+    assert "differs in state" in raised.value.diagnosis
+    assert reported == []
+    assert [r for r in caplog.records if r.name == "scrud_django.workflow"] == []
+    assert Article.objects.get(pk=article.pk).state == "draft"
 
 
 @pytest.fixture
@@ -866,3 +1109,35 @@ def test_an_own_model_delete_sends_its_user(writer, reported_deletes):
     assert response.status_code == 204, response.content
     [kwargs] = reported_deletes
     assert kwargs["user"] == writer.user
+
+
+def test_checked_values_compare_as_the_fields_store_them():
+    # The checked body's comparison with the saved row (save_checked's
+    # CheckedBodyMismatch): each value as its field stores it.
+    import datetime
+    import decimal
+
+    from scrud_django.ninja.workflow import _same_field_value
+
+    from .models import Event, Note, Person
+
+    author = Person.objects.create()
+    note = Note(
+        text="t",
+        etag="1",
+        modified_at=datetime.datetime(2026, 11, 24, 8, tzinfo=datetime.UTC),
+        author=author,
+    )
+    # A foreign key given as its id in text, by attname or as the instance.
+    assert _same_field_value(Note, note, "author_id", str(author.pk))
+    assert _same_field_value(Note, note, "author", author)
+    assert not _same_field_value(Note, note, "author_id", str(author.pk + 1))
+    # A datetime given as text at another offset: the same instant.
+    assert _same_field_value(Note, note, "modified_at", "2026-11-24T10:00:00+02:00")
+    assert not _same_field_value(Note, note, "modified_at", "2026-11-24T10:00:00Z")
+    # A decimal at another scale: the same amount.
+    event = Event(price=decimal.Decimal("1.50"))
+    assert _same_field_value(Event, event, "price", "1.5")
+    assert not _same_field_value(Event, event, "price", "1.05")
+    # An attribute that is no concrete field is not stored with the row.
+    assert _same_field_value(Note, note, "not_a_field", object())

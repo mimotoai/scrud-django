@@ -609,7 +609,7 @@ def test_an_empty_slug_is_refused_before_any_side_effect():
     assert _registered_state() == before
 
 
-@pytest.mark.parametrize("slug", ["{pk}", "a/b", "a b", "a.b", "é"])
+@pytest.mark.parametrize("slug", ["{pk}", "a/b", "a b", "a.b", "é", "t\n"])
 def test_a_slug_that_is_not_one_url_segment_is_refused(slug):
     _refused([_spec(slug=slug)], match="URL segment")
     spec = dataclasses.replace(_spec(), slug=slug)

@@ -4,6 +4,7 @@ routes answer it with (``scrud_exception_handler``, the configured
 ``EXCEPTION_HANDLER``), uniform errors on and off."""
 
 import json
+import logging
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
@@ -20,8 +21,9 @@ from safetydance_django.test import *  # noqa: F403, F401
 from scoped_rbac import access
 
 from scrud_django.core.errors import error_answer, parse_error_detail
-from scrud_django.drf.exceptions import scrud_exception_handler
+from scrud_django.drf.exceptions import as_drf, scrud_exception_handler
 from scrud_django.exceptions import (
+    CheckedBodyMismatch,
     ContentFilterError,
     JsonValidationError,
     MethodNotAllowedError,
@@ -59,6 +61,7 @@ CASES = {
     "UIComponentNameTakenError": same(UIComponentNameTakenError("row")),
     "JsonValidationError": same(json_invalid()),
     "QueryParameterError": same(QueryParameterError({"a": ["Not a key."]})),
+    "CheckedBodyMismatch": same(CheckedBodyMismatch("The save of tests.Article")),
     # The scrud errors standing for an error DRF answers through
     # scoped-rbac's handler: answered as that one.
     "ContentFilterError": (
@@ -163,6 +166,79 @@ def test_error_answer_matches_the_drf_answer_to_the_anonymous(case, uniform):
             assert (status, _body, headers) == drf_answer(
                 drf_exc, anonymous, view=Challenging()
             )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("uniform", [True, False])
+def test_a_checked_body_mismatch_answers_its_generic_detail_and_logs_the_message(
+    admin_login, uniform, caplog
+):
+    # Its diagnosis names the model, the key, the type IRI and the fields:
+    # the route's bug report, for the server's log, where it is raised
+    # (ModelWorkflow.save_checked; tests/test_versioned_v0.py's
+    # test_a_raised_mismatch_answered_by_scruds_handlers_logs_once). The
+    # client (ninja, DRF, the UI's notice, all through response_data) gets
+    # the generic detail, and answering logs it no more.
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    for answer in (core_answer, drf_answer):
+        caplog.clear()
+        with uniform_errors_set(uniform), caplog.at_level(logging.ERROR):
+            status, body, _headers = answer(CheckedBodyMismatch(message), admin_login)
+        assert status == 500
+        assert body["detail"] == CheckedBodyMismatch.default_detail, body
+        assert body["status"] == 500
+        assert body["title"] == "Checked body mismatch"
+        for internal in ("tests.Article", "tests://Article", "pk 7", "state"):
+            assert internal not in json.dumps(body), (internal, body)
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+def test_a_checked_body_mismatch_carries_its_diagnosis_apart():
+    # Its diagnosis is the route's bug report: on `diagnosis` only. Its
+    # detail, str() and DRF's view of it (as_drf, a handler answering
+    # {"detail": str(e)}) are the generic default_detail.
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    error = CheckedBodyMismatch(message, checked={"state": "a"}, saved={"state": "b"})
+    assert error.diagnosis == message
+    assert str(error) == error.detail == CheckedBodyMismatch.default_detail
+    assert error.detail.code == "checked_body_mismatch"
+    assert error.get_full_details() == {
+        "message": CheckedBodyMismatch.default_detail,
+        "code": "checked_body_mismatch",
+    }
+    assert (error.checked, error.saved) == ({"state": "a"}, {"state": "b"})
+    wrapped = as_drf(error)
+    assert str(wrapped.detail) == CheckedBodyMismatch.default_detail
+    assert wrapped.status_code == 500
+    for internal in ("tests.Article", "tests://Article", "pk 7"):
+        assert internal not in str(error)
+        assert internal not in str(wrapped.detail)
+    # Without a diagnosis, the generic detail is it.
+    assert CheckedBodyMismatch().diagnosis == CheckedBodyMismatch.default_detail
+
+
+def test_drfs_default_handler_answers_no_diagnosis():
+    # A DRF project whose EXCEPTION_HANDLER is DRF's own (not scrud's)
+    # answers the wrapped error's detail.
+    from rest_framework.views import exception_handler
+
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    response = exception_handler(as_drf(CheckedBodyMismatch(message)), {})
+    assert response.status_code == 500
+    assert response.data == {"detail": CheckedBodyMismatch.default_detail}
+
+
+@pytest.mark.django_db
+def test_answering_a_checked_body_mismatch_logs_nothing(admin_login, caplog):
+    # Its diagnosis is logged once where it is raised; answering it, once or
+    # twice, on either front end, logs nothing more.
+    message = "The save of tests.Article pk 7 (tests://Article) differs in state"
+    error = CheckedBodyMismatch(message)
+    with caplog.at_level(logging.ERROR):
+        for _ in range(2):
+            core_answer(error, admin_login)
+            drf_answer(error, admin_login)
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
 @pytest.mark.parametrize("exc", [ValueError("x"), KeyError("k"), RuntimeError()])

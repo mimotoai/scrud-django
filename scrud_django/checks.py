@@ -1,8 +1,20 @@
 """Django system checks for scrud-django (registered in ``ScrudConfig.ready``)."""
 
+import contextlib
+import re
+from urllib.parse import unquote
+
 from django.core import checks
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    DatabaseError,
+    InterfaceError,
+    connections,
+    transaction,
+)
 
 from scrud_django.conf import DefaultWorkflowPolicies
+from scrud_django.core.urls import _namespace_counts
 
 HINT = 'Fix SCRUD_WORKFLOW["DEFAULT_WORKFLOW_POLICIES"].'
 
@@ -690,24 +702,6 @@ def check_list_filters(app_configs, **kwargs):
     return list_filter_errors(get_resolver().url_patterns)
 
 
-def _namespace_counts(patterns, outer="", counts=None):
-    """How many includes of the URL `patterns` (walked recursively) are named
-    each namespace, qualified by the namespaces they are nested in
-    (``outer:inner``), as Django reverses them."""
-    from django.urls import URLResolver
-
-    counts = {} if counts is None else counts
-    for entry in patterns:
-        if not isinstance(entry, URLResolver):
-            continue
-        namespace = outer
-        if entry.namespace:
-            namespace = f"{outer}:{entry.namespace}" if outer else entry.namespace
-            counts[namespace] = counts.get(namespace, 0) + 1
-        _namespace_counts(entry.url_patterns, namespace, counts)
-    return counts
-
-
 def check_api_namespaces(app_configs, **kwargs):
     """An Error (``scrud_django.E010``) for each namespace a scrud ninja API
     names its routes in (``api(urls_namespace=...)``, noted in
@@ -717,33 +711,705 @@ def check_api_namespaces(app_configs, **kwargs):
     ``"scrud"``. Django reverses the namespace's names within its first
     include only, so every scrudful route of the other API fails (a 500:
     scrudful cannot reverse its HTTP Schema Resource route) and links
-    reversed in the namespace point at the first. Registered with Django's
+    reversed in the namespace point at the first. An API version's
+    namespace (``api(label=...)``) included more than once under the
+    same full namespace is reported here too, naming the version: its
+    links are reversed within that namespace, which Django resolves to the
+    first include whichever served the request. A version under several distinct full namespaces
+    (``a:scrud-v1`` and ``b:scrud-v1``) is ``scrud_django.E014`` instead,
+    so neither condition is reported twice. Registered with Django's
     ``urls`` tag."""
     from django.urls import get_resolver
 
     from scrud_django.core.urls import api_namespaces
+    from scrud_django.core.versions import version_for_namespace
 
     # Read first: importing the URLconf builds its APIs, which note their
     # namespaces.
     counts = _namespace_counts(get_resolver().url_patterns)
     noted = {namespace for namespace in api_namespaces() if namespace}
+    errors = []
+    for namespace, count in counts.items():
+        short = namespace.rsplit(":", 1)[-1]
+        if count < 2:
+            continue
+        version = version_for_namespace(short)
+        if version is not None:
+            errors.append(
+                checks.Error(
+                    f"The URL namespace {namespace!r} of the scrud API version "
+                    f"{version.label!r} is included {count} times: Django "
+                    "reverses its names within the first include only, so "
+                    "every link and HTTP Schema Resource the version reverses "
+                    "points at the first include, whichever include served the "
+                    "request: a version is served at one location.",
+                    hint=(
+                        "Include each version's api().urls once; serve another "
+                        "location as a version of its own."
+                    ),
+                    obj=namespace,
+                    id="scrud_django.E010",
+                )
+            )
+        elif short in noted:
+            errors.append(
+                checks.Error(
+                    f"The URL namespace {namespace!r} of a scrud API is included "
+                    f"{count} times: Django reverses its names within the first "
+                    "include only, so the requests of the other API's routes fail "
+                    "(500: their HTTP Schema Resource routes cannot be reversed) "
+                    "and links point at the first API.",
+                    hint=(
+                        "Give each scrud_django.ninja.api() its own urls_namespace; "
+                        "an app building its own api() in the default namespace "
+                        "'scrud' replaces include(\"scrud_django.urls\") rather "
+                        "than adding to it."
+                    ),
+                    obj=namespace,
+                    id="scrud_django.E010",
+                )
+            )
+    return errors
+
+
+def _routed_full_namespaces(counts, short):
+    """The full namespaces (``outer:inner``) of `counts` (`_namespace_counts`)
+    whose last segment is `short`, sorted."""
+    return sorted(full for full in counts if full.rpartition(":")[2] == short)
+
+
+def check_api_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E014``) for each API version
+    (``api(label=...)``, `scrud_django.core.versions.versions`) whose
+    namespace the project's URLconf (``ROOT_URLCONF``) routes under two or
+    more namespaces (``a:scrud-v1`` and ``b:scrud-v1``: which one its links
+    and documents name is undecided), and for each version the URLconf
+    declared (built while it imported,
+    `scrud_django.ninja.versions.declared_in`) but does not route at all.
+    Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.core.versions import versions
+    from scrud_django.ninja.versions import declared_in
+
+    resolver = get_resolver()
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(resolver.url_patterns)
+    errors = []
+    for label, version in versions().items():
+        routed = _routed_full_namespaces(counts, version.urls_namespace)
+        if len(routed) > 1:
+            errors.append(
+                checks.Error(
+                    f"The API version {label!r} (namespace "
+                    f"{version.urls_namespace!r}) is routed under "
+                    f"{len(routed)} namespaces, {', '.join(routed)}: a "
+                    "version is served at one location, which its links and "
+                    "documents name.",
+                    hint=(
+                        "Include each version's api().urls once; serve "
+                        "another location as a version of its own."
+                    ),
+                    obj=label,
+                    id="scrud_django.E014",
+                )
+            )
+        elif not routed and declared_in(label) == resolver.urlconf_name:
+            errors.append(
+                checks.Error(
+                    f"The API version {label!r} (namespace "
+                    f"{version.urls_namespace!r}) is declared by the URLconf "
+                    "but not routed: none of its routes is served, and no "
+                    "link into it reverses.",
+                    hint=(
+                        "Include the version's api().urls in the URLconf, or "
+                        "do not declare it."
+                    ),
+                    obj=label,
+                    id="scrud_django.E014",
+                )
+            )
+    return errors
+
+
+def check_version_slugs(app_configs, **kwargs):
+    """An Error (``scrud_django.E015``) for each slug one API version the
+    project's URLconf (``ROOT_URLCONF``) routes serves twice (two of its
+    types, a type and an own-model router's prefix, or either and a route
+    of scrud's own, ``ninja.api.RESERVED_SLUGS``), and for each type IRI it
+    serves under two slugs (`scrud_django.ninja.versions.slug_conflicts`):
+    within a version, a slug names one resource and a resource one slug.
+    Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.ninja.versions import built_versions, slug_conflicts
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    errors = []
+    for label, built in built_versions().items():
+        if not _routed_full_namespaces(counts, built.scrud_context.urls_namespace):
+            continue
+        for problem in slug_conflicts(
+            built.scrud_specs, built.scrud_declaration.routers
+        ):
+            errors.append(
+                checks.Error(
+                    f"In the API version {label!r}, {problem}.",
+                    hint=(
+                        "Give each type and each router of a version a slug "
+                        "of its own, and each type IRI one slug."
+                    ),
+                    obj=label,
+                    id="scrud_django.E015",
+                )
+            )
+    return errors
+
+
+def _unreversed_type_routes(full, specs):
+    """The route names of the types `specs` (each stored type's
+    ``<slug>-list`` and ``<slug>-detail``, a computed type's
+    ``<slug>-detail``) that do not reverse within the full namespace
+    `full` as scrud reverses its links: a list with no arguments, an item
+    with its key alone (`full`-qualified, in order)."""
+    from django.urls import NoReverseMatch, reverse
+
+    names = []
+    for spec in specs:
+        kinds = (("list", ()), ("detail", ("key",)))
+        if spec.kind != "json":
+            kinds = kinds[1:]
+        for kind, args in kinds:
+            name = f"{full}:{spec.slug}-{kind}"
+            try:
+                reverse(name, args=args)
+            except NoReverseMatch:
+                names.append(name)
+    return names
+
+
+def check_version_routes(app_configs, **kwargs):
+    """An Error (``scrud_django.E019``) for each API version the project's
+    URLconf (``ROOT_URLCONF``) routes under one namespace whose types'
+    routes (`scrud_django.ninja.versions.ScrudNinjaAPI.scrud_specs`, the
+    built-in and UI types' included) do not all reverse within that full
+    namespace as scrud reverses its links (`_unreversed_type_routes`): a
+    version mounted under a prefix that captures a path parameter
+    (``path("<str:tenant>/v1/", v1.urls)``), say. Within a version a failed
+    reverse never falls back to another API's route, so each of its links
+    to those routes (``href``, ``Location``, the catalog) would fail (a
+    500). A version routed under several namespaces is
+    ``scrud_django.E014``'s. The own-model routers' names are the app's and
+    are not reversed here. Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.ninja.versions import built_versions
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    errors = []
+    for label, built in built_versions().items():
+        routed = _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
+        if len(routed) != 1:
+            continue
+        (full,) = routed
+        missing = _unreversed_type_routes(full, built.scrud_specs)
+        if missing:
+            errors.append(
+                checks.Error(
+                    f"The API version {label!r} (namespace {full!r}) does not "
+                    f"reverse {len(missing)} of its types' routes as scrud "
+                    f"reverses its links ({', '.join(missing)}): within a "
+                    "version a failed reverse is an error, so every link to "
+                    "them would fail (500).",
+                    hint=(
+                        "Mount the version under a prefix that captures no "
+                        "path parameter: scrud reverses a list with no "
+                        "arguments and an item with its key alone."
+                    ),
+                    obj=label,
+                    id="scrud_django.E019",
+                )
+            )
+    return errors
+
+
+def _property_types(schema):
+    """Every property of the JSON Schema `schema` named ``rbac_context``,
+    as ``{"a.b": "string"}`` (its dotted path from the body, its JSON
+    Schema type, `_json_type`): local ``$ref``s (the root's own, as a
+    self-referencing model is written, and under ``allOf``, ``anyOf`` and
+    ``oneOf``, as a nested model with a default, or an optional one, is
+    written) followed, each once per path. A path reached more than once
+    (a union of models) has the types of all of them."""
+    found = {}
+    for path, kinds in _rbac_contexts(schema, schema, (), ()):
+        if path in found:
+            kinds = None if None in (kinds, found[path]) else kinds | found[path]
+        found[path] = kinds
+    return {path: _json_type(kinds) for path, kinds in found.items()}
+
+
+def schema_rbac_context_placement(schema) -> dict:
+    """The ``rbac_context`` placements of the JSON Schema `schema`, as
+    ``scrud_django.E018`` compares them (`_property_types`: ``{dotted
+    path: JSON type}``); ``ValueError`` when a local ``$ref`` in it
+    resolves to nothing, or it cannot be read otherwise."""
+    try:
+        return _property_types(schema)
+    except _UnreadableSchema as error:
+        raise ValueError(str(error)) from error
+    except Exception as error:  # a backstop, as `_placement`'s
+        raise ValueError(
+            f"reading it raised {type(error).__name__}: {error}"
+        ) from error
+
+
+def _rbac_contexts(schema, root, path, seen):
+    """``(dotted path, _json_types)`` for each ``rbac_context`` property
+    of `schema`, under the property path `path`, `seen` the local
+    ``$ref``s followed to reach it."""
+    for target, refs in _subschemas(schema, root, seen):
+        properties = target.get("properties") if isinstance(target, dict) else None
+        if not isinstance(properties, dict):
+            continue
+        for name, sub in properties.items():
+            here = (*path, name)
+            if name == "rbac_context":
+                yield ".".join(here), _json_types(sub, root, ())
+            else:
+                yield from _rbac_contexts(sub, root, here, refs)
+
+
+def _json_type(kinds):
+    """The JSON types `kinds` (`_json_types`) of an ``rbac_context``, as a
+    string comparable across spellings: one type by its name, several as
+    their sorted list, so ``["string", "null"]`` and ``anyOf: [{"type":
+    "string"}, {"type": "null"}]`` agree; ``"[]"`` for a schema that
+    states none (``true``, ``{}``: it admits anything), ``"nothing"`` for
+    one that admits no type (``enum: []``, a contradictory ``allOf``)."""
+    if kinds is None:
+        return "[]"
+    if not kinds:
+        return "nothing"
+    if len(kinds) == 1:
+        return next(iter(kinds))
+    return str(sorted(kinds))
+
+
+#: The JSON Schema type of a JSON value (``bool`` before ``int``).
+_VALUE_TYPES = (
+    (bool, "boolean"),
+    (int, "integer"),
+    (float, "number"),
+    (str, "string"),
+    (list, "array"),
+    (dict, "object"),
+)
+
+
+def _value_type(value):
+    if value is None:
+        return "null"
+    for kind, name in _VALUE_TYPES:
+        if isinstance(value, kind):
+            return name
+    return type(value).__name__
+
+
+def _json_types(sub, root, seen):
+    """The set of JSON types the schema `sub` admits, ``None`` when it
+    states none: its ``type``; else those of its ``enum`` (or ``const``)
+    values, as an Enum without a ``type`` is written; else what its local
+    ``$ref`` (an Enum field: ``{"$ref": "#/$defs/Team"}``) and its
+    ``allOf`` subschemas all admit, and what any of its ``anyOf`` or
+    ``oneOf`` options admits (an optional one: ``anyOf: [{"$ref": ...},
+    {"type": "null"}]``). Raises `_UnreadableSchema` for a local ``$ref``
+    that resolves to nothing. The schema ``false`` admits nothing (the
+    empty set), ``true`` anything."""
+    if sub is False:
+        return frozenset()
+    if not isinstance(sub, dict):
+        return None
+    kind = sub.get("type")
+    if kind is not None:
+        listed = kind if isinstance(kind, list) else [kind]
+        return frozenset(str(option) for option in listed)
+    if isinstance(sub.get("enum"), list):
+        return frozenset(_value_type(value) for value in sub["enum"])
+    if "const" in sub:
+        return frozenset([_value_type(sub["const"])])
+    every = []
+    ref = sub.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
+        every.append(_json_types(_pointed(root, ref), root, (*seen, ref)))
+    every.extend(_json_types(part, root, seen) for part in _listed(sub.get("allOf")))
+    options = [
+        _json_types(option, root, seen)
+        for keyword in ("anyOf", "oneOf")
+        for option in _listed(sub.get(keyword))
+    ]
+    if options and None not in options:
+        every.append(frozenset().union(*options))
+    stated = [kinds for kinds in every if kinds is not None]
+    return frozenset.intersection(*stated) if stated else None
+
+
+def _listed(value):
+    """`value` when it is a list (a keyword's subschemas), else nothing."""
+    return value if isinstance(value, list) else ()
+
+
+class _UncalledDocument(Exception):
+    """A document callable that raised a database error (a ``DatabaseError``,
+    a table ``migrate`` has not created yet, or an ``InterfaceError``, a
+    closed or unusable connection) when called; its message names the
+    exception."""
+
+
+class _UnreadableSchema(Exception):
+    """A document the check cannot read; its message says why. `hint`
+    says what to fix."""
+
+    hint = (
+        "Register a JSON Schema (a dict, its JSON text, or a callable "
+        "returning one that does not need the database)."
+    )
+
+    def __init__(self, message, hint=None):
+        super().__init__(message)
+        if hint is not None:
+            self.hint = hint
+
+
+#: A JSON Pointer token indexing a list (RFC 6901: no leading zero).
+_INDEX = re.compile(r"0|[1-9][0-9]*")
+
+
+def _pointed(root, ref):
+    """What the local ``$ref`` `ref` (``#/...``, a JSON Pointer in a URI
+    fragment, percent-decoded first: RFC 6901 section 6) points at in
+    `root`: a part indexes an object by key and a list by position (a
+    keyword's subschemas: ``#/allOf/0``, ``#/prefixItems/1``). Raises
+    `_UnreadableSchema` when it points at nothing."""
+    target = root
+    for part in unquote(ref[2:]).split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and part in target:
+            target = target[part]
+        elif (
+            isinstance(target, list)
+            and _INDEX.fullmatch(part)
+            and int(part) < len(target)
+        ):
+            target = target[int(part)]
+        else:
+            raise _UnreadableSchema(
+                f"its $ref {ref!r} resolves to nothing",
+                hint=(
+                    "Fix the $ref so it points at a definition in the same document."
+                ),
+            )
+    return target
+
+
+def _subschemas(sub, root, seen):
+    """`sub` and what it names by a local ``$ref`` or wraps in ``allOf``,
+    ``anyOf`` or ``oneOf``, as ``(schema, refs followed)``. A subschema
+    that is not an object (``true``, ``false``) names nothing. Raises
+    `_UnreadableSchema` for a local ``$ref`` that resolves to nothing: it
+    could hide an ``rbac_context``."""
+    yield sub, seen
+    if not isinstance(sub, dict):
+        return
+    ref = sub.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/") and ref not in seen:
+        target = _pointed(root, ref)
+        yield from _subschemas(target, root, (*seen, ref))
+    for keyword in ("allOf", "anyOf", "oneOf"):
+        for wrapped in _listed(sub.get(keyword)):
+            yield from _subschemas(wrapped, root, seen)
+
+
+def _describe_placement(found):
+    return ", ".join(f"{path} ({kind})" for path, kind in sorted(found.items())) or (
+        "none"
+    )
+
+
+def _savepoint():
+    """A savepoint for a document callable's database error, taken only when
+    the default database's connection is already in an atomic block (a
+    failed statement on PostgreSQL leaves that block aborted for the next
+    query, and a savepoint rolls back to before it); else no wrapper, so a
+    callable that touches no database opens no connection. A callable that
+    queries another database alias is not wrapped."""
+    connection = connections[DEFAULT_DB_ALIAS]
+    if connection.in_atomic_block:
+        return transaction.atomic(using=connection.alias)
+    return contextlib.nullcontext()
+
+
+def _placement(document):
+    """The ``rbac_context`` placements of `document`; raises
+    `_UncalledDocument` when it is a callable that raises a database error
+    (``DatabaseError`` or ``InterfaceError``; inside an atomic block it is
+    called under a savepoint, `_savepoint`),
+    `_UnreadableSchema` when it is a callable that raises anything else, or
+    when what it is (or returns) cannot be read as a JSON Schema."""
+    from scrud_django.core import documents
+
+    if isinstance(document, type):
+        raise _UnreadableSchema(
+            f"it is the class {document.__name__}, not a schema or a callable "
+            f"returning one (pass {document.__name__}.model_json_schema)"
+        )
+    if callable(document):
+        try:
+            with _savepoint():
+                document = document()
+        except (DatabaseError, InterfaceError) as error:
+            raise _UncalledDocument(f"{type(error).__name__}: {error}") from error
+        except Exception as error:
+            raise _UnreadableSchema(
+                f"calling it raised {type(error).__name__}: {error}",
+                hint="Fix the callable so that it returns the JSON Schema.",
+            ) from error
+    try:
+        schema = documents.resolved(document)
+    except Exception as error:
+        raise _UnreadableSchema(
+            f"parsing it raised {type(error).__name__}: {error}"
+        ) from error
+    if not isinstance(schema, dict):
+        raise _UnreadableSchema(
+            f"it is a {type(schema).__name__}, not a JSON Schema object"
+        )
+    try:
+        return _property_types(schema)
+    except _UnreadableSchema:
+        raise
+    except Exception as error:  # a backstop: a check never crashes
+        raise _UnreadableSchema(
+            f"reading it raised {type(error).__name__}: {error}"
+        ) from error
+
+
+def rbac_context_placements(routed, problems=None):
+    """For each type IRI, the ``rbac_context`` placements
+    (`_property_types`) of the input schema (else schema) of each of the
+    versions in `routed` that registered one: ``{iri: {label: {path:
+    type}}}``. A document that cannot be read is left out and appended to
+    `problems` as ``(iri, label, error)`` (an `_UncalledDocument` or an
+    `_UnreadableSchema`); without `problems` it raises that error."""
+    from scrud_django.core import documents
+
+    result = {}
+    for iri in documents.registered_iris():
+        placed = {}
+        for label, registered in documents.versions_documents(iri).items():
+            document = registered.input_schema or registered.schema
+            if label in routed and document is not None:
+                try:
+                    placed[label] = _placement(document)
+                except (_UncalledDocument, _UnreadableSchema) as error:
+                    if problems is None:
+                        raise
+                    problems.append((iri, label, error))
+        if placed:
+            result[iri] = placed
+    return result
+
+
+def check_rbac_context_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E018``) for each own-model or computed type
+    IRI that the API versions the project's URLconf (``ROOT_URLCONF``)
+    routes serve with ``rbac_context`` at different places, or of different
+    JSON Schema types, in their input schemas
+    (``ApiContext.register_documents(..., input_schema=...)``, else their
+    ``schema``; a computed type's ``schema_func``): a grant's condition
+    reads the body's fields, and ``rbac_context`` is the one every version
+    names alike, so one grant answers alike whichever version carries a
+    request.
+    A nullable ``rbac_context`` (``str | None``, whose type is the list
+    of its options) is a different type from a plain string; an Enum's
+    type is its JSON type (a ``str`` Enum is a string). The fields a CEL
+    condition reads are not checked statically. Registered with Django's
+    ``urls`` tag.
+
+    The check calls document callables, each under a savepoint when the
+    default connection is in an atomic block (`_savepoint`); a callable
+    querying another database alias is not wrapped. One that raises a
+    database error (``django.db.DatabaseError``, as a callable querying a
+    table ``migrate`` has not created yet does; or ``InterfaceError``,
+    which sits beside it under ``django.db.Error``; a lasting error on a
+    migrated database too, follow-up ``w011-lasting-database-error``) is a
+    Warning (``scrud_django.W011``), not an Error, naming the type, the
+    version and the exception: that version is left out of the comparison. One that
+    raises anything else, and a document that is (or a callable returns)
+    something other than a readable JSON Schema, is an E018."""
+    from django.urls import get_resolver
+
+    from scrud_django.ninja.versions import built_versions
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    routed = {
+        label
+        for label, built in built_versions().items()
+        if _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
+    }
+    errors = []
+    problems = []
+    placements = rbac_context_placements(routed, problems)
+    for iri, label, error in problems:
+        if isinstance(error, _UncalledDocument):
+            errors.append(
+                checks.Warning(
+                    f"Calling the input schema (or schema) callable of the "
+                    f"type {iri} in the API version {label!r} raised the "
+                    f"database error {error}, "
+                    "so its rbac_context placement was not compared with "
+                    "the other versions'.",
+                    hint=(
+                        "scrud_django.E018 could not compare this version. "
+                        "Make the callable answer without the database (or "
+                        "register the schema itself), or run the checks "
+                        "again once what it reads exists."
+                    ),
+                    obj=iri,
+                    id="scrud_django.W011",
+                )
+            )
+            continue
+        errors.append(
+            checks.Error(
+                f"The input schema (or schema) of the type {iri} in the API "
+                f"version {label!r} cannot be read, so its rbac_context "
+                f"placement cannot be checked: {error}.",
+                hint=error.hint,
+                obj=iri,
+                id="scrud_django.E018",
+            )
+        )
+    for iri, placed in placements.items():
+        if len({tuple(sorted(found.items())) for found in placed.values()}) < 2:
+            continue
+
+        labels = list(placed)
+        names = ", ".join(f"'{label}'" for label in labels[:-1])
+        errors.append(
+            checks.Error(
+                f"The type {iri} is served by the API versions {names} and "
+                f"'{labels[-1]}' with rbac_context at different places or "
+                "types in their input schemas ("
+                + "; ".join(
+                    f"'{label}': {_describe_placement(placed[label])}"
+                    for label in labels
+                )
+                + "): a grant's condition reads the same fields in every "
+                "version, so one grant would answer differently.",
+                hint=(
+                    "Keep rbac_context at the top of every version's input, "
+                    "with the same type."
+                ),
+                obj=iri,
+                id="scrud_django.E018",
+            )
+        )
+    return errors
+
+
+def check_stored_type_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E016``) for each stored type the API
+    versions the project's URLconf (``ROOT_URLCONF``) routes serve with
+    different specs (their hooks, ``TypeOptions``, or the schema and
+    context functions and other arguments it is stored with;
+    `scrud_django.ninja.versions.representation_conflicts`): a stored
+    type's representation is its stored document, one row whichever version
+    writes it, so a version may serve it under a slug of its own, include
+    it or omit it, nothing else; nor may another version serve its IRI as a
+    computed type. The registration already refuses both, a stored type's
+    spec differing from the one the process registered first and a type
+    IRI registered both as a stored and as a computed type, whoever
+    registers them, unversioned APIs included (``ImproperlyConfigured``,
+    `scrud_django.registration.TypeSpec.register`): this reports them only
+    between versions built with that check bypassed. Registered with
+    Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.ninja.versions import built_versions, representation_conflicts
+
+    # Read first: importing the URLconf builds its versions.
+    counts = _namespace_counts(get_resolver().url_patterns)
+    served = {
+        label: built.scrud_specs
+        for label, built in built_versions().items()
+        if _routed_full_namespaces(counts, built.scrud_context.urls_namespace)
+    }
     return [
         checks.Error(
-            f"The URL namespace {namespace!r} of a scrud API is included "
-            f"{count} times: Django reverses its names within the first "
-            "include only, so the requests of the other API's routes fail "
-            "(500: their HTTP Schema Resource routes cannot be reversed) and "
-            "links point at the first API.",
+            f"{problem[:1].upper()}{problem[1:]}: a stored type's "
+            "representation is its stored document, the same in every "
+            "version.",
             hint=(
-                "Give each scrud_django.ninja.api() its own urls_namespace; an "
-                "app building its own api() in the default namespace 'scrud' "
-                'replaces include("scrud_django.urls") rather than adding to it.'
+                "Serve one spec of a stored type in every version "
+                "(spec.with_slug(...) serves it under another slug; a hook "
+                "bound to an object needs the same object, or one equal to "
+                "it by an __eq__ of its own), or give the new "
+                "representation (a changed spec, a computed type or an "
+                "own-model router) a type IRI of its own."
             ),
-            obj=namespace,
-            id="scrud_django.E010",
+            id="scrud_django.E016",
         )
-        for namespace, count in counts.items()
-        if count > 1 and namespace.rsplit(":", 1)[-1] in noted
+        for problem in representation_conflicts(served)
+    ]
+
+
+def _versions_named(labels):
+    """`labels` (API version labels, ``None`` for an unversioned API) as a
+    phrase: ``'a' and 'b'``, ``'a', 'b' and 'c'``."""
+    names = ["an unversioned API" if label is None else repr(label) for label in labels]
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+def check_governed_versions(app_configs, **kwargs):
+    """An Error (``scrud_django.E017``) for each own model registered for
+    the workflow (``scrud_django.ninja.workflow_check``) by several API
+    versions with different states: different ``state_of`` callables (or
+    ``schema_out`` classes, each version's representation) or
+    ``contexts_for`` (`scrud_django.core.transitions.state_conflicts`).
+    A model served by several versions is one resource with one state
+    machine: the first registration governs it, and a version checking its
+    writes on another state would decide a transition differently.
+    Process-wide, as the registry of governed models is (not only the
+    versions the URLconf routes): every save of the model is logged against
+    the governing state. Registered with Django's ``urls`` tag."""
+    from django.urls import get_resolver
+
+    from scrud_django.core.transitions import state_conflicts
+
+    # Read first: importing the URLconf builds its versions, which govern
+    # their models.
+    get_resolver().url_patterns  # noqa: B018
+    return [
+        checks.Error(
+            f"{model._meta.label} is served by the API versions "
+            f"{_versions_named(labels)} without one explicit state_of: each "
+            "registers its own workflow state (state_of or schema_out, or "
+            "contexts_for), so a transition would be decided differently "
+            "by the version carrying the write. The first, "
+            f"{_versions_named(labels[:1])}, governs it.",
+            hint=(
+                "Pass every version's workflow_check the same state_of, over "
+                "the model's fields and defined once (or the same schema_out "
+                "class), and the same contexts_for."
+            ),
+            obj=model,
+            id="scrud_django.E017",
+        )
+        for model, labels in state_conflicts()
     ]
 
 
@@ -1158,3 +1824,56 @@ def check_workflow_action_types(app_configs, databases=None, **kwargs):
         for type_uri in type_uris
         if type_uri not in registered
     ]
+
+
+def check_code_claims_under_families(app_configs, databases=None, **kwargs):
+    """A database check (``manage.py check --database <alias>``, and
+    ``migrate``): a Warning (``scrud_django.W012``) for each type IRI that
+    code claims (`scrud_django.registration.claimed_iris`) and that falls
+    under the prefix of a stored ``TypeFamily``, naming both, on each
+    migrated database of `databases` (`not_checked` skips the others). A
+    family may not cover a code-claimed IRI when it is written, so this
+    reports a family stored before the code began to claim the IRI: the
+    code's type is served by its own routes, and the family router never
+    serves that IRI. A URLconf that cannot be imported is
+    `check_workflow_action_types`'s to report (``scrud_django.W006``); a
+    database error reading a migrated database is reported
+    (`could_not_run`, ``scrud_django.W007``)."""
+    from django.db import DatabaseError
+    from django.urls import get_resolver
+
+    from scrud_django.core.families import _stored_families
+    from scrud_django.registration import claimed_iris
+
+    try:
+        get_resolver().url_patterns  # noqa: B018 (registers the types)
+    except Exception:  # noqa: BLE001
+        pass
+    found = []
+    for alias in databases or ():
+        if not_checked(alias):
+            continue
+        try:
+            prefixes = sorted(_stored_families(alias))
+        except DatabaseError as error:
+            found.append(could_not_run("scrud_django.W012", alias, error_text(error)))
+            continue
+        for iri in sorted(claimed_iris()):
+            for prefix in prefixes:
+                if iri.startswith(prefix):
+                    found.append(
+                        checks.Warning(
+                            f"The type IRI {iri!r}, claimed by code, falls under "
+                            f"the stored type family {prefix!r} on database "
+                            f"{alias!r}: the family router never serves it (the "
+                            "code's own routes do).",
+                            hint=(
+                                "Delete the family or give it a prefix that does "
+                                "not cover the IRI, or move the code's type to "
+                                "another IRI."
+                            ),
+                            obj=iri,
+                            id="scrud_django.W012",
+                        )
+                    )
+    return found

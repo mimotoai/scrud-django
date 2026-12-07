@@ -34,9 +34,9 @@ from scrud_django.core.bodies import check_body
 from scrud_django.core.errors import error_answer
 from scrud_django.core.json import JSON, json_response
 from scrud_django.core.types import requirement_for
-from scrud_django.core.urls import api_reverse
 from scrud_django.models import ResourceType
 from scrud_django.registration import get_resource_type_for, type_db, write_db
+from scrud_django.ui.conf import ui_reverse
 
 logger = logging.getLogger(__name__)
 
@@ -183,15 +183,20 @@ def _failed(found) -> Answer:
     )
 
 
-def _served_type(slug, using):
-    """The type `slug` (read on `using`), unless the UI does not serve it:
-    the API does not route it, or the UI refuses it for the authorization of
-    its routes' views (`scrud_django.ui.pages.refusal`), which the core
-    would not ask. Refused, it is the very ``Http404`` an unknown slug
-    raises (`get_resource_type_for`), so its answer is the same."""
+def serves(slug) -> bool:
+    """Whether the UI serves the type `slug`: the API routes it, and the UI
+    does not refuse it for the authorization of its routes' views
+    (`scrud_django.ui.pages.refusal`), which the core would not ask."""
     from scrud_django.ui import pages
 
-    if not pages.routed(slug) or pages.refusal(slug) is not None:
+    return pages.routed(slug) and pages.refusal(slug) is None
+
+
+def _served_type(slug, using):
+    """The type `slug` (read on `using`), unless the UI does not serve it
+    (`serves`). Refused, it is the very ``Http404`` an unknown slug raises
+    (`get_resource_type_for`), so its answer is the same."""
+    if not serves(slug):
         raise Http404(f"No {ResourceType._meta.object_name} matches the given query.")
     return get_resource_type_for(slug, using=using)
 
@@ -216,9 +221,9 @@ def _internal(request, slug, method, pk, body, if_match):
     only precondition."""
     try:
         if pk is None:
-            url = api_reverse(slug, "list")
+            url = ui_reverse(slug, "list")
         else:
-            url = api_reverse(slug, "detail", args=[pk])
+            url = ui_reverse(slug, "detail", args=[pk])
     except NoReverseMatch:
         url = request.path
     extra = {"HTTP_ACCEPT": JSON}

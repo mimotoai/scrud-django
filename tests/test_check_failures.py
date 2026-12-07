@@ -56,8 +56,9 @@ DATABASE_CHECKS = pytest.mark.parametrize(
         ),
         (scrud_checks.check_overlong_contexts, "scrud_django.W003"),
         (scrud_checks.check_context_drift, "scrud_django.W004"),
+        (scrud_checks.check_code_claims_under_families, "scrud_django.W012"),
     ],
-    ids=["W005", "W006", "stored policies", "W003", "W004"],
+    ids=["W005", "W006", "stored policies", "W003", "W004", "W012"],
 )
 
 

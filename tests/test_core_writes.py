@@ -1634,3 +1634,38 @@ def test_item_write_answer_refuses_a_method_not_the_requests(sent, method):
             using="default",
         )
     assert Resource.objects.get(pk=stored.pk).etag == stored.etag
+
+
+@pytest.mark.parametrize("body", [{"name": "sent"}, ["sent"], "sent"])
+def test_prepared_copy_gives_the_hook_a_copy_and_answers_its_body(monkeypatch, body):
+    """`prepared_copy` runs the type's ``prepare_write`` as `create` and
+    `update` run it: on a shallow copy of a mapping body (any other body as
+    it is), its answer the body from there on, the write's hook state
+    cleared first; without the hook, the body itself."""
+    from scrud_django.core import writes
+    from scrud_django.core.types import TypeOptions
+
+    given = []
+
+    def prepare_write(request, resource_type, sent, *, instance, using):
+        given.append((sent, writes.hook_state(request), instance, using))
+        return {"prepared": True}
+
+    request = RequestFactory().post("/")
+    writes.hook_state(request)["stale"] = True
+    monkeypatch.setattr(
+        writes, "write_hooks", lambda rtype: TypeOptions(prepare_write=prepare_write)
+    )
+    stored = object()
+    answered = writes.prepared_copy(
+        request, None, body, instance=stored, using="default"
+    )
+    assert answered == {"prepared": True}
+    ((sent, state, instance, using),) = given
+    assert sent == body
+    assert (sent is body) == (not isinstance(body, dict))
+    assert state == {}
+    assert instance is stored and using == "default"
+
+    monkeypatch.setattr(writes, "write_hooks", lambda rtype: TypeOptions())
+    assert writes.prepared_copy(request, None, body, instance=None, using="x") is body

@@ -9,6 +9,7 @@ from django.db import router, transaction
 from django.dispatch import Signal
 
 from ..conf import configured_workflow_actions
+from .versions import audit_as, explicit_audit_label, serving_as, serving_label
 
 # Workflow actions that fail, and SCRUD_WORKFLOW_ACTIONS entries skipped at
 # write time (`ScrudSignalProcessor`); also deletions a queryset delete could
@@ -26,7 +27,11 @@ logger = logging.getLogger("scrud_django.workflow_actions")
 # ``prior_content`` (its ``prior``: the stored content before the write;
 # ``None`` for a create), and ``transition_data``, ``transition_error`` and
 # ``transitions`` (a read-only mapping), taken from the decision;
-# ``scrud_post_delete`` adds ``pk`` and ``user`` (`acting_user`).
+# ``scrud_post_delete`` adds ``pk`` and ``user`` (`acting_user`). Both
+# send ``api_label``: the API version that carried the write
+# (`core.versions.audit_label`: a route's explicit audit label, else the
+# serving label, ``"v1"``), ``None`` for an unversioned API or server code;
+# for audit only.
 scrud_post_save = Signal()
 scrud_post_delete = Signal()
 
@@ -90,11 +95,14 @@ class WorkflowActionCall:
     ``__qualname__`` (which that log names) is the action's, should anything
     else go wrong.
 
-    The action runs for the actor (`acting_as`) named when it was scheduled,
-    inside the write, not when the transaction commits: a write whose
-    transaction commits after its ``acting_as`` has ended (under
-    ``ATOMIC_REQUESTS``, or a caller's ``atomic``) runs its actions for its
-    user all the same, and the saves they make report that user."""
+    The action runs for the actor (`acting_as`), serving the API version
+    (``core.versions.serving_as``) and recording the audit label
+    (``audit_as``) named when it was scheduled, inside the write, not when
+    the transaction commits: a write whose transaction commits after they
+    have ended (under ``ATOMIC_REQUESTS``, whose atomic wraps the version's
+    serving, or a caller's ``atomic``) runs its actions for its user and
+    version all the same: the lookups they make are the version's, and the
+    saves they make report that user and record that label."""
 
     def __init__(self, action, kind, sender, kwargs):
         self.action = action
@@ -102,6 +110,8 @@ class WorkflowActionCall:
         self.sender = sender
         self.kwargs = kwargs
         self.actor = acting_user()
+        self.serving = serving_label()
+        self.audit = explicit_audit_label()
         self.name = action_name(action)
         self.__qualname__ = f"workflow action {self.name}"
 
@@ -112,7 +122,11 @@ class WorkflowActionCall:
 
     def __call__(self):
         try:
-            with acting_as(self.actor):
+            with (
+                acting_as(self.actor),
+                serving_as(self.serving),
+                audit_as(self.audit),
+            ):
                 self.action(self.sender, **self.kwargs)
         except Exception as error:
             logger.error(

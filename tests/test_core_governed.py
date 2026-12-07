@@ -11,10 +11,16 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django.urls import get_resolver
 from django.utils.timezone import now
+from django.utils.translation import gettext_lazy
 
 from scrud_django.checks import check_workflow_action_types
 from scrud_django.core import transitions
-from scrud_django.core.transitions import checked_save, govern, governed_type_iris
+from scrud_django.core.transitions import (
+    checked_save,
+    contexts_of,
+    govern,
+    governed_type_iris,
+)
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
@@ -202,6 +208,44 @@ def test_governing_a_model_under_a_second_iri_is_refused(governed_article):
     assert "tests://Other" not in governed_type_iris()
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "model",
+    [object(), "tests.Article", None, Article()],
+    ids=["object", "str", "None", "instance"],
+)
+def test_govern_checks_its_label_and_model_before_reading_them(
+    registry, monkeypatch, model
+):
+    # A label no version could have is govern's own ValueError whatever the
+    # model argument (formatting a non-model's name raised AttributeError
+    # first), and a model argument that is not a Django model class is a
+    # TypeError before anything is recorded or connected.
+    monkeypatch.setattr(transitions, "_SERVED_BY", dict(transitions._SERVED_BY))
+    governed = dict(transitions._GOVERNED)
+    served = dict(transitions._SERVED_BY)
+    with pytest.raises(ValueError, match="label"):
+        govern(
+            model,
+            "tests://NotAModel",
+            state_of=article_state,
+            contexts_for=article_contexts,
+            label="v1\n",
+        )
+    for label in (None, "v1"):
+        with pytest.raises(TypeError, match="model class"):
+            govern(
+                model,
+                "tests://NotAModel",
+                state_of=article_state,
+                contexts_for=article_contexts,
+                label=label,
+            )
+    assert transitions._GOVERNED == governed
+    assert transitions._SERVED_BY == served
+    assert "tests://NotAModel" not in governed_type_iris()
+
+
 def w006(found):
     return [(m.id, m.level, m.obj) for m in found if m.id == "scrud_django.W006"]
 
@@ -248,3 +292,67 @@ def test_a_model_in_no_context_is_checked_under_the_default_policy(registry, cap
         f"Saving tests.Article pk {article.pk} of tests://Article skipped the "
         "workflow check, which it fails in context None"
     )
+
+
+@pytest.mark.django_db
+def test_an_unchecked_save_in_a_bare_string_context_is_logged_there(registry, caplog):
+    # A contexts_for giving a bare str names one context for a save that
+    # skipped the workflow check too (contexts_of), as the workflow check
+    # and scoped-rbac read it: "ab", not "a" and "b", before and after.
+    govern(
+        Article,
+        ARTICLE,
+        state_of=article_state,
+        contexts_for=lambda obj: obj.rbac_context,
+    )
+    article = Article.objects.create(title="t", state="draft", rbac_context="ab")
+    article.state = "archived"
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
+        article.save()
+    found = warnings_logged(caplog)
+    assert len(found) == 1, found
+    assert found[0].startswith(
+        f"Saving tests.Article pk {article.pk} of tests://Article skipped the "
+        "workflow check, which it fails in context 'ab'"
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "given, said", [(5, "gave int"), (["a", 5], "gave list holding int")]
+)
+def test_an_unchecked_save_whose_contexts_are_no_str_fails(registry, given, said):
+    # A contexts_for giving no str contexts fails the save that skipped the
+    # workflow check (a TypeError naming the model), as one that raises
+    # does: never logged in some other context. ["a", 5] was logged in "a"
+    # (and 5) before.
+    article = Article.objects.create(title="t", state="draft", rbac_context="a")
+    govern(Article, ARTICLE, state_of=article_state, contexts_for=lambda obj: given)
+    article.state = "archived"
+    with pytest.raises(TypeError, match=f"contexts_for of tests.Article {said}"):
+        article.save()
+    assert Article.objects.get(pk=article.pk).state == "draft"
+
+
+def test_contexts_of_reads_contexts_as_scoped_rbac_does():
+    # A str is one context, an iterable of str its items; [None] (scoped-
+    # rbac's object_contexts of a nullable rbac_context without a value)
+    # names no context. Anything else fails closed, naming the model.
+    article = Article(title="t")
+    assert contexts_of(lambda obj: "ab", article) == ["ab"]
+    assert contexts_of(lambda obj: ("a", "b"), article) == ["a", "b"]
+    assert contexts_of(lambda obj: (c for c in "ab"), article) == ["a", "b"]
+    assert contexts_of(lambda obj: [], article) == []
+    assert contexts_of(lambda obj: [None], article) == [None]
+    for given in (None, 5, article, ["a", 5], gettext_lazy("a"), b"a", [b"a"]):
+        with pytest.raises(TypeError, match="contexts_for of tests.Article gave"):
+            contexts_of(lambda obj, given=given: given, article)
+    # The message names the offending item's type, even when it is the
+    # container's own.
+    for given, said in (
+        (["a", ["b"]], "gave list holding list"),
+        (["a", 5], "gave list holding int"),
+        (5, "gave int:"),
+    ):
+        with pytest.raises(TypeError, match=said):
+            contexts_of(lambda obj, given=given: given, article)

@@ -33,6 +33,13 @@ urlpatterns = [
 # (`registration.register_or_defer`).
 urlpatterns.extend(registration.built_in_resource_type_urls())
 
+from scrud_django.drf.families import (  # noqa: E402
+    family_resource_type_urls,
+    family_urls,
+)
+
+urlpatterns.extend(family_resource_type_urls())
+
 if ui.is_enabled():
     from scrud_django.ui.types import ui_resource_type_urls
 
@@ -42,5 +49,9 @@ if ui.is_enabled():
         from scrud_django.ui.studio.computed import studio_computed_type_urls
 
         urlpatterns.extend(studio_computed_type_urls())
+
+# Last: the family routes match only the types a family serves, so every
+# other path reaches the routes after them.
+urlpatterns += family_urls()
 
 registration.register_role_services()

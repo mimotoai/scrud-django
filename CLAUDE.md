@@ -35,7 +35,9 @@ without it. Two front ends adapt it: django-ninja, the default
 (`scrud_django.urls` is `scrud_django.ninja.api(types=[])` in the URL
 namespace `scrud`, plus `scoped_rbac.semantic_urls`; the `checks.py`
 checks `scrud_django.E010` and `E011` report two scrud APIs in one
-namespace, and DRF registrations beside the ninja `scrud_django.urls`;
+namespace (or a version's namespace included twice in one), and DRF
+registrations beside the ninja `scrud_django.urls`; `E014`-`E019` report
+API versions served wrongly (below);
 `W008` and `W009`, a routed scrud ninja API beside `REST_FRAMEWORK`
 throttles or authentication classes it does not read, and without
 `SCRUDFUL["BASE_URL"]`), and
@@ -102,7 +104,8 @@ dependency; `scrud_django.ninja.api(types=[...])`, which `scrud_django.urls`
 builds with none of an app's own types). Its handlers call only the core
 (`scrud_django/core/`: the facade above, `core.lists`, `core.collections`,
 `core.computed`, `core.writes`, `core.urls`, `core.bodies`, `core.types`,
-`core.errors`) and the registration and service-catalog lookups (`scrud_django.registration`'s
+`core.errors`, `core.documents`, `core.versions`) and the registration and
+service-catalog lookups (`scrud_django.registration`'s
 `get_resource_type_for`, `type_db`, `write_db`; `scrud_django.services`): no
 domain logic lives there, and a handler that needs something the core lacks
 adds it to the core with a core test. It authenticates with scoped-rbac's
@@ -116,6 +119,89 @@ replayed against both, compared exactly); the generic suites take the
 studio's computed types (`ui.types.ui_type_specs()`,
 `ui.studio.computed.studio_computed_type_specs()`) when their apps are
 installed, unless `api(ui_types=False)`.
+
+`api(label=...)` builds an API version, identified by its label
+(`version=` stays django-ninja's OpenAPI `info.version`), ninja only
+(README "Versioned APIs"; spec
+`docs/superpowers/specs/2026-11-23-api-versioning-and-mount-design.md`):
+`scrud_django/ninja/versions.py` (`ApiContext`, the context own-model
+router factories are called with; `ScrudNinjaAPI`, what `api()` returns;
+`serve_version`, which runs every route of a version under its serving
+label and adds its deprecation headers) and `scrud_django/core/versions.py`
+(the label registry, `ApiVersion`, and the serving label, `serving_as` /
+`serving_label`, which the core's per-version lookups read; a write records
+`audit_label`, a route's own `audit_as` label kept apart from it, else the
+serving one; on-commit workflow actions restore both). A version's
+namespace is `scrud-<label>` unless `urls_namespace` names one, and its
+links are reversed within its full
+namespace (`core.urls.full_namespace`, `versioned_namespace`; outer
+`include`s included), never falling back into another API's routes. The
+registries that depend on a representation are kept per version
+(`core.types`' options and slugs, the services catalog,
+`core.documents`' generated schemas and contexts); the `ResourceType` row,
+RBAC and workflow policies stay keyed by IRI, and a governed model has one
+state whatever the version (`core.transitions.govern`, `governing`).
+Unversioned `api()` keeps its registries and fallback order unchanged. The
+`checks.py` checks `E014` (a version routed under several namespaces, or
+declared and not routed), `E015` (a slug or IRI served twice in a version;
+for a version built by `api()`, which refuses its own types colliding, it
+sees only collisions involving an own-model router's prefix), `E016` (a
+stored type's specs differing across versions, or its IRI served as a
+computed type by another), `E017` (a governed model's state
+differing across versions), `E018` (`rbac_context` placed differently in
+the schemas versions generate for a type; a document callable raising a
+database error when it calls it is the Warning `W011`) and `E019` (a version's type
+routes that do not reverse in its namespace) cover versions, all with
+`Tags.urls`; a stored type has one representation (spec) in the process,
+unversioned or by any version: one differing from the first registered
+for its IRI is `ImproperlyConfigured`, as is one IRI registered both as a
+stored and as a computed type, whoever registers them (every json or
+computed spec, and DRF's `computed_resource_type`, claims its IRI with its
+kind: `registration.TypeSpec.register`, `check_representations`, before
+`api()` registers anything; a built-in type's spec claims nothing, and
+neither does a direct `ResourceTypeRegistration`; a failed
+registration, or unversioned `api()` build, withdraws its own claims,
+and with them the row writes it left pending on a database error
+(`registration._DEFERRALS`), while its hooks and catalog entry (and a
+failed build's written row) stay, follow-up `failed-build-leftovers`;
+between unversioned registrations alone hooks
+keep `register_type_options`' rules), so E016 sees them only should that
+check be bypassed, and inside a version no lookup answers from another
+version's registries. The UI
+binds to one version, `SCRUD_UI["API_VERSION"]`
+(`scrud_django/ui/conf.py`), and `scrud_django_ui.E003` reports when it
+cannot (a label naming no version routed once, a `SCRUD_UI` that is not a
+mapping, or none set among several APIs one of which is a version, binds
+it to no API, `UNBOUND`, never another; UI code finds a type's routes
+with `ui_route_name` / `ui_reverse`, not
+`api_route_name(namespace=ui_namespace())`). `ModelWorkflow.write` and
+`.delete` are the entry point of a hand-written route (a plain
+`NinjaAPI`'s) writing a governed model; they check no conditional-request
+precondition (follow-up `model-workflow-write-if-match`).
+Fixtures: `tests/versioned.py` and `tests/versioned_urls.py` (which the
+README shows, `tests/test_readme_versioned.py`); a URLconf a test imports
+builds and registers its versions process-wide, so a test URLconf takes
+labels of its own unless it is one of those.
+
+`scrud_django/core/families.py` and `scrud_django/ninja/families.py` serve
+types defined at runtime (README "Types defined through the API"; spec
+`docs/superpowers/specs/2026-12-04-type-families-design.md`): a family is a
+prefix of type IRIs, declared in code (`scrud_django.families.type_family`)
+or stored as a `TypeFamily` resource, and a stored `TypeDefinition` creates
+the `ResourceType` row (`registration.store_type`) and documents of a type
+under one (`core/type_definitions.py`, `core/type_families.py`: the write
+hooks of the two built-in types, `families.family_type_specs()`, served by
+every `api()` unless `families=False`, which `based_on` carries). One
+family router per API, mounted last, matches `type_slug` with a fall-through
+path converter (`served_family_type`: a slug no fixed route of the API or the
+UI owns), so code-declared types and own models never change; links of family
+types go through `core.urls.type_reverse`, within the serving version, and
+`registration.code_claimed` / `claimed_iris` keep a definition off an IRI code
+claims (`scrud_django.W012` reports a family stored before the claim). The
+lookups read the database uncached (follow-ups `family-request-cost`,
+`family-write-races`); DRF has the same router
+(`scrud_django/drf/families.py`: `family_urls()`, the last route of
+`scrud_django.drf.urls`, served by `FamilyResourceViewSet`).
 
 `scrud_django/ui/` is the third front end of the core, the htmx UI: plain
 Django views (`scrud_django/ui/pages.py`), routed by `scrud_django.ui.urls`
@@ -213,8 +299,12 @@ after). The MySQL driver, mysqlclient, is not a dev dependency: add it with
 ```bash
 SCRUD_TEST_PG_HOST=localhost SCRUD_TEST_PG_PORT=<port> uv run pytest -q
 SCRUD_TEST_MYSQL_HOST=127.0.0.1 SCRUD_TEST_MYSQL_PORT=<port> \
-  SCRUD_TEST_MYSQL_PASSWORD=<pw> uv run --with mysqlclient==2.3.0 pytest -q
+  SCRUD_TEST_MYSQL_PASSWORD=<pw> uv run --with mysqlclient==2.3.0 python -m pytest -q
 ```
+
+Run the MySQL suite as `python -m pytest`: a bare `pytest` can resolve to the
+project venv's entry point (through mise shims or `PATH`), outside the
+`--with` overlay, and fail with "No module named 'MySQLdb'".
 
 On macOS, mysqlclient builds against Homebrew's MySQL client, which cannot
 log in to MariaDB (it lacks the `mysql_native_password` plugin). Run the
@@ -282,6 +372,9 @@ See `tests/test_conditional.py` for the idiom.
 - A real bug you are not fixing now goes in `docs/follow-ups.md` as a section
   with an anchor (`<a id="short-slug"></a>` then `## short-slug: title`), and the
   test that would expose it is described there.
+- A test URLconf that declares an API version label differently from another
+  needs a label of its own, or a `_reset_version` of the label (a label's
+  declaration is fixed for the process; `README.md`, "Versioned APIs").
 
 ## Gotchas
 

@@ -13,7 +13,7 @@ from django.views.decorators.csrf import csrf_exempt, csrf_protect
 from scrud_django.core.bodies import request_json
 from scrud_django.core.computed import check_authenticated
 from scrud_django.core.errors import error_answer
-from scrud_django.core.urls import api_reverse
+from scrud_django.core.versions import serving_label
 from scrud_django.exceptions import (
     MethodNotAllowedError,
     RequestBodyMediaTypeError,
@@ -31,6 +31,7 @@ from scrud_django.ui.branches.reads import may_read_item
 from scrud_django.ui.branches.selection import parse_value, selectable
 from scrud_django.ui.branches.store import branches
 from scrud_django.ui.cascade import request_memo
+from scrud_django.ui.conf import UNBOUND, ui_api, ui_reverse, ui_version
 from scrud_django.ui.render import node_at
 from scrud_django.ui.studio import answers, writes
 from scrud_django.ui.studio.explain import explain as explain_node
@@ -76,7 +77,9 @@ def studio_view(*methods):
     ``Http404``, ``PermissionDenied``) are answered as the API answers them
     (`_refusal`). The checks run in the order of DRF's ``initial()``:
     authentication, then the method. The CSRF check is Django's, on the
-    unsafe methods."""
+    unsafe methods. While the UI binds to no API (`UNBOUND`,
+    ``scrud_django_ui.E003``), every view then answers 404, as the UI's
+    pages do: the studio reads through no API, never another one."""
     allow = ", ".join(methods)
 
     def decorate(view):
@@ -86,6 +89,8 @@ def studio_view(*methods):
                 check_authenticated(request)
                 if request.method not in methods:
                     raise MethodNotAllowedError(request.method)
+                if ui_api() is UNBOUND:
+                    raise Http404("The UI binds to no API (scrud_django_ui.E003).")
                 response = view(request, *args, **kwargs)
             except Exception as exc:
                 response = _refusal(exc, request)
@@ -105,7 +110,19 @@ def registered_types(q: str = "") -> list[dict]:
     """Every registered type with a slug (slug, title, type URI), ordered by
     slug, whose slug, title or URI contains `q` (case-insensitive). A type's
     title is its schema's ``title``, else its slug. Every user sees every
-    type: reading a type's items is checked where they are read."""
+    type: reading a type's items is checked where they are read.
+
+    Run as an API version (`serving_label`: the studio's views run as the
+    version the UI binds to, the type catalog as the version serving it),
+    the types that version serves only (`_version_slugs`: its built API's
+    types, the built-in and UI types' included), each under its slug there:
+    a type it serves under a slug of its own (v2's ``todo-items`` over the
+    row's ``todo-lists``) is listed under that slug, and a type it does not
+    serve (one only an unversioned API beside it serves, say) is not
+    listed. Outside any version, every row under its own slug, as before
+    versions."""
+    label = serving_label()
+    served = None if label is None else _version_slugs(label)
     rows = by_pk(
         unsorted(
             ResourceType.objects.exclude(slug__isnull=True).values_list(
@@ -116,6 +133,10 @@ def registered_types(q: str = "") -> list[dict]:
     found = []
     needle = q.strip().lower()
     for _, slug, uri, schema in rows:
+        if served is not None:
+            slug = served.get(uri)
+            if slug is None:
+                continue
         title = schema.get("title") if isinstance(schema, dict) else None
         title = title if isinstance(title, str) and title else slug
         if needle and not any(needle in v.lower() for v in (slug, title, uri)):
@@ -124,19 +145,53 @@ def registered_types(q: str = "") -> list[dict]:
     return sorted(found, key=lambda t: t["slug"])
 
 
+def _version_slugs(label: str) -> dict[str, str]:
+    """The slug of each type the API version `label` serves, by IRI: the
+    types of its built API (`scrud_django.ninja.versions.built_versions`,
+    whose declaration is fixed for the process), never a slug only an
+    unversioned registration of a type gives it. Empty for a version no
+    ``api()`` built."""
+    from scrud_django.ninja.versions import built_versions
+
+    built = built_versions().get(label)
+    if built is None:
+        return {}
+    return {spec.resource_type_uri: spec.slug for spec in built.scrud_specs}
+
+
 @studio_view("GET")
 def types(request):
     """The type browser, filtered by ``?q=``. An htmx request (``HX-Request``)
-    gets the list alone."""
+    gets the list alone. Bound to an API version, it lists the types the
+    UI serves in it only (`answers.serves`), those that have a page
+    (`_served_type`); otherwise every registered type with a slug."""
     q = request.GET.get("q", "")
-    context = {"types": registered_types(q), "q": q}
+    listed = registered_types(q)
+    if ui_version() is not None:
+        listed = [t for t in listed if answers.serves(t["slug"])]
+    context = {"types": listed, "q": q}
     template = "scrud_studio/types.html"
     if request.headers.get("HX-Request"):
         template = "scrud_studio/_type_list.html"
     return render(request, template, context)
 
 
+def _served_type(slug):
+    """The registered type `slug` (else ``Http404``). Bound to an API
+    version (`ui_version`), only one the UI serves (`answers._served_type`:
+    the version routes it and the UI does not refuse it), else the
+    ``Http404`` of an unknown slug: the studio reads through the version
+    alone, as the UI's pages do, never a type only another API serves.
+    Otherwise (one unversioned API, or several), any registered type, as
+    the type browser (`types`) lists them: a type no API routes can be
+    designed for too."""
+    if ui_version() is not None:
+        return answers._served_type(slug, None)
+    return get_resource_type_for(slug)
+
+
 def _registered_type(slug) -> dict:
+    _served_type(slug)
     found = [t for t in registered_types() if t["slug"] == slug]
     if not found:
         raise Http404(slug)
@@ -223,7 +278,7 @@ def _data_context(request, params=None) -> str:
 def sample(request, slug):
     """The sample instance of type `slug` as JSON, in the data context
     ``?context=`` (its ``rbac_context``; default ``""``; `_data_context`)."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     return answers.json_response(sample_of(resource_type, _data_context(request)))
 
 
@@ -264,7 +319,7 @@ def preview(request, slug):
     value) is refused alike: `UIBranchUnavailableError` (400). Every
     response, a refusal too, is framable by the same origin only and
     carries `PREVIEW_CSP`."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type)
     if isinstance(shown, HttpResponse):
         return shown
@@ -338,7 +393,7 @@ def live_preview(request):
     errors included, is framable by the same origin only and carries
     `live_preview_csp` with its own nonce."""
     live = parse_request(_form_field(request, "request"))
-    resource_type = get_resource_type_for(live.slug)
+    resource_type = _served_type(live.slug)
     shown = _shown(request, live.slug, resource_type, live.params())
     if isinstance(shown, HttpResponse):
         return shown
@@ -357,7 +412,7 @@ def explain(request, slug):
     from a stylesheet the user may not GET (in its contexts, as the list
     filter checks a stored one) shows its rank parts only; the default
     stylesheet's are readable."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type)
     if isinstance(shown, HttpResponse):
         return shown
@@ -439,7 +494,7 @@ def _shown(request, slug, resource_type, params=None) -> "_Shown | HttpResponse"
         return answers.as_response(read, saved_trigger=False)
     return _Shown(
         content=read.content,
-        href=api_reverse(slug, "detail", args=[instance]),
+        href=ui_reverse(slug, "detail", args=[instance]),
         selection=selection,
         mode=mode,
         scope_chain=scope_chain,
@@ -504,7 +559,7 @@ def new_component_options(request, slug):
     """The options of "new component for this node"
     (`studio.new_component.options`) for the node at ``?pointer=`` (default
     ``""``) of what `preview` shows with the same parameters, as JSON."""
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type)
     if isinstance(shown, HttpResponse):
         return shown
@@ -537,7 +592,7 @@ def new_component(request):
         if not isinstance(value, str):
             raise RequestFieldsInvalidError({key: ["Must be a string."]})
         params[key] = value
-    resource_type = get_resource_type_for(slug)
+    resource_type = _served_type(slug)
     shown = _shown(request, slug, resource_type, params)
     if isinstance(shown, HttpResponse):
         return shown
