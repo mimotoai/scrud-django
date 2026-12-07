@@ -25,7 +25,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   (`collections-json-schema/<slug>/`, `collections-json-ld/<slug>/`)
   answer 404 for a family type, as every API's do for a family type it
   does not serve; the UI bound to such an API serves no family type's
-  pages. The flag is ninja's: `scrud_django.drf.urls` has none, so a DRF
+  pages. Those are decided per request (or per API the UI binds to); a
+  lookup made without a request, by version label alone (`slug_for`,
+  `type_options_for_slug`), cannot tell two unversioned APIs apart, so one
+  with families beside one without can still find a family type there. The flag is ninja's: `scrud_django.drf.urls` has none, so a DRF
   app opts out by composing its own URL list in place of including it
   (below).
   * every `api()` owns the slugs `type-families` and `type-definitions` (the
@@ -38,8 +41,9 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     to what the URLconf mounts after the API (or to Django's 404);
   * lookups that read no database before may read it now: `slug_for` and
     `type_options` of a type a version did not register (they fall back to
-    the type a family serves there, when an API serving that version mounts
-    a family router), and `ui_reverse` (and the UI's pages and embeds) for
+    the type a family serves there; `slug_for` and `type_options_for_slug`
+    only when an API serving that version mounts a family router, while
+    `type_options` reads the stored families whatever is mounted), and `ui_reverse` (and the UI's pages and embeds) for
     a slug no route names, when the API the UI binds to mounts one;
   * family types are served only through Django's sync (WSGI) handler: under
     ASGI the family lookups run on the event loop, where they cannot read

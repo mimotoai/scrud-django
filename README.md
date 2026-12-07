@@ -763,7 +763,9 @@ and every ninja `api()` serves them, as it serves `WorkflowPolicy`.
 `api(..., families=False)` leaves out the two built-in types and the family
 router, and that API serves, lists and looks up no family type: its services
 catalog lists none, its collection documents answer 404 for one, and the UI
-bound to it serves none of their pages; `families=True` is the default, and
+bound to it serves none of their pages (each decided per request or per bound
+API; a lookup made without a request, by version label alone, cannot tell two
+unversioned APIs apart); `families=True` is the default, and
 `api(based_on=...)` carries the base's choice.
 
 ```python
