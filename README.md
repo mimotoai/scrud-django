@@ -2053,6 +2053,16 @@ the item route's request check, which runs before the lookup and reads
 names are reserved: a fact wins over a content field of the same name, and a
 body cannot set one.
 
+A type should not declare a top-level property with one of these names: a
+condition would read the fact, never the field. `manage.py check --database
+default` warns (`scrud_django.W013`) for each type registered by code (through
+`api(types=...)`, `scrud_django.registration`, `ResourceTypeRegistration`, a
+computed type, the UI's and a family's code-declared types) whose JSON Schema
+does, naming the type and the property; a schema known by URI alone is not
+read. A `TypeDefinition` whose `schema` has one is refused (400,
+`type-definition-invalid`). Only top-level properties are reserved:
+`meta.stored` is fine.
+
 scrud registers its CEL functions with scoped-rbac when the app is ready, for
 every grant condition. `changed(stored, proposed, keys)` is true when any key
 in the list `keys` differs between the two mappings; a key present on one

@@ -243,6 +243,16 @@ def _check_schema(schema: dict) -> None:
         placement = schema_rbac_context_placement(schema)
     except ValueError as error:
         _refuse(f"schema: {error}.")
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        from scrud_django.core.facts import RESERVED_NAMES
+
+        for name in sorted(RESERVED_NAMES.intersection(properties)):
+            _refuse(
+                f"schema: the property {name!r} is reserved for grant "
+                "conditions (they read the operation's fact of that name): "
+                "name it otherwise. Only top-level properties are reserved."
+            )
     if placement not in ({}, {"rbac_context": "string"}):
         found = ", ".join(
             f"{path} ({kind})" for path, kind in sorted(placement.items())

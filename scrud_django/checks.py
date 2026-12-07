@@ -1912,3 +1912,34 @@ def check_request_fields_hook(app_configs, **kwargs):
             id="scrud_django.W014",
         )
     ]
+
+
+def check_reserved_fact_names(app_configs, **kwargs):
+    """A Warning (``scrud_django.W013``) for each type registered by code
+    whose JSON Schema names, among its top-level ``properties``, one of the
+    names of the operation's facts (`scrud_django.core.facts.RESERVED_NAMES`),
+    naming the type IRI and the property: a grant condition reads the fact
+    in its place, never the resource's field. Stored ``TypeDefinition``s
+    are refused at write time instead
+    (`scrud_django.core.type_definitions.prepare_definition_write`)."""
+    from scrud_django.core.facts import RESERVED_NAMES
+    from scrud_django.registration import code_declared_schemas
+
+    found = []
+    for iri, schema in sorted(code_declared_schemas().items()):
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            continue
+        for name in sorted(RESERVED_NAMES.intersection(properties)):
+            found.append(
+                checks.Warning(
+                    f"The type {iri!r} declares the property {name!r}, which "
+                    "is reserved for grant conditions: a condition reads the "
+                    f"operation's fact {name!r} there, never the resource's "
+                    "field.",
+                    hint=f"Rename the property {name!r}.",
+                    obj=iri,
+                    id="scrud_django.W013",
+                )
+            )
+    return found

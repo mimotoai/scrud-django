@@ -3215,6 +3215,19 @@ conditions that did not refuse, or miss one that did. Fix upstream: a
 public reader of the record as held (or `record_reasons` / a context
 manager that saves and restores it); then use it here and drop the pin.
 
+<a id="stored-definitions-with-reserved-names"></a>
+## stored-definitions-with-reserved-names: a `TypeDefinition` stored before the reserved fact names declares one
+
+Writes of a `TypeDefinition` whose schema has a top-level property named like
+a fact (`requester`, `action`, `stored`, `proposed`, `prior_states`,
+`transition`) are refused (400), and `scrud_django.W013` warns of code types
+that declare one, but a definition stored before that release is neither
+refused nor reported: grant conditions read the fact in place of its field.
+Suggested fix: a database check over the stored definitions' schemas (as
+`check_stored_workflow_policies` does for policies), warning per type and
+property. Test: store such a definition directly, run `manage.py check
+--database default`, and expect a warning naming it.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
