@@ -29,6 +29,7 @@ from .fixtures import (
     TYPE_URI_TODO_LIST,
     assign_role,
 )
+from .settings import NO_DRF
 from .steps import *  # noqa: F403, F401
 from .ui import UI_URLCONF, ui_url
 
@@ -393,7 +394,18 @@ def test_put_refused_shows_messages_html_only(todo_list):
     )
     Then.http.status_code_is(403)
     assert Http.response["Content-Type"] == "application/problem+json"
-    assert "At most 3 items" not in Http.response.content.decode()
+    problem = json.loads(Http.response.content)
+    assert problem["code"] == "permission_denied"
+    if NO_DRF:
+        # The API is ninja's, whose refusals carry no reasons until #60's
+        # Task 5 (which turns this into the assertion below).
+        assert "reasons" not in problem
+        assert "At most 3 items" not in Http.response.content.decode()
+    else:
+        # scoped-rbac 0.13: a 403 carries the messages of the requester's
+        # conditions that refused it (spec 2026-12-06 §4), to a requester who
+        # may read the resource, as this one may.
+        assert problem["reasons"] == ["At most 3 items"]
 
 
 @pytest.mark.django_db

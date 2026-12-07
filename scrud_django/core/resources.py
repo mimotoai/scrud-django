@@ -12,7 +12,9 @@ requester refused every method). The list's and the writes' functions are re-exp
 A refusal of an object the requester cannot read is a 404 (``Http404``),
 for every method: another answer would reveal that it exists. A refusal of
 one they can read is ``access.AccessDenied`` (403), for the front end to
-answer as it answers access errors.
+answer as it answers access errors. The reasons a refusal of an item
+carries (the messages of the requester's conditions) are told only to one
+who may read it (`item_refusal_shows_reasons`).
 
 The request check of a route (`check_request`: the list grant for a list's
 GET, else ``has_permission`` of each entry of the requirement, a
@@ -33,7 +35,7 @@ readability ask an option's object checks alone.
 """
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -231,6 +233,34 @@ def object_readable(
     request's method (`as_get`): `readable_content` of its content. Tells a
     404 from a 403 (`load_for_read`)."""
     return readable_content(as_get(request), content_of(obj), requirement)
+
+
+def item_refusal_shows_reasons(
+    resource_type, pk, readable: Callable[[Resource], bool]
+) -> bool:
+    """Whether a refusal (401 or 403) of a request to the item `pk` of
+    `resource_type` may carry its ``reasons``, the messages of the
+    requester's conditions that refused it: only when the item exists (a
+    `pk` that is no key does not), is not stored in a reserved context, and
+    `readable` holds of it, the front end's readability of the item for the
+    requester as a GET of its detail route has it (`object_readable`, or the
+    DRF view's). Whoever may not read it must not learn what the conditions
+    ask of it (spec 2026-12-06 §4: a reason would reveal content the
+    requester may not read), as the UI shows them no condition's message
+    (``scrud_django.ui.authz.refusal_messages``).
+
+    The row is read as the router reads it, unlocked: a refused request
+    never waits for the lock or holds it. Call it before the answer marks
+    the request's transaction for rollback (DRF's exception handler does),
+    after which no query can run."""
+    queryset = Resource.objects.filter(resource_type=resource_type)
+    try:
+        obj = queryset.get(pk=pk)
+    except (Resource.DoesNotExist, TypeError, ValueError, ValidationError):
+        return False
+    if access.stored_in_reserved_context(obj):
+        return False
+    return bool(readable(obj))
 
 
 def found_item(resource_type, obj: Resource) -> Resource:

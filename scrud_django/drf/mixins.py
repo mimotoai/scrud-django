@@ -1238,6 +1238,21 @@ class ResourceViewMixin(
         itself."""
         return content_of(obj)
 
+    def refusal_shows_reasons(self, request) -> bool:
+        """Whether a refusal of `request` may carry its ``reasons``, which
+        `scrud_django.drf.exceptions.scrud_exception_handler` asks: on the
+        list route, yes; on an item's, only for an item its requester may
+        read (`scrud_django.core.resources.item_refusal_shows_reasons`, with
+        `object_readable` of its content)."""
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        if lookup_url_kwarg not in self.kwargs:
+            return True
+        return core_resources.item_refusal_shows_reasons(
+            self.get_resource_type(),
+            self.kwargs[lookup_url_kwarg],
+            lambda obj: self.object_readable(request, self.object_for_checks(obj)),
+        )
+
     def get_instance(self, request, slug: str):
         """The resource named by the URL: DRF's ``get_object()``, filtered and
         permission-checked (an unreadable resource is a 404). scrudful already
