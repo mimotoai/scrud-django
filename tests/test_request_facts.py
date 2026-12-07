@@ -740,3 +740,27 @@ def test_the_ui_answer_to_a_put_offers_the_form_its_page_offers(settings):
     output = response.content.decode()
     assert "Renamed" in output
     assert "hx-put" in output
+
+
+@pytest.mark.django_db
+def test_a_conditional_create_reads_its_lists_rows_as_stored(front_end):
+    """A GET check is of a stored resource, whatever the request: during a
+    POST, the list a conditional create (``If-Match``) compares reads each
+    row as stored, as the list's GET did, so both front ends create."""
+    me = user_with(
+        ({"http.GET": [PP_LIST], "http.POST": [PP]}, "q"),
+        ({"http.GET": {PP: cel(OWNS)}}, "q"),
+    )
+    profile(front_end, {"name": "mine", "owner": iri_of(me), "rbac_context": "q"})
+    client = client_for(me)
+    url = api_url(front_end, "partner-profiles-list")
+    listed = client.get(url)
+    assert listed.status_code == 200, listed.content
+    assert [entry["content"]["name"] for entry in listed.json()["content"]] == ["mine"]
+    response = client.post(
+        url,
+        json.dumps({"name": "new", "owner": iri_of(me), "rbac_context": "q"}),
+        content_type="application/json",
+        HTTP_IF_MATCH=listed["ETag"],
+    )
+    assert response.status_code == 201, response.content

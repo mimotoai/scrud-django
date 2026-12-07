@@ -24,7 +24,13 @@ body, then the stored content once the row is looked up, with the types and
 the item it writes. A front end clears them when the request's write ends,
 however it ends (`write_scope`), after its error answer is built.
 
-Which facts a check reads is decided by the innermost mark on its request's
+A check of ``http.GET`` or ``http.HEAD`` is of a stored resource by
+nature: whatever the request's method and marks, it reads the resource as a
+read does (``stored`` it, ``proposed`` null). Only a check scrud marks as
+reading content that is not stored (`reading_unstored`: a draft of the
+studio's live preview, from its body) reads null facts.
+
+Any other check's facts are decided by the innermost mark on its request's
 record (bound to the request and its copies, never to the process, so that
 another request's write is never masked):
 
@@ -36,18 +42,20 @@ another request's write is never masked):
   check of the write reads the same facts, so ``stored.owner ==
   requester.iri`` on ``http.PUT`` lets an owner hand the resource over.
 - `reading_stored`, a check of a stored resource (whether it is readable,
-  the controls a page offers, a push's check of its source branch): that
+  with the request's action, as DRF's object checks ask it; the controls a
+  page offers; a push's check of its source branch): that
   resource as a read reads it, ``stored`` it and ``proposed`` null; a
   POST's as a create of it, ``stored`` null and ``proposed`` it.
 - `checking_operation`, a check of an operation scrud makes on the
   request's behalf (a push's write of each item): that operation's facts.
 
-Any other check, during a request that may carry a body (a POST, PUT or
-PATCH), reads ``stored`` and ``proposed`` null, failing closed: its resource
-may be the body (an app's hook, ``check_publisher``, a check of the write
-whose record does not cover it). During a body-less request (a GET, HEAD,
-DELETE, OPTIONS), whose resources come from the store, it reads the
-resource as a read does.
+Any other check of ``http.POST``, ``http.PUT`` or ``http.PATCH`` (or of
+another action), during a request that may carry a body (a POST, PUT or
+PATCH), reads ``stored`` and ``proposed`` null, failing closed: its
+resource may be the body (an app's hook, ``check_publisher``, a check of
+the write whose record does not cover it). During a body-less request (a
+GET, HEAD, DELETE, OPTIONS), whose resources come from the store, it reads
+the resource as a read does.
 
 The hook's fields win over the resource's and the body's, so a body cannot
 set a fact (scoped-rbac's `RequestFieldsResource`).
@@ -88,6 +96,10 @@ _WORKFLOW_POLICIES_ATTR = "_scrud_workflow_policies"
 # record (`_Record.marks`); `checking_operation`'s mark is its `WriteFacts`.
 _THE_WRITES = "the write's checks"
 _STORED = "a stored resource"
+_UNSTORED = "content that is not stored"
+
+#: The actions whose checks are of stored resources (`_stored_and_proposed`).
+_READ_ACTIONS = frozenset({"http.GET", "http.HEAD"})
 
 
 @dataclass(frozen=True)
@@ -254,6 +266,15 @@ def reading_stored(request):
     return _marked(request, _STORED)
 
 
+def reading_unstored(request):
+    """The block in which `request`'s checks are of content that is not
+    stored (a draft from its body): each reads ``stored`` and ``proposed``
+    null, whatever it asks (a GET's included) and whatever mark a block
+    inside it sets, failing closed: the content must not become
+    ``stored``."""
+    return _marked(request, _UNSTORED)
+
+
 def checking_operation(
     request,
     *,
@@ -349,7 +370,13 @@ def _stored_and_proposed(request, permission, context, resource):
     module)."""
     named = _is_context_name(context)
     record = _record_of(request, create=False)
-    mark = record.marks[-1] if record is not None and record.marks else None
+    marks = record.marks if record is not None else []
+    if _UNSTORED in marks:
+        return None, None
+    if permission.action in _READ_ACTIONS:
+        # Of a stored resource, whatever the request writes.
+        return _as_read(permission, resource, context, named)
+    mark = marks[-1] if marks else None
     if isinstance(mark, WriteFacts):
         return _facts_in(mark, context, named)
     if mark is _STORED:

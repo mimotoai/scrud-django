@@ -300,16 +300,11 @@ def may_act_in_context(request, permission, obj, contexts):
 
 def may_read_in_context(request, resource_type, obj, contexts):
     """`may_act_in_context` for ``http.GET`` on `resource_type`
-    (``access.may_read``), of `obj`, a stored resource's content: a
-    condition reads it as stored (`scrud_django.core.facts.reading_stored`),
-    whatever write the request makes."""
-    # Imported here: scrud_django.core.facts imports this module.
-    from scrud_django.core.facts import reading_stored
-
-    with reading_stored(request):
-        return may_act_in_context(
-            request, Permission("http.GET", resource_type), obj, contexts
-        )
+    (``access.may_read``). A condition reads `obj` as stored, as every GET
+    check does (`scrud_django.core.facts`)."""
+    return may_act_in_context(
+        request, Permission("http.GET", resource_type), obj, contexts
+    )
 
 
 def authorized_transitions(resource, configuration):
