@@ -9,7 +9,7 @@ class ScrudConfig(AppConfig):
 
     def ready(self):
         from django.core import checks
-        from scoped_rbac.conf import register_operator
+        from scoped_rbac.conf import register_cel_function, register_operator
 
         from scrud_django.checks import (
             check_api_namespaces,
@@ -36,8 +36,10 @@ class ScrudConfig(AppConfig):
             check_write_routing,
         )
         from scrud_django.core.authz import authorized_transitions
+        from scrud_django.core.cel_functions import changed_decl
 
         register_operator("scrud_workflow", authorized_transitions)
+        register_cel_function("changed", changed_decl)
         checks.register(check_default_workflow_policies)
         checks.register(check_default_policy_conditions, checks.Tags.database)
         checks.register(check_stored_workflow_policies, checks.Tags.database)

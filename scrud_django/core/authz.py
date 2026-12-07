@@ -44,6 +44,14 @@ _WRITE = object()
 _transition = ContextVar("scrud_django_transition", default=_OUTSIDE)
 
 
+# The question the workflow check is asking, ``(request, permission,
+# context)``, while it asks the policy, and the view's permissions, whether a
+# transition is allowed in a context (`asking_workflow`): what a
+# ``scrud_workflow`` condition's ``when`` reads the operation's facts for.
+# ``None`` anywhere else.
+_workflow_question = ContextVar("scrud_django_workflow_question", default=None)
+
+
 # True while the workflow check asks the view's permissions about a context:
 # a condition there reads the body with that context as its rbac_context
 # whatever contexts the body names (`with_context`), the contexts an update
@@ -69,10 +77,10 @@ def _reading_every_context():
         _every_context.reset(token)
 
 
-# The malformed ``authorized_transitions`` values already logged (their
-# ``repr``), most recent last, at most `_MALFORMED_REPORTED_MAX` of them: each
-# is logged once per process, not on every evaluation (a list evaluates a
-# condition once per row).
+# The malformed ``authorized_transitions`` and ``when`` values already logged
+# (their ``repr``, a ``when``'s prefixed ``when=``), most recent last, at most
+# `_MALFORMED_REPORTED_MAX` of them: each is logged once per process, not on
+# every evaluation (a list evaluates a condition once per row).
 _MALFORMED_REPORTED: OrderedDict[str, None] = OrderedDict()
 _MALFORMED_REPORTED_MAX = 256
 _MALFORMED_REPORTED_LOCK = threading.Lock()
@@ -83,6 +91,22 @@ _WORKFLOW_AUTHORIZED = "_scrud_workflow_authorized"
 # The attribute of a request that holds the `WorkflowDecision` of the write
 # its mark authorized (`_mark_workflow_authorized`, `_workflow_decision`).
 _WORKFLOW_DECISION = "_scrud_workflow_decision"
+
+
+@contextmanager
+def asking_workflow(request, permission, context):
+    """While the block runs, the workflow check asks whether `request` may
+    make the transition it authorizes (`current_transition`), with
+    `permission`, in `context` (``None``: the resource is in no context):
+    the question a ``scrud_workflow`` condition's ``when`` reads the
+    operation's facts for (`scrud_django.core.facts.request_fields`). Reset
+    when the block ends, however it ends; a block inside another asks its
+    own question, and the outer one is in force again once it ends."""
+    token = _workflow_question.set((request, permission, context))
+    try:
+        yield
+    finally:
+        _workflow_question.reset(token)
 
 
 def current_transition():
@@ -331,11 +355,28 @@ def authorized_transitions(resource, configuration):
       is readable (403 or 404). A role that
       should read needs its own ``http.GET`` grant.
 
-    ``authorized_transitions`` must be a list of strings; anything else (a
-    string, a mapping, a list with a non-string in it) is an invalid
-    condition, which denies everywhere and is logged (at ERROR, once per
-    value per process: `_report_malformed`). `resource` (the body,
-    or the stored content) is not read.
+    With ``when``, a CEL expression, a listed transition is allowed only
+    when ``when`` is ``true`` (`_when_allows`). It reads the body's
+    top-level fields, as they are in the context checked, and the
+    operation's facts over them (`scrud_django.core.facts.request_fields`:
+    ``requester``, ``action``, ``stored``, ``proposed``, ``prior_states``,
+    ``transition``), and is compiled in scoped-rbac's configured
+    environment, so it calls the CEL functions registered there
+    (`scrud_django.core.cel_functions`). It is evaluated only in the
+    workflow check, where every fact is known (`asking_workflow`; without
+    that question in force it does not allow); in the other checks of a
+    write the workflow check covers the operator allows as it does without
+    one, as the workflow check follows and decides. An evaluation error, or
+    a result that is not a ``bool``, does not allow. A superuser's write is
+    not asked (scoped-rbac allows it outright).
+
+    ``authorized_transitions`` must be a list of strings, and ``when``, when
+    present, a string that compiles; anything else (a string or a mapping
+    for the transitions, a list with a non-string in it, a ``when`` of
+    another type or with a syntax error) is an invalid condition, which
+    denies everywhere, the covered checks included, and is logged (at
+    ERROR, once per value per process: `_report_malformed`). `resource`
+    (the body, or the stored content) is read only by ``when``.
 
     To use this `scoped_rbac.policy.Operator`, define an operator condition that
     specifies the `authorized_transitions` property. Here's an example: ```json {
@@ -353,20 +394,107 @@ def authorized_transitions(resource, configuration):
     ):
         _report_malformed(transitions)
         return False
+    when = None
+    if "when" in configuration:
+        when = _compiled_when(configuration["when"])
+        if when is None:
+            return False
     transition = _transition.get()
     if transition is _WRITE:
         return True
     if transition is _OUTSIDE or transition is None:
         return False
-    return transition in transitions
+    if transition not in transitions:
+        return False
+    return when is None or _when_allows(when, resource)
 
 
-def _report_malformed(transitions):
-    """Log (at ERROR) that a ``scrud_workflow`` condition's
-    ``authorized_transitions`` is `transitions`, not a list of names, once
-    per value per process: the most recent `_MALFORMED_REPORTED_MAX` values
-    logged are remembered (a value forgotten since is logged again)."""
-    key = repr(transitions)
+# The compiled ``when`` expressions, by text: ``text -> (environment,
+# compiled, or None for one that does not compile)``, most recently used
+# last, at most `_WHEN_CACHE_MAX` of them. An entry compiled in another
+# environment than scoped-rbac's current one (its settings changed) is
+# compiled again.
+_WHEN_CACHE: OrderedDict[str, tuple] = OrderedDict()
+_WHEN_CACHE_MAX = 256
+_WHEN_CACHE_LOCK = threading.Lock()
+
+
+def _compiled_when(when):
+    """`when` (a ``scrud_workflow`` condition's) compiled in scoped-rbac's
+    configured environment (``scoped_rbac.conf.cel_environment``), cached by
+    text; ``None``, reported (`_report_malformed`), for a `when` that is not
+    a string or does not compile."""
+    from scoped_rbac.cel import InvalidExpression, compile_expression
+    from scoped_rbac.conf import cel_environment
+
+    if type(when) is not str:
+        _report_malformed(when, field="when")
+        return None
+    environment = cel_environment()
+    with _WHEN_CACHE_LOCK:
+        cached = _WHEN_CACHE.get(when)
+        if cached is not None and cached[0] is environment:
+            _WHEN_CACHE.move_to_end(when)
+            compiled = cached[1]
+        else:
+            cached = None
+    if cached is None:
+        try:
+            compiled = compile_expression(when, environment)
+        except InvalidExpression:
+            compiled = None
+        with _WHEN_CACHE_LOCK:
+            _WHEN_CACHE[when] = (environment, compiled)
+            _WHEN_CACHE.move_to_end(when)
+            while len(_WHEN_CACHE) > _WHEN_CACHE_MAX:
+                _WHEN_CACHE.popitem(last=False)
+    if compiled is None:
+        _report_malformed(when, field="when")
+    return compiled
+
+
+def _when_allows(when, resource) -> bool:
+    """Whether the compiled ``when`` is ``true`` for the question the
+    workflow check is asking (`asking_workflow`): over the body's top-level
+    fields as they are in the context checked (`with_context`, as a CEL
+    condition reads them there), the operation's facts
+    (`scrud_django.core.facts.request_fields`), which win. ``False`` without
+    that question in force, for an evaluation error, and for a result that
+    is not a ``bool``."""
+    from scoped_rbac.cel import evaluate
+
+    # Imported here: both import this module.
+    from scrud_django.core import facts
+    from scrud_django.core.workflow import plain_body
+
+    question = _workflow_question.get()
+    if question is None:
+        return False
+    request, permission, context = question
+    activation = {
+        **with_context(plain_body(resource), context),
+        **facts.request_fields(
+            request, permission=permission, context=context, resource=resource
+        ),
+    }
+    try:
+        return evaluate(when, activation) is True
+    except Exception:
+        logger.debug(
+            "A scrud_workflow condition's when could not be evaluated: the "
+            "condition denies.",
+            exc_info=True,
+        )
+        return False
+
+
+def _report_malformed(value, field="authorized_transitions"):
+    """Log (at ERROR) that a ``scrud_workflow`` condition's `field`
+    (``authorized_transitions``, a list of names; or ``when``, a CEL
+    expression) is the malformed `value`, once per value per process: the
+    most recent `_MALFORMED_REPORTED_MAX` values logged are remembered (a
+    value forgotten since is logged again)."""
+    key = repr(value) if field == "authorized_transitions" else f"{field}={value!r}"
     with _MALFORMED_REPORTED_LOCK:
         if key in _MALFORMED_REPORTED:
             _MALFORMED_REPORTED.move_to_end(key)
@@ -374,9 +502,17 @@ def _report_malformed(transitions):
         _MALFORMED_REPORTED[key] = True
         while len(_MALFORMED_REPORTED) > _MALFORMED_REPORTED_MAX:
             _MALFORMED_REPORTED.popitem(last=False)
-    logger.error(
-        "A scrud_workflow condition's authorized_transitions must be a list "
-        "of transition names (strings), not %s: the condition denies (logged "
-        "once per value).",
-        key,
-    )
+    if field == "authorized_transitions":
+        logger.error(
+            "A scrud_workflow condition's authorized_transitions must be a list "
+            "of transition names (strings), not %s: the condition denies (logged "
+            "once per value).",
+            repr(value),
+        )
+    else:
+        logger.error(
+            "A scrud_workflow condition's when must be a CEL expression (a "
+            "string) that compiles, not %s: the condition denies (logged once "
+            "per value).",
+            repr(value),
+        )

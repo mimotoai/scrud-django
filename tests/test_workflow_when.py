@@ -1,0 +1,453 @@
+"""``scrud_workflow`` takes a ``when``, and scrud registers the ``changed``
+CEL function (#60, spec ``2026-12-06-requester-grant-conditions-design``,
+Part 2 §2 and §3), on both front ends.
+
+With ``when``, a listed transition is allowed only when ``when`` is
+``true``: it reads the operation's facts (`scrud_django.core.facts`) and the
+body's top-level fields, and is evaluated in the workflow check, where every
+fact is known. In a write's other checks the operator allows as it does
+without one, because the workflow check follows and decides. A ``when``
+that is not a string, or does not compile, makes the condition invalid: it
+denies everywhere and is logged at ERROR once per value."""
+
+import json
+
+import pytest
+from django.test import Client, RequestFactory
+from scoped_rbac import iris
+
+from scrud_django.core import authz
+from scrud_django.core.cel_functions import changed
+from scrud_django.models import Resource
+from scrud_django.registration import (
+    ResourceRegistration,
+    workflow_policy_resource_type,
+)
+
+from .factories import UserFactory
+from .fixtures import user_with
+from .front_ends import api_url
+from .rbac_defaults import TYPE_URI_PARTNER_PROFILES
+
+TODO = "tests://ToDo"
+PP = TYPE_URI_PARTNER_PROFILES
+WFP = "http://api.openteams.com/json-ld/WorkflowPolicy"
+WORKFLOW_ERROR = "http://api.openteams.com/http-problem/workflow-transition-invalid"
+
+# A checklist-like flow in "org": a step's ``assignees`` names who may act
+# there (spec, "The app's rule, as grants").
+POLICY = {
+    "resource_type": TODO,
+    "rbac_context": "org",
+    "initial_states": {"filling": 'step == "filling"'},
+    "states": {"submitted": 'step == "submitted"'},
+    "transitions": {"submit": {"from": "filling", "to": "submitted"}},
+}
+
+ASSIGNEE_ACTS = (
+    "prior_states.exists(s, s in stored.assignees"
+    " && stored.assignees[s] == requester.iri)"
+)
+LEAVES_ANSWERS = "!changed(stored, proposed, ['answers', 'submitted', 'review'])"
+
+
+def scrud_workflow(transitions, **extra):
+    return {
+        "condition": {
+            "operator": "scrud_workflow",
+            "authorized_transitions": transitions,
+            **extra,
+        }
+    }
+
+
+def iri_of(user):
+    """`user`'s IRI, as the ``requester`` fact names it."""
+    return iris.user_iri(RequestFactory().get("/"), user)
+
+
+def client_for(user):
+    client = Client()
+    client.force_login(user)
+    return client
+
+
+def stored_policy():
+    workflow_policy_resource_type()
+    return ResourceRegistration.register(dict(POLICY), "workflow-policies")
+
+
+def checklist(front_end, assignee, **content):
+    api_url(front_end, "todos-list")
+    stored_policy()
+    return ResourceRegistration.register(
+        {
+            "title": "checklist",
+            "step": "filling",
+            "assignees": {"filling": iri_of(assignee)},
+            "answers": {"q1": "yes"},
+            "rbac_context": "org",
+            **content,
+        },
+        "todos",
+    )
+
+
+def put(client, front_end, resource, body, name="todos-detail"):
+    return client.put(
+        api_url(front_end, name, args=[resource.pk]),
+        json.dumps(body),
+        content_type="application/json",
+        HTTP_IF_MATCH="*",
+        HTTP_ACCEPT="application/json",
+    )
+
+
+def content_of(resource):
+    return Resource.objects.get(pk=resource.pk).content
+
+
+def participant(when=ASSIGNEE_ACTS):
+    """A Participant's grants in "org" (spec): the in-place update and
+    ``submit``, only for the assignee of a step the stored checklist is in."""
+    return user_with(
+        (
+            {
+                "http.GET": [TODO, WFP],
+                "http.PUT": {
+                    TODO: scrud_workflow(["__SAME_STATE__", "submit"], when=when)
+                },
+            },
+            "org",
+        )
+    )
+
+
+# changed
+
+
+@pytest.mark.parametrize(
+    "stored, proposed, keys, expected",
+    [
+        ({"a": 1}, {"a": 1}, ["a"], False),
+        ({"a": 1}, {"a": 2}, ["a"], True),
+        ({"a": 1}, {}, ["a"], True),
+        ({}, {}, ["a"], False),
+        (None, {"a": 1}, ["a"], True),
+        (None, {}, ["a"], False),
+    ],
+)
+def test_changed(stored, proposed, keys, expected):
+    assert changed(stored, proposed, keys) is expected
+
+
+@pytest.mark.parametrize(
+    "stored, proposed",
+    [
+        ({"a": True}, {"a": 1}),
+        ({"a": 0}, {"a": False}),
+        ({"a": {"b": True}}, {"a": {"b": 1}}),
+        ({"a": [1, 2]}, {"a": [1, 2, 3]}),
+        ({"a": {"b": 1}}, {"a": {"b": 1, "c": None}}),
+        ({"a": None}, {}),
+    ],
+)
+def test_changed_compares_json_values(stored, proposed):
+    """A JSON ``true`` is not the number ``1``; a key holding ``null`` is
+    present."""
+    assert changed(stored, proposed, ["a"]) is True
+    assert changed(stored, stored, ["a"]) is False
+
+
+def test_changed_numbers_compare_by_value():
+    assert changed({"a": 1}, {"a": 1.0}, ["a"]) is False
+
+
+def test_changed_in_cel():
+    """Registered in scoped-rbac's environment, with a ``null`` ``stored``
+    overload; any other shape is an evaluation error (undetermined)."""
+    from scoped_rbac.cel import compile_expression, evaluate
+
+    expression = compile_expression("changed(stored, proposed, ['a'])")
+    assert evaluate(expression, {"stored": {"a": 1}, "proposed": {"a": 1}}) is False
+    assert evaluate(expression, {"stored": {"a": 1}, "proposed": {"a": 2}}) is True
+    assert evaluate(expression, {"stored": None, "proposed": {"a": 2}}) is True
+    assert evaluate(expression, {"stored": None, "proposed": {}}) is False
+    assert evaluate(expression, {"stored": {"a": 1}, "proposed": None}) is None
+
+
+@pytest.mark.django_db
+def test_changed_in_a_cel_grant(front_end):
+    """``!changed(stored, proposed, ['a'])`` allows an update leaving ``a``
+    alone, and refuses one changing it. An item PUT's request check runs
+    before the lookup, where ``stored`` is null and ``changed`` counts every
+    key the body has (spec §3), so the grant reads ``stored == null``
+    there: the object and post-save checks, which read ``stored``, decide
+    (as Task 2's ``OWNS_OR_UNLOOKED``)."""
+    user = user_with(
+        (
+            {
+                "http.GET": [PP],
+                "http.PUT": {
+                    PP: {
+                        "condition": (
+                            "stored == null"
+                            " || !changed(stored, proposed, ['display_name'])"
+                        )
+                    }
+                },
+            },
+            "q",
+        )
+    )
+    api_url(front_end, "partner-profiles-list")
+    item = ResourceRegistration.register(
+        {"name": "p", "display_name": "P", "rbac_context": "q"}, "partner-profiles"
+    )
+    client = client_for(user)
+    alone = {"name": "p", "display_name": "P", "slug": "p", "rbac_context": "q"}
+    response = put(client, front_end, item, alone, "partner-profiles-detail")
+    assert response.status_code == 200, response.content
+    assert content_of(item) == alone
+    renamed = dict(alone, display_name="Q")
+    response = put(client, front_end, item, renamed, "partner-profiles-detail")
+    assert response.status_code == 403, response.content
+    assert content_of(item) == alone
+
+
+@pytest.mark.django_db
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "An item PUT's request check reads stored null before the lookup, "
+        "where changed(null, proposed, keys) is true for a key the body "
+        "has: the plain grant is DENIED there, not deferred (Task 4 report)."
+    ),
+)
+def test_changed_in_a_plain_cel_grant(front_end):
+    """The plan's plain form: ``!changed(stored, proposed, ['a'])``."""
+    user = user_with(
+        (
+            {
+                "http.GET": [PP],
+                "http.PUT": {
+                    PP: {"condition": "!changed(stored, proposed, ['display_name'])"}
+                },
+            },
+            "q",
+        )
+    )
+    api_url(front_end, "partner-profiles-list")
+    item = ResourceRegistration.register(
+        {"name": "p", "display_name": "P", "rbac_context": "q"}, "partner-profiles"
+    )
+    alone = {"name": "p", "display_name": "P", "slug": "p", "rbac_context": "q"}
+    response = put(client_for(user), front_end, item, alone, "partner-profiles-detail")
+    assert response.status_code == 200, response.content
+
+
+# when
+
+
+@pytest.mark.django_db
+def test_when_narrows_listed_transitions(front_end):
+    assignee = participant()
+    other = participant()
+    stored = checklist(front_end, assignee)
+    client = client_for(other)
+    for body in (
+        dict(stored.content, title="edited"),
+        dict(stored.content, step="submitted"),
+    ):
+        response = put(client, front_end, stored, body)
+        assert response.status_code == 400, response.content
+        assert response.json()["type"] == WORKFLOW_ERROR, response.json()
+        assert content_of(stored) == stored.content
+    client = client_for(assignee)
+    in_place = dict(stored.content, title="edited")
+    response = put(client, front_end, stored, in_place)
+    assert response.status_code == 200, response.content
+    assert content_of(stored) == in_place
+    submitted = dict(in_place, step="submitted")
+    response = put(client, front_end, stored, submitted)
+    assert response.status_code == 200, response.content
+    assert content_of(stored) == submitted
+
+
+@pytest.mark.django_db
+def test_assigner_reassigns_but_cannot_answer(front_end):
+    assigner = user_with(
+        (
+            {
+                "http.GET": [TODO, WFP],
+                "http.PUT": {
+                    TODO: scrud_workflow(["__SAME_STATE__"], when=LEAVES_ANSWERS)
+                },
+            },
+            "org",
+        )
+    )
+    someone = UserFactory()
+    stored = checklist(front_end, UserFactory())
+    client = client_for(assigner)
+    reassigned = dict(stored.content, assignees={"filling": iri_of(someone)})
+    response = put(client, front_end, stored, reassigned)
+    assert response.status_code == 200, response.content
+    assert content_of(stored) == reassigned
+    answered = dict(reassigned, answers={"q1": "no"})
+    response = put(client, front_end, stored, answered)
+    assert response.status_code == 400, response.content
+    assert response.json()["type"] == WORKFLOW_ERROR, response.json()
+    assert content_of(stored) == reassigned
+
+
+@pytest.mark.django_db
+def test_no_policy_prior_states_is_empty(front_end, caplog):
+    user = user_with(
+        (
+            {
+                "http.GET": {PP: {"condition": "prior_states == []"}},
+                "http.PUT": {PP: {"condition": "prior_states == []"}},
+            },
+            "q",
+        )
+    )
+    api_url(front_end, "partner-profiles-list")
+    item = ResourceRegistration.register(
+        {"name": "p", "rbac_context": "q"}, "partner-profiles"
+    )
+    client = client_for(user)
+    body = {"name": "p", "display_name": "P", "rbac_context": "q"}
+    with caplog.at_level("WARNING"):
+        response = client.get(
+            api_url(front_end, "partner-profiles-detail", args=[item.pk])
+        )
+        assert response.status_code == 200, response.content
+        response = put(client, front_end, item, body, "partner-profiles-detail")
+        assert response.status_code == 200, response.content
+    assert content_of(item) == body
+    assert [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []
+
+
+def test_without_when_grants_are_unchanged():
+    """A condition without ``when`` decides as before, with or without a
+    workflow question in force (the existing ``scrud_workflow`` suites,
+    ``tests/test_workflow_fail_closed.py`` and others, run unchanged)."""
+    configuration = {"authorized_transitions": ["cancel"]}
+    assert authz.authorized_transitions({}, configuration) is False
+    with authz._checking_write():
+        assert authz.authorized_transitions({}, configuration) is True
+    with authz._not_checking_write():
+        assert authz.authorized_transitions({}, configuration) is False
+    with authz._checking_transition(None):
+        assert authz.authorized_transitions({}, configuration) is False
+    with authz._checking_transition("finish"):
+        assert authz.authorized_transitions({}, configuration) is False
+    with authz._checking_transition("cancel"):
+        assert authz.authorized_transitions({}, configuration) is True
+
+
+def test_a_when_without_the_workflow_question_does_not_allow():
+    """A ``when`` evaluated with a transition but no workflow question in
+    force (no request, permission and context to read the facts of) does
+    not allow; in a covered check it is not asked."""
+    configuration = {"authorized_transitions": ["cancel"], "when": "true"}
+    with authz._checking_transition("cancel"):
+        assert authz.authorized_transitions({}, configuration) is False
+    with authz._checking_write():
+        assert authz.authorized_transitions({}, {**configuration, "when": "false"})
+
+
+@pytest.fixture
+def fresh_malformed_log():
+    authz._MALFORMED_REPORTED.clear()
+    yield
+    authz._MALFORMED_REPORTED.clear()
+
+
+def malformed_when_records(caplog):
+    return [
+        r
+        for r in caplog.records
+        if r.name == "scrud_django.permissions"
+        and r.levelname == "ERROR"
+        and "when" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize("when", [5, "not ("])
+def test_a_malformed_when_denies_in_every_check(fresh_malformed_log, when):
+    configuration = {"authorized_transitions": ["cancel"], "when": when}
+    for block in (
+        authz._checking_write,
+        authz._not_checking_write,
+        lambda: authz._checking_transition("cancel"),
+    ):
+        with block():
+            assert authz.authorized_transitions({}, configuration) is False
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("when", [5, "not ("])
+def test_malformed_when_denies_and_logs_once(
+    front_end, fresh_malformed_log, caplog, when
+):
+    stored = checklist(front_end, UserFactory())
+    user = participant(when=when)
+    client = client_for(user)
+    with caplog.at_level("ERROR", logger="scrud_django.permissions"):
+        for title in ("first", "second"):
+            response = put(client, front_end, stored, dict(stored.content, title=title))
+            assert response.status_code == 403, response.content
+    assert content_of(stored) == stored.content
+    assert len(malformed_when_records(caplog)) == 1, caplog.records
+
+
+@pytest.mark.django_db
+def test_when_is_not_asked_in_covered_checks(front_end, monkeypatch):
+    """A ``when`` reading ``stored``, which would be false before the lookup
+    (the request check's ``stored`` is null), passes the request and object
+    checks: it is asked only in the workflow check, with its transition."""
+    asked = []
+    evaluate = authz._when_allows
+
+    def spying(when, resource):
+        asked.append(authz._transition.get())
+        return evaluate(when, resource)
+
+    monkeypatch.setattr(authz, "_when_allows", spying)
+    assignee = participant(
+        when="stored != null && stored.assignees.filling == requester.iri"
+    )
+    stored = checklist(front_end, assignee)
+    in_place = dict(stored.content, title="edited")
+    response = put(client_for(assignee), front_end, stored, in_place)
+    assert response.status_code == 200, response.content
+    assert content_of(stored) == in_place
+    # Only with the workflow check's transition (on DRF twice: the policy,
+    # then the view's IsAuthorized narrowing it).
+    assert asked and set(asked) == {"__SAME_STATE__"}, asked
+
+
+@pytest.mark.django_db
+def test_superuser_bypasses_when(front_end):
+    participant(when="false")
+    stored = checklist(front_end, UserFactory())
+    superuser = UserFactory(is_staff=True, is_superuser=True)
+    answered = dict(stored.content, answers={"q1": "no"}, title="by the admin")
+    response = put(client_for(superuser), front_end, stored, answered)
+    assert response.status_code == 200, response.content
+    assert content_of(stored) == answered
+
+
+def test_the_workflow_question_is_restored_however_a_block_ends():
+    """`asking_workflow` blocks nest: each ends with the outer question in
+    force again, an exception included; none is in force outside them."""
+    assert authz._workflow_question.get() is None
+    with authz.asking_workflow("outer", "p", "a"):
+        with pytest.raises(RuntimeError):
+            with authz.asking_workflow("inner", "q", "b"):
+                assert authz._workflow_question.get() == ("inner", "q", "b")
+                raise RuntimeError
+        assert authz._workflow_question.get() == ("outer", "p", "a")
+    assert authz._workflow_question.get() is None

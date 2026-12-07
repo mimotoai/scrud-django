@@ -2033,6 +2033,75 @@ call such an action its own grant for its method. `authorized_transitions` must 
 (`__INITIALIZE__` for a create, `__SAME_STATE__` for an update that keeps its
 state); anything else refuses everywhere.
 
+A grant's condition reads the content's top-level fields and, over them, the
+operation's facts, which scrud supplies through scoped-rbac's
+`SCOPED_RBAC["REQUEST_FIELDS"]` hook (`scrud_django.core.facts.request_fields`):
+
+| Variable | Value |
+|---|---|
+| `requester` | `{"iri": ...}`, the requester's IRI, or `null` for an anonymous request. |
+| `action` | The permission's action IRI (`http.GET`, `http.PUT`, ...). |
+| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, a list's request check, or a check made before the resource is looked up. |
+| `proposed` | What the operation writes, as it is in the context evaluated. `null` for a read, a list, a delete. |
+| `prior_states` | The names of the states `stored` is in under the context's workflow policy: a list, `[]` with no `stored` or no policy. |
+| `transition` | The transition the workflow check is authorizing; `null` outside it. |
+
+The facts describe the operation, not the check: every check of one write,
+the post-save check included, reads the same `stored` and `proposed`. These
+names are reserved: a fact wins over a content field of the same name, and a
+body cannot set one.
+
+scrud registers its CEL functions with scoped-rbac when the app is ready, for
+every grant condition. `changed(stored, proposed, keys)` is true when any key
+in the list `keys` differs between the two mappings; a key present on one
+side only counts as changed, and when `stored` is `null` every key present in
+`proposed` counts. JSON values compare as JSON: `1` is `1.0`, `true` is not
+`1`. A call of another shape (a `null` `proposed`) is an evaluation error,
+which does not allow.
+
+A `scrud_workflow` condition may take a `when`, a CEL expression: a listed
+transition is then allowed only when `when` is `true`. Without one, the grant
+means what it always meant. `when` reads the facts and the body's top-level
+fields, as a CEL condition does, and is compiled in scoped-rbac's configured
+environment. It is evaluated in the workflow check, where every fact is
+known; in a write's other checks (its request, object and post-save checks)
+the operator allows as without it, as the workflow check follows and decides.
+An evaluation error, or a result that is not a `bool`, refuses the
+transition (400, `workflow-transition-invalid`). A `when` that is not a
+string, or does not compile, makes the condition invalid: it refuses
+everywhere and is logged at ERROR once per value, as a malformed
+`authorized_transitions` is. A superuser's write is not asked.
+`__INITIALIZE__` and `__SAME_STATE__` are transitions like any other here.
+
+For example, on a checklist type whose states hold `assignees` (a mapping of
+a state's name to the IRI of the user who acts there), a Participant role in
+an organization's context:
+
+```json
+{
+  "http.GET": ["myapp://Checklist"],
+  "http.PUT": {
+    "myapp://Checklist": {
+      "condition": {
+        "operator": "scrud_workflow",
+        "authorized_transitions": ["__SAME_STATE__", "submit"],
+        "when": "prior_states.exists(s, s in stored.assignees && stored.assignees[s] == requester.iri)"
+      },
+      "message": "Only the assignee of the checklist's current step can change it."
+    }
+  }
+}
+```
+
+lets only the assignee of a state the stored checklist is in change it in
+place or submit it. An Assigner role holds `__INITIALIZE__` with no `when`,
+and `__SAME_STATE__` with
+`"when": "!changed(stored, proposed, ['answers', 'submitted', 'review'])"`: it
+may create checklists and reassign them, never answer them. A rule on another
+method is a plain CEL condition, for instance "only the assignee may delete
+while filling", `http.DELETE` conditioned on
+`"filling" in prior_states && stored.assignees.filling == requester.iri`.
+
 A list shows what the detail route shows, as far as the view's
 `IsAuthorized` permissions (and subclasses of it) decide: an object such a
 subclass refuses to read is missing from the list and a 404 on its detail
