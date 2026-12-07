@@ -449,25 +449,114 @@ def hook_of_its_own(request, **kwargs):
     return {"requester": None}
 
 
-def warnings_of(request_fields):
+def without_request_fields(request_fields=None):
+    """``SCOPED_RBAC`` as the tests' settings have it, without
+    ``REQUEST_FIELDS``, or with `request_fields` as it."""
     rbac = {k: v for k, v in settings.SCOPED_RBAC.items() if k != "REQUEST_FIELDS"}
     if request_fields is not None:
         rbac["REQUEST_FIELDS"] = request_fields
-    with override_settings(SCOPED_RBAC=rbac):
-        return [m for m in checks.run_checks() if m.id == "scrud_django.W014"]
+    return override_settings(SCOPED_RBAC=rbac)
+
+
+def hook_messages_of(request_fields):
+    """The system-check messages about `request_fields` as the hook."""
+    with without_request_fields(request_fields):
+        return [
+            m
+            for m in checks.run_checks()
+            if m.id in ("scrud_django.E020", "scrud_django.W014")
+        ]
 
 
 @pytest.mark.django_db
-def test_unconfigured_hook_warns():
-    found = warnings_of(None)
+def test_an_unconfigured_hook_is_scruds():
+    """Without ``SCOPED_RBAC["REQUEST_FIELDS"]`` scoped-rbac resolves the
+    hook to scrud's (installed when the app is ready): every install gets
+    the facts (spec Part 2 §1, "to every condition"), and nothing is
+    reported."""
+    from scoped_rbac.conf import request_fields_hook
+
+    with without_request_fields():
+        assert request_fields_hook() is facts.request_fields
+    assert hook_messages_of(None) == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "hook",
+    [
+        hook_of_its_own,
+        "tests.test_request_facts.hook_of_its_own",
+        "scoped_rbac.access.default_request_fields",
+    ],
+)
+def test_a_hook_not_extending_scruds_is_an_error(hook):
+    """A configured hook that is neither scrud's nor marked as extending it
+    is an Error (``scrud_django.E020``): conditions would read none of the
+    facts, and a body's field named like one would be read in its place."""
+    found = hook_messages_of(hook)
     assert len(found) == 1, found
-    assert isinstance(found[0], checks.Warning)
-    assert len(warnings_of(hook_of_its_own)) == 1
-    assert len(warnings_of("tests.test_request_facts.hook_of_its_own")) == 1
-    assert warnings_of("scrud_django.core.facts.request_fields") == []
-    assert warnings_of(facts.request_fields) == []
-    assert warnings_of(hook_extending_scruds) == []
-    assert warnings_of("tests.test_request_facts.hook_extending_scruds") == []
+    assert found[0].id == "scrud_django.E020"
+    assert isinstance(found[0], checks.Error)
+    assert found[0].level == checks.ERROR
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "hook",
+    [
+        "scrud_django.core.facts.request_fields",
+        facts.request_fields,
+        hook_extending_scruds,
+        "tests.test_request_facts.hook_extending_scruds",
+    ],
+)
+def test_scruds_hook_or_one_extending_it_passes_the_check(hook):
+    """scrud's hook, or one that declares ``extends = True`` (trusted to
+    call scrud's), passes."""
+    assert hook_messages_of(hook) == []
+
+
+@pytest.mark.django_db
+def test_without_the_setting_a_post_body_cannot_set_proposed(front_end):
+    """With ``SCOPED_RBAC["REQUEST_FIELDS"]`` unset, a plain CEL condition
+    on a POST still reads the facts (scrud's hook, installed by default):
+    ``proposed`` is what the POST writes, never a body field named
+    ``proposed``."""
+    other = user_with()
+    me = user_with(
+        (
+            {
+                "http.GET": [PP, PP_LIST],
+                "http.POST": {PP: cel("proposed.owner == requester.iri")},
+            },
+            "q",
+        )
+    )
+    client = client_for(me)
+    url = api_url(front_end, "partner-profiles-list")
+    with without_request_fields():
+        forged = client.post(
+            url,
+            json.dumps(
+                {
+                    "name": "forged",
+                    "owner": iri_of(other),
+                    "rbac_context": "q",
+                    "proposed": {"owner": iri_of(me)},
+                }
+            ),
+            content_type="application/json",
+        )
+        mine = client.post(
+            url,
+            json.dumps({"name": "mine", "owner": iri_of(me), "rbac_context": "q"}),
+            content_type="application/json",
+        )
+    assert forged.status_code == 403, forged.content
+    assert mine.status_code == 201, mine.content
+    assert not Resource.objects.filter(content__name="forged").exists()
+    assert Resource.objects.filter(content__name="mine").exists()
 
 
 @pytest.mark.urls("tests.own_model_urls")
@@ -854,3 +943,4 @@ def test_reading_unstored_wins_over_before_the_lookup(rf):
     assert fields["stored"] is None
     assert fields["proposed"] is None
     assert fields["prior_states"] == []
+

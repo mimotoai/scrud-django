@@ -372,10 +372,11 @@ def authorized_transitions(resource, configuration):
     when ``when`` is ``true`` (`_when_allows`). It reads the body's
     top-level fields, as they are in the context checked, and the
     configured ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook's fields over them,
-    as a CEL condition does (scrud's `scrud_django.core.facts.request_fields`
-    gives the operation's facts: ``requester``, ``action``, ``stored``,
-    ``proposed``, ``prior_states``, ``transition``; an application's hook
-    extending it, its own fields too), and is compiled in scoped-rbac's configured
+    as a CEL condition does (an application's hook extending scrud's, its
+    own fields too), and the operation's facts over those, always scrud's
+    (`scrud_django.core.facts.request_fields`: ``requester``, ``action``,
+    ``stored``, ``proposed``, ``prior_states``, ``transition``), and is
+    compiled in scoped-rbac's configured
     environment, so it calls the CEL functions registered there
     (`scrud_django.core.cel_functions`). It is evaluated only in the
     workflow check, where every fact is known (`asking_workflow`; without
@@ -473,16 +474,20 @@ def _when_allows(when, resource) -> bool:
     workflow check is asking (`asking_workflow`), reading what a CEL
     condition reads there (spec §2): the body's top-level fields as they
     are in the context checked (`condition_resource`), with the configured
-    ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook's fields over them (scrud's
-    `scrud_django.core.facts.request_fields`, or an application's that
-    extends it), computed as scoped-rbac computes a condition's
-    (``access.RequestFieldsResource``). ``False`` without that question in
-    force, when the hook fails (it raises, or answers something other than
-    a mapping: logged at ERROR there, and the fields are undetermined), for
-    an evaluation error, and for a result that is not a ``bool``."""
+    ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook's fields over them (an
+    application's own fields, when its hook extends scrud's), computed as
+    scoped-rbac computes a condition's (``access.RequestFieldsResource``),
+    and scrud's facts (`scrud_django.core.facts.request_fields`) over those:
+    the facts ``when`` reads are always scrud's, whatever the configuration.
+    ``False`` without that question in force, when the configured hook
+    fails (it cannot be resolved, raises, or answers something other than
+    a mapping: logged at ERROR, and the fields are undetermined), for an
+    evaluation error, and for a result that is not a ``bool``."""
     from scoped_rbac.cel import evaluate
+    from scoped_rbac.conf import request_fields_hook
 
-    # Imported here: it imports this module.
+    # Imported here: they import this module.
+    from scrud_django.core import facts
     from scrud_django.core.workflow import plain_body
 
     question = _workflow_question.get()
@@ -490,14 +495,25 @@ def _when_allows(when, resource) -> bool:
         return False
     request, permission, context = question
     try:
-        fields = access.RequestFieldsResource(
-            request,
-            permission,
-            context,
-            condition_resource(plain_body(resource), context, every=True),
-        ).fields
+        request_fields_hook()
+    except Exception:
+        logger.exception(
+            'The SCOPED_RBAC["REQUEST_FIELDS"] hook cannot be resolved; a '
+            "scrud_workflow condition's when is undetermined: the condition "
+            "denies."
+        )
+        return False
+    try:
+        body = condition_resource(plain_body(resource), context, every=True)
+        fields = access.RequestFieldsResource(request, permission, context, body).fields
         if fields is None:
             return False
+        fields = {
+            **fields,
+            **facts.request_fields(
+                request, permission=permission, context=context, resource=body
+            ),
+        }
         return evaluate(when, fields) is True
     except Exception:
         logger.debug(

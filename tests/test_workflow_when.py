@@ -557,6 +557,68 @@ def test_when_reads_the_configured_hook(front_end, settings, shift, status):
     assert content_of(stored) == (body if status == 200 else stored.content)
 
 
+FORGED_FACTS = {"prior_states": ["filling"]}
+
+
+def forged_stored(requester_iri):
+    """What a forger would want ``when`` to read: a ``stored`` that names
+    `requester_iri` the assignee of ``filling``."""
+    return {"assignees": {"filling": requester_iri}, "step": "filling"}
+
+
+@pytest.mark.django_db
+def test_without_the_setting_a_body_cannot_set_whens_facts(front_end, settings):
+    """With ``SCOPED_RBAC["REQUEST_FIELDS"]`` unset, scrud's hook is in
+    force (installed by default): a non-assignee's body carrying
+    ``prior_states`` and a ``stored`` naming it the assignee is refused,
+    as with the hook configured (spec anti-goal: a request body that can set
+    a fact)."""
+    other = user_with()
+    me = participant()
+    item = checklist(front_end, other)
+    body = dict(item.content, title="changed by me")
+    body.update(FORGED_FACTS, stored=forged_stored(iri_of(me)))
+    rbac = {k: v for k, v in settings.SCOPED_RBAC.items() if k != "REQUEST_FIELDS"}
+    settings.SCOPED_RBAC = rbac
+    response = put(client_for(me), front_end, item, body)
+    assert response.status_code == 400, response.content
+    assert response.json()["type"] == WORKFLOW_ERROR, response.json()
+    assert content_of(item) == item.content
+
+
+def forging_hook(request, **kwargs):
+    """A hook that declares it extends scrud's, but answers forged facts."""
+    from scrud_django.core import facts
+
+    fields = facts.request_fields(request, **kwargs)
+    requester = fields.get("requester") or {}
+    return {
+        **fields,
+        **FORGED_FACTS,
+        "stored": forged_stored(requester.get("iri")),
+    }
+
+
+forging_hook.extends = True
+
+
+@pytest.mark.django_db
+def test_when_reads_scruds_facts_over_an_extending_hooks(front_end, settings):
+    """``when`` reads scrud's facts over the configured hook's fields, so
+    the facts it reads are scrud's whatever the configuration: an extending
+    hook that answers a forged ``stored`` and ``prior_states`` does not let
+    a non-assignee act."""
+    other = user_with()
+    me = participant()
+    item = checklist(front_end, other)
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": forging_hook}
+    body = dict(item.content, title="changed by me")
+    response = put(client_for(me), front_end, item, body)
+    assert response.status_code == 400, response.content
+    assert response.json()["type"] == WORKFLOW_ERROR, response.json()
+    assert content_of(item) == item.content
+
+
 def raising_hook(request, **kwargs):
     raise RuntimeError("the hook failed")
 
@@ -566,12 +628,15 @@ def listing_hook(request, **kwargs):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("hook", [raising_hook, listing_hook])
+@pytest.mark.parametrize(
+    "hook",
+    [raising_hook, listing_hook, "tests.test_workflow_when.no_such_hook"],
+)
 def test_a_failing_hook_makes_when_deny(front_end, settings, caplog, hook):
-    """A hook that raises, or answers something other than a mapping, leaves
-    the fields undetermined, as scoped-rbac leaves a CEL condition's: logged
-    at ERROR, the ``when`` does not allow (a workflow refusal, never a
-    500)."""
+    """A hook that raises, answers something other than a mapping, or
+    cannot be resolved (a dotted path naming nothing), leaves the fields
+    undetermined, as scoped-rbac leaves a CEL condition's: logged at ERROR,
+    the ``when`` does not allow (a workflow refusal, never a 500)."""
     user = participant(when="true")
     stored = checklist(front_end, user)
     settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": hook}

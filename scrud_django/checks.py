@@ -1880,15 +1880,17 @@ def check_code_claims_under_families(app_configs, databases=None, **kwargs):
 
 
 def check_request_fields_hook(app_configs, **kwargs):
-    """A Warning (``scrud_django.W014``) when scoped-rbac's
+    """An Error (``scrud_django.E020``) when scoped-rbac's
     ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook is not scrud's
     (``scrud_django.core.facts.request_fields``) nor one marked as extending
-    it (``extends = True``, which ``request_fields`` carries): grant
-    conditions then read none of the operation's facts (``action``,
-    ``stored``, ``proposed``, ``prior_states``, ``transition``), and a
-    content or body field of one of those names is read in its place. A
-    hook that cannot be imported is left to scoped-rbac, which fails on
-    the first condition evaluated."""
+    it (``extends = True``, which ``request_fields`` carries, and which
+    trusts the hook to call scrud's): grant conditions would then read none
+    of the operation's facts (``action``, ``stored``, ``proposed``,
+    ``prior_states``, ``transition``), and a content or body field of one
+    of those names would be read in its place, so a body could set a fact.
+    Left unset, the hook is scrud's (`scrud_django.apps`, which installs it
+    as scoped-rbac's default). A hook that cannot be imported is left to
+    scoped-rbac, which fails on the first condition evaluated."""
     from scoped_rbac.conf import request_fields_hook
 
     try:
@@ -1898,18 +1900,21 @@ def check_request_fields_hook(app_configs, **kwargs):
     if getattr(hook, "extends", False) is True:
         return []
     return [
-        checks.Warning(
-            'SCOPED_RBAC["REQUEST_FIELDS"] is not scrud-django\'s hook: grant '
-            "conditions read none of the operation's facts (action, stored, "
-            "proposed, prior_states, transition), and a resource's or a "
-            "body's field of one of those names is read in its place.",
+        checks.Error(
+            'SCOPED_RBAC["REQUEST_FIELDS"] is not scrud-django\'s hook nor one '
+            "extending it: grant conditions would read none of the operation's "
+            "facts (action, stored, proposed, prior_states, transition), and a "
+            "resource's or a request body's field of one of those names would be "
+            "read in its place.",
             hint=(
-                'Set SCOPED_RBAC["REQUEST_FIELDS"] = '
-                '"scrud_django.core.facts.request_fields", or a hook of your own '
-                "that calls it, extends what it returns and sets "
+                'Leave SCOPED_RBAC["REQUEST_FIELDS"] unset (scrud-django installs '
+                "its hook), set it to "
+                '"scrud_django.core.facts.request_fields", or to a hook of your '
+                "own that calls it, extends what it returns and sets "
                 "extends = True on itself."
             ),
-            id="scrud_django.W014",
+            obj=hook,
+            id="scrud_django.E020",
         )
     ]
 

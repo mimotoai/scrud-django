@@ -1,6 +1,13 @@
 """The operation's facts, which every grant condition reads (#60, spec
 ``2026-12-06-requester-grant-conditions-design``, Part 2 §1), through
 scoped-rbac's ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook: `request_fields`.
+Every install has it: scrud makes it scoped-rbac's default when the app is
+ready (`scrud_django.apps.install_request_fields_default`), so a project
+that leaves the setting out gets it, and a configured hook that is neither
+it nor one declaring ``extends = True`` (trusted to call it) is the
+configuration Error ``scrud_django.E020``. A ``scrud_workflow`` ``when``
+reads `request_fields`' facts over the configured hook's fields
+(``core.authz._when_allows``), whatever the configuration.
 
 ========================  ==================================================
 ``requester``             scoped-rbac's: ``{"iri": ...}``, or ``null``.
@@ -70,6 +77,15 @@ the resource as a read does.
 
 The hook's fields win over the resource's and the body's, so a body cannot
 set a fact (scoped-rbac's `RequestFieldsResource`).
+
+Cost: ``prior_states`` matches ``stored`` against a workflow policy's
+state expressions, for each check that reads facts (each row of a
+conditional list). It is computed whenever the text of the requester's
+policy (every grant of every role they hold, read once per request,
+`_reads_prior_states`) mentions ``prior_states`` anywhere, not only for the
+conditions that read it: a requester holding one grant that reads it pays
+for it in every check of the request. Each ``(type, context)``'s workflow
+policy is looked up once per request (`_workflow_policy`).
 """
 
 import json
@@ -505,8 +521,9 @@ def request_fields(request, *, permission, context, resource) -> dict:
     ``default_request_fields`` (``requester``) and the operation's facts
     (see the module). An application's hook that extends it calls it and
     sets ``extends = True`` on itself, which the check
-    ``scrud_django.W014`` looks for. Its fields are what a
-    ``scrud_workflow`` condition's ``when`` reads too.
+    ``scrud_django.E020`` looks for. A ``scrud_workflow`` condition's
+    ``when`` reads its fields over the configured hook's (an extending
+    hook's own fields show through; its value of a fact does not).
 
     An extending hook keeps the facts it is given as they are: ``stored``
     and ``prior_states`` may be `UNKNOWN` (an item's request check before
