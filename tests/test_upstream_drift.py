@@ -22,7 +22,11 @@ private ``rest._problem_for`` (``scrud_django.drf.auth.AuthenticatorError``,
 the problem of an error a DRF authenticator raises on ninja), and
 scoped-rbac's private ``access._recorded`` (``core.refusals.record_kept``,
 which saves a request's record of reasons as held, deferred reasons not
-computed, and restores it; follow-up ``refusal-record-accessor``). These
+computed, and restores it; follow-up ``refusal-record-accessor``), and
+scoped-rbac's ``conf.DEFAULTS``, the mapping a hook setting falls back to,
+which ``scrud_django.apps.install_request_fields_default`` writes to make
+scrud's hook the default ``REQUEST_FIELDS`` (follow-up
+``request-fields-default-hook``). These
 tests fail when
 upstream drifts from what
 was re-implemented or relied on: the names the upstream code uses are
@@ -560,3 +564,20 @@ def test_scoped_rbacs_recorded_is_what_record_kept_saves_and_restores():
     assert access.recorded_reasons(drf) == ("x",)
     access.record_reasons(clone, ())
     assert access.recorded_reasons(drf) == ()
+
+
+def test_scoped_rbacs_defaults_are_where_scrud_installs_its_request_fields_hook():
+    """scrud makes its hook the default ``REQUEST_FIELDS`` by writing
+    scoped-rbac's ``conf.DEFAULTS`` (`scrud_django.apps`): with the setting
+    unset, ``request_fields_hook()`` must resolve to scrud's hook from
+    there. Fails if scoped-rbac stops reading ``DEFAULTS`` for it."""
+    from scoped_rbac import conf
+
+    from scrud_django.apps import REQUEST_FIELDS_HOOK
+    from scrud_django.core import facts
+
+    assert isinstance(conf.DEFAULTS, dict)
+    assert conf.DEFAULTS["REQUEST_FIELDS"] == REQUEST_FIELDS_HOOK
+    rbac = {k: v for k, v in settings.SCOPED_RBAC.items() if k != "REQUEST_FIELDS"}
+    with override_settings(SCOPED_RBAC=rbac):
+        assert conf.request_fields_hook() is facts.request_fields

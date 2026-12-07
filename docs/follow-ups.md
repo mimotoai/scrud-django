@@ -3338,6 +3338,29 @@ under a `stored`-only grant for a non-owner, dispatches a scrud viewset on
 `request._request` and then answers 200 without `get_object()`; it should
 raise `ImproperlyConfigured`, and answers 200 today.
 
+<a id="request-fields-default-hook"></a>
+## request-fields-default-hook: scrud installs its `REQUEST_FIELDS` hook by writing scoped-rbac's `conf.DEFAULTS`
+
+scoped-rbac has no public way for an app to supply a default for
+`SCOPED_RBAC["REQUEST_FIELDS"]`: a hook setting resolves to the last
+settings source naming it, else to `scoped_rbac.conf.DEFAULTS`. So that every
+install supplies the operation's facts without setting anything (a project
+leaving it out would otherwise let a body set a fact),
+`scrud_django.apps.install_request_fields_default` writes
+`conf.DEFAULTS["REQUEST_FIELDS"]` when the app is ready and drops the
+resolved settings (`conf.RESOLVED_SETTINGS = None`). Should scoped-rbac rename
+`DEFAULTS`, stop reading it for hooks, or cache the resolved default
+elsewhere, an unset setting would resolve to scoped-rbac's
+`default_request_fields` again: conditions would read none of the facts but
+`requester`, and a body's field named like one in its place, and
+`scrud_django.E020` would report that hook (it does not extend scrud's) on
+a project that configured nothing, with a hint to leave the setting unset
+that no longer helps. The pin
+`tests/test_upstream_drift.py::test_scoped_rbacs_defaults_are_where_scrud_installs_its_request_fields_hook`
+fails first. Fix: an upstream API to register a hook's default (say
+`conf.register_default("REQUEST_FIELDS", ...)`), then call it and delete the
+write and its pin. Test: the pin.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
