@@ -21,23 +21,33 @@ scoped-rbac's ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook: `request_fields`.
 The facts describe the operation, not the check. A write (a POST or PUT)
 records them on its request before its first check (`record_write`): its
 body, then the stored content once the row is looked up, with the types and
-the item it writes. Every check of that write, the post-save check
-included, reads the same facts, so ``stored.owner == requester.iri`` on
-``http.PUT`` lets an owner hand the resource over. A front end clears them
-when the request's write ends, however it ends (`write_scope`), after its
-error answer is built. A read or a delete records nothing: ``stored`` is
-the resource being checked.
+the item it writes. A front end clears them when the request's write ends,
+however it ends (`write_scope`), after its error answer is built.
 
-A check is the write's when it asks the write's action on one of the types
-it writes and, for an item write, of that item (`WriteFacts.covers`). Any
-other check made in the request reads the resource it checks, as a read
-does (``stored`` it, ``proposed`` null; a POST's as a create of it:
-``stored`` null, ``proposed`` it): a check of another type or item (a
-push's of each item it writes), and a check of what the request would be
-allowed, which scrud makes inside `outside_the_write` (the controls a page
-offers). Only a write scrud does not record (a route it does not serve, a
-method it does not record) reads neither: its resource may be its body,
-which must not become ``stored``.
+Which facts a check reads is decided by the innermost mark on its request's
+record (bound to the request and its copies, never to the process, so that
+another request's write is never masked):
+
+- `the_writes_checks`, the write's own checks (every check run under
+  ``core.workflow.authorizing_write``: the request, object and post-save
+  checks, DRF's ``write_checks``, ninja's ``covering``; the workflow check;
+  the reasons of a refusal): the record, when the check asks the write's
+  action, on one of its types, of its item (`WriteFacts.covers`). Every
+  check of the write reads the same facts, so ``stored.owner ==
+  requester.iri`` on ``http.PUT`` lets an owner hand the resource over.
+- `reading_stored`, a check of a stored resource (whether it is readable,
+  the controls a page offers, a push's check of its source branch): that
+  resource as a read reads it, ``stored`` it and ``proposed`` null; a
+  POST's as a create of it, ``stored`` null and ``proposed`` it.
+- `checking_operation`, a check of an operation scrud makes on the
+  request's behalf (a push's write of each item): that operation's facts.
+
+Any other check, during a request that may carry a body (a POST, PUT or
+PATCH), reads ``stored`` and ``proposed`` null, failing closed: its resource
+may be the body (an app's hook, ``check_publisher``, a check of the write
+whose record does not cover it). During a body-less request (a GET, HEAD,
+DELETE, OPTIONS), whose resources come from the store, it reads the
+resource as a read does.
 
 The hook's fields win over the resource's and the body's, so a body cannot
 set a fact (scoped-rbac's `RequestFieldsResource`).
@@ -46,7 +56,6 @@ set a fact (scoped-rbac's `RequestFieldsResource`).
 import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 from scoped_rbac import access
@@ -75,9 +84,10 @@ _PRIOR_STATES_ATTR = "_scrud_reads_prior_states"
 # each ``(type IRI, context)`` its ``prior_states`` read: a ``dict``.
 _WORKFLOW_POLICIES_ATTR = "_scrud_workflow_policies"
 
-# True while the checks asked are not those of the request's write
-# (`outside_the_write`).
-_outside_the_write = ContextVar("scrud_django_outside_the_write", default=False)
+# The marks of `the_writes_checks` and `reading_stored` on a request's
+# record (`_Record.marks`); `checking_operation`'s mark is its `WriteFacts`.
+_THE_WRITES = "the write's checks"
+_STORED = "a stored resource"
 
 
 @dataclass(frozen=True)
@@ -114,8 +124,8 @@ class WriteFacts:
         write, on its item. `resource` tells its item when it is, or wraps
         (an operator's ``instance``), a model instance: one of another pk is
         another item. A resource that tells none (a resource's content) is
-        taken as the write's: scrud asks its checks of other resources of
-        the write's type and action, if any, `outside_the_write`."""
+        taken as the write's: asked only of the checks the write's own
+        checks make (`the_writes_checks`)."""
         if permission.action != self.action:
             return False
         if self.type_iris and permission.resource_type not in self.type_iris:
@@ -136,13 +146,15 @@ def _pk_of(resource):
 
 class _Record:
     """The mutable holder of a request's `WriteFacts`, shared by the
-    request's shallow copies, and how many `write_scope` blocks hold it."""
+    request's shallow copies; how many `write_scope` blocks hold it; and
+    the marks of the blocks its checks run in, innermost last."""
 
-    __slots__ = ("facts", "depth")
+    __slots__ = ("facts", "depth", "marks")
 
     def __init__(self):
         self.facts: WriteFacts | None = None
         self.depth = 0
+        self.marks: list = []
 
 
 def _underlying(request):
@@ -216,18 +228,50 @@ def clear_write(request) -> None:
 
 
 @contextmanager
-def outside_the_write() -> Iterator[None]:
-    """While the block runs, the checks asked are not those of the request's
-    write, whatever they ask: each reads the resource it checks, as a read
-    does (a POST's as a create of it). Around a check of what the request
-    would be allowed (the controls a page offers) or of another resource
-    than the one it writes (a push's checks of the branch and items).
-    Reset when the block ends, however it ends."""
-    token = _outside_the_write.set(True)
+def _marked(request, mark) -> Iterator[None]:
+    """`mark` is the innermost mark of `request`'s record (and its copies')
+    while the block runs; removed when it ends, however it ends."""
+    marks = _record_of(request, create=True).marks
+    marks.append(mark)
     try:
         yield
     finally:
-        _outside_the_write.reset(token)
+        marks.pop()
+
+
+def the_writes_checks(request):
+    """The block in which the checks of `request`'s write run: a check of
+    the write's action on its types and item (`WriteFacts.covers`) reads its
+    record. ``core.workflow.authorizing_write`` opens it."""
+    return _marked(request, _THE_WRITES)
+
+
+def reading_stored(request):
+    """The block in which `request`'s checks are of stored resources (or of
+    what the request would be allowed on them): each reads the resource it
+    checks as a read does (a POST's as a create of it), not the write's
+    record."""
+    return _marked(request, _STORED)
+
+
+def checking_operation(
+    request,
+    *,
+    stored: Mapping | None,
+    proposed: Mapping | None,
+    stored_contexts: Sequence[str] | None = None,
+):
+    """The block in which `request`'s checks are of an operation scrud makes
+    on its behalf (a push's write of an item): each reads `stored`, the
+    content before it (``None`` for a create; in `stored_contexts`, when its
+    ``rbac_context`` does not tell them), and `proposed`, what it writes
+    (``None`` for a delete), as a write's checks read its record."""
+    facts = WriteFacts(
+        stored=None if stored is None else snapshot_content(stored),
+        proposed=None if proposed is None else snapshot_content(proposed),
+        stored_contexts=None if stored_contexts is None else tuple(stored_contexts),
+    )
+    return _marked(request, facts)
 
 
 @contextmanager
@@ -275,52 +319,50 @@ def _may_carry_a_body(request) -> bool:
     )
 
 
-def _unrecorded_write(request, permission) -> bool:
-    """Whether a check of `permission` may be one of a write scrud does not
-    record: of `request`'s action, on a request that may carry a body, with
-    nothing recorded, on a request scrud does not handle (no `write_scope`
-    or record ever held it) or inside a write scope that recorded nothing
-    (a method scrud does not record). Once a scope ends the write is over:
-    a later check (the page answering it) is not one of it."""
-    if permission.action != access.action_iri_for(request.method):
-        return False
-    if not _may_carry_a_body(request):
-        return False
-    record = _record_of(request, create=False)
-    return record is None or (record.facts is None and record.depth > 0)
+def _facts_in(facts: WriteFacts, context, named: bool):
+    """``(stored, proposed)`` of `facts` as a condition evaluated in
+    `context` reads them: each as it is there; ``stored`` null when the
+    stored resource is not in it (a move into it). As they are when no
+    context is named (ledger ruling R1)."""
+    stored, proposed = facts.stored, facts.proposed
+    if not named:
+        return stored, proposed
+    if stored is not None:
+        stored = with_context(stored, context) if context in facts.stored_in() else None
+    if proposed is not None:
+        proposed = with_context(proposed, context)
+    return stored, proposed
+
+
+def _as_read(permission, resource, context, named: bool):
+    """``(stored, proposed)`` of a check of the stored `resource`: it, as it
+    is in `context`, and null; a POST's as a create of it."""
+    content = _content(resource)
+    if permission.action == "http.POST":
+        return None, (with_context(content, context) if named else content)
+    return (in_context(content, context) if named else content), None
 
 
 def _stored_and_proposed(request, permission, context, resource):
     """``(stored, proposed)`` as a condition of `permission` in `context`
-    reads them (see the module): from the record of the write when the
-    check is one of it (`WriteFacts.covers`), else from `resource`."""
+    reads them, by the innermost mark on `request`'s record (see the
+    module)."""
     named = _is_context_name(context)
-    outside = _outside_the_write.get()
-    facts = None if outside else recorded_write(request)
-    if facts is not None and facts.covers(permission, resource):
-        stored, proposed = facts.stored, facts.proposed
-        if not named:
-            return stored, proposed
-        if stored is not None:
-            # A move into the context has nothing stored there.
-            if context in facts.stored_in():
-                stored = with_context(stored, context)
-            else:
-                stored = None
-        if proposed is not None:
-            proposed = with_context(proposed, context)
-        return stored, proposed
-    content = _content(resource)
-    if permission.action == "http.POST":
-        # A create: what is checked is what it writes.
-        return None, (with_context(content, context) if named else content)
-    if not outside and facts is None and _unrecorded_write(request, permission):
-        # Its resource may be the body, which must not become `stored`.
-        # Neither is known.
+    record = _record_of(request, create=False)
+    mark = record.marks[-1] if record is not None and record.marks else None
+    if isinstance(mark, WriteFacts):
+        return _facts_in(mark, context, named)
+    if mark is _STORED:
+        return _as_read(permission, resource, context, named)
+    if mark is _THE_WRITES:
+        facts = record.facts
+        if facts is not None and facts.covers(permission, resource):
+            return _facts_in(facts, context, named)
+    if _may_carry_a_body(request):
+        # Its resource may be the body, which must not become `stored`:
+        # neither is known.
         return None, None
-    # A read, or a check of another resource than the write's, or of what
-    # the request would be allowed: the resource checked, as stored.
-    return (in_context(content, context) if named else content), None
+    return _as_read(permission, resource, context, named)
 
 
 def _reads_prior_states(request) -> bool:

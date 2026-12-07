@@ -53,7 +53,7 @@ from scrudful.conditional import (
 from scrud_django import collection_type_uri_for
 from scrud_django.core.authz import _not_checking_write, content_of
 from scrud_django.core.errors import precondition_answer
-from scrud_django.core.facts import record_write
+from scrud_django.core.facts import reading_stored, record_write
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     content_filtered,
     evaluate_list_preconditions,
@@ -212,8 +212,10 @@ def _readable_content(
     hooks only for a view with no ``IsAuthorized``, which then reads as
     readable, as scoped-rbac's ``is_readable`` has it (a refusal by its
     other permissions stays a 403). Their object checks ask no request
-    check (`request_checks`, the facade's)."""
-    with _not_checking_write():
+    check (`request_checks`, the facade's). `content` is stored: a condition
+    reads it as stored (`reading_stored`), whatever write the request
+    makes."""
+    with _not_checking_write(), reading_stored(read):
         if grants:
             if permission is None:
                 allowed = readable_by_grants(requirement, read, content)

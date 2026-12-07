@@ -22,7 +22,7 @@ from scrud_django.core import facts
 from scrud_django.models import Resource
 from scrud_django.registration import ResourceRegistration
 
-from .fixtures import user_with
+from .fixtures import ui_alice_login, user_with  # noqa: F401 (a fixture)
 from .front_ends import api_url
 from .rbac_defaults import TYPE_URI_LIST_PARTNER_PROFILES, TYPE_URI_PARTNER_PROFILES
 
@@ -478,12 +478,12 @@ def test_own_model_reads_facts():
 
 @pytest.mark.django_db
 def test_a_record_reaches_only_its_own_writes_checks(front_end, settings):
-    """A write's record applies to the checks of that write alone: the same
-    action, on its type, of its item. A check made during it of another
-    type, of another item of its type (a model instance of another pk), or
-    of what the request would be allowed (`facts.outside_the_write`) reads
-    the resource it checks as a read does: ``stored`` its content,
-    ``proposed`` null. Its own checks read the record."""
+    """A write's record applies to the checks of that write alone: those its
+    own checks make (`facts.the_writes_checks`) of its action, type and
+    item. During a request with a body, any other check reads null facts
+    (fail closed: its resource may be the body), unless it is marked a
+    check of a stored resource (`facts.reading_stored`), which reads it as
+    a read does: ``stored`` its content, ``proposed`` null."""
     other = {"name": "another", "rbac_context": "q"}
     seen = {}
 
@@ -504,8 +504,8 @@ def test_a_record_reaches_only_its_own_writes_checks(front_end, settings):
             seen["another item"] = fields_of(
                 request, same, RequestResource(another_row, other)
             )
-            with facts.outside_the_write():
-                seen["outside the write"] = fields_of(request, same, other)
+            with facts.reading_stored(request):
+                seen["marked stored"] = fields_of(request, same, other)
             seen["its own"] = fields_of(request, same, other)
         return facts.request_fields(
             request, permission=permission, context=context, resource=resource
@@ -521,19 +521,119 @@ def test_a_record_reaches_only_its_own_writes_checks(front_end, settings):
     body = dict(mine.content, display_name="changed")
     response = put(client_for(me), front_end, mine, body)
     assert response.status_code == 200, response.content
-    assert set(seen) == {"another type", "another item", "outside the write", "its own"}
-    for name in ("another type", "another item", "outside the write"):
-        assert seen[name]["stored"] == other, name
+    assert set(seen) == {"another type", "another item", "marked stored", "its own"}
+    for name in ("another type", "another item"):
+        assert seen[name]["stored"] is None, name
         assert seen[name]["proposed"] is None, name
+    assert seen["marked stored"]["stored"] == other
+    assert seen["marked stored"]["proposed"] is None
     assert seen["its own"]["stored"] == mine.content
     assert seen["its own"]["proposed"] == body
 
 
 @pytest.mark.django_db
+def test_an_after_write_hooks_check_of_a_sibling_reads_no_facts(front_end):
+    """A check an app's ``after_write`` hook makes, of another item of the
+    written type with the write's action, is none of the write's: it reads
+    null facts (its request carries a body), never the writer's."""
+    from .test_workflow_decisions import todo_hooks
+
+    seen = []
+    sibling = dict(A_TODO, title="sibling")
+
+    def check_sibling(request, resource_type, saved, **kwargs):
+        seen.append(
+            facts.request_fields(
+                request,
+                permission=Permission("http.PUT", TODO),
+                context="q",
+                resource=sibling,
+            )
+        )
+
+    api_url(front_end, "todos-list")
+    mine = ResourceRegistration.register(
+        dict(A_TODO, title="mine", status="not started"), "todos"
+    )
+    writer = user_with(({"http.GET": [TODO], "http.PUT": [TODO]}, "q"))
+    with todo_hooks(after_write=check_sibling):
+        response = client_for(writer).put(
+            api_url(front_end, "todos-detail", args=[mine.pk]),
+            json.dumps(dict(mine.content, priority="high")),
+            content_type="application/json",
+            HTTP_IF_MATCH=quote_etag(mine.etag),
+        )
+    assert response.status_code == 200, response.content
+    (fields,) = seen
+    assert fields["stored"] is None
+    assert fields["proposed"] is None
+
+
+@pytest.mark.django_db
+def test_a_nested_write_inside_a_marked_block_keeps_its_own_record(front_end, rf):
+    """A mark is bound to its request's record: a write made inside another
+    request's marked block (here, a request handled in it) reads its own
+    record, not the outer request's mark."""
+    outer = rf.put("/")
+    me = user_with(
+        (
+            {
+                "http.GET": [PP],
+                "http.PUT": {
+                    PP: cel(OWNS_OR_UNLOOKED + ' && proposed.display_name == "changed"')
+                },
+            },
+            "q",
+        )
+    )
+    mine = profile(
+        front_end, {"name": "mine", "owner": iri_of(me), "rbac_context": "q"}
+    )
+    body = dict(mine.content, display_name="changed")
+    with facts.reading_stored(outer):
+        response = put(client_for(me), front_end, mine, body)
+    assert response.status_code == 200, response.content
+
+
+@pytest.mark.django_db
+def test_a_branch_prefix_check_never_reads_the_body_as_stored(ui_alice_login):
+    """Publishing a branch at a prefix needs PUT on UI branches in ""
+    (`check_publisher`), asked of the POST's body: a check that is none of
+    the write's, which reads null facts. A grant conditioned on ``stored``
+    cannot be met by the body naming it."""
+    from django.urls import reverse
+
+    from scrud_django.ui.branches import UI_BRANCH_TYPE_URI
+
+    from .test_ui_http import grant
+
+    grant(
+        ui_alice_login,
+        {"http.PUT": {UI_BRANCH_TYPE_URI: cel('stored.name == "shop"')}},
+        "",
+    )
+    response = client_for(ui_alice_login).post(
+        reverse("ui-branches-list"),
+        json.dumps(
+            {
+                "name": "shop",
+                "rbac_context": "alice",
+                "parent": None,
+                "prefix": "/shop-x/",
+            }
+        ),
+        content_type="application/json",
+    )
+    assert response.status_code == 403, response.content
+    assert not Resource.objects.filter(content__name="shop").exists()
+
+
+@pytest.mark.django_db
 def test_facts_name_no_context_as_given(rf):
-    """Ledger ruling R1: a check naming no context (``SOME_CONTEXT``, or a
-    placeholder for a value that is not a ``str``) reads ``stored`` and
-    ``proposed`` as recorded, and no ``prior_states``."""
+    """Ledger ruling R1: a check of the write (`facts.the_writes_checks`)
+    naming no context (``SOME_CONTEXT``, or a placeholder for a value that
+    is not a ``str``) reads ``stored`` and ``proposed`` as recorded, and no
+    ``prior_states``."""
     from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
     user = user_with(({"http.PUT": {TODO: cel('"done" in prior_states')}}, "q"))
@@ -543,20 +643,21 @@ def test_facts_name_no_context_as_given(rf):
     proposed = dict(A_TODO, status="done", rbac_context=["q", "r"])
     facts.record_write(request, proposed=proposed, stored=stored)
     permission = Permission("http.PUT", TODO)
-    for context in (SOME_CONTEXT, access.context_name(5)):
+    with facts.the_writes_checks(request):
+        for context in (SOME_CONTEXT, access.context_name(5)):
+            fields = facts.request_fields(
+                request, permission=permission, context=context, resource=proposed
+            )
+            assert fields["stored"] == stored
+            assert fields["proposed"] == proposed
+            assert fields["prior_states"] == []
+        # Named, the same record is read in the context, with its states.
         fields = facts.request_fields(
-            request, permission=permission, context=context, resource=proposed
+            request, permission=permission, context="q", resource=proposed
         )
         assert fields["stored"] == stored
-        assert fields["proposed"] == proposed
-        assert fields["prior_states"] == []
-    # Named, the same record is read in the context, with its states.
-    fields = facts.request_fields(
-        request, permission=permission, context="q", resource=proposed
-    )
-    assert fields["stored"] == stored
-    assert fields["proposed"] == dict(proposed, rbac_context="q")
-    assert fields["prior_states"] == ["done"]
+        assert fields["proposed"] == dict(proposed, rbac_context="q")
+        assert fields["prior_states"] == ["done"]
 
 
 @pytest.mark.django_db

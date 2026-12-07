@@ -13,7 +13,7 @@ from scrud_django.core.authz import (
     may_act_in_context,
     resource_contexts,
 )
-from scrud_django.core.facts import outside_the_write
+from scrud_django.core.facts import checking_operation, reading_stored
 from scrud_django.exceptions import (
     UIBranchInvalidError,
     UIPushConflictError,
@@ -170,13 +170,19 @@ class _Write:
         this write directly: `method` on the item's type in its authorizing
         context on the target, for what is written, and, for a PUT or DELETE,
         on the target's stored row in its stored contexts, as a direct write's
-        object check (``get_object()``) reads it. Neither is a check of the
-        request's own write (`outside_the_write`): each reads what it checks,
-        not the push's body."""
+        object check (``get_object()``) reads it. Both read this write's
+        operation (`checking_operation`), as a direct write's checks read its
+        facts: ``stored`` the target's row (``None`` with none, a create),
+        ``proposed`` what is written (``None`` for a delete); never the
+        push's own body."""
         item = self.content if self.content is not None else self.row.content
         context = authorizing_context(self.kind, item, self.target)
         permission = Permission(self.method, self.type_uri)
-        with outside_the_write():
+        with checking_operation(
+            request,
+            stored=None if self.row is None else self.row.content,
+            proposed=None if self.method == "http.DELETE" else item,
+        ):
             allowed = may_act_in_context(request, permission, item, [context])
             if allowed and self.row is not None:
                 stored = self.row.content
@@ -349,15 +355,15 @@ def _once(compute):
 def _may_on_branch(request, method, branch: Branch, stored: Resource | None):
     """Refuse (``access.AccessDenied``, 403) unless `request` may `method`
     branch `branch` (stored as `stored`, ``None`` for a virtual main) in
-    its context: a check of the branch, not of the request's own write
-    (`outside_the_write`)."""
+    its context: a check of the stored branch, not of the request's own
+    write (`reading_stored`)."""
     content = (
         stored.content
         if stored is not None
         else {"name": branch.name, "rbac_context": branch.context}
     )
     permission = Permission(method, UI_BRANCH_TYPE_URI)
-    with outside_the_write():
+    with reading_stored(request):
         allowed = may_act_in_context(request, permission, content, [branch.context])
     if not allowed:
         raise access.AccessDenied(

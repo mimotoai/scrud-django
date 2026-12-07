@@ -71,6 +71,7 @@ from scrud_django.core.decisions import (
     override_transition,
     snapshot_prior,
 )
+from scrud_django.core.facts import the_writes_checks
 from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
@@ -106,6 +107,7 @@ class NoWorkflowPolicyDenied(access.AccessDenied):
     ``access.AccessDenied``'s."""
 
 
+@contextmanager
 def authorizing_write(
     request,
     *,
@@ -120,13 +122,20 @@ def authorizing_write(
     (the post-save check), only once the workflow check has authorized the
     write of the resource `stored_pk` (``None`` for a create) of the type
     `type_iri` (`_workflow_authorized`: never without a `type_iri`).
-    Anywhere else ``scrud_workflow`` refuses."""
+    Anywhere else ``scrud_workflow`` refuses.
+
+    Its checks are the write's own (`scrud_django.core.facts.
+    the_writes_checks`): one of the write's action, type and item reads the
+    facts its request recorded."""
     if covered and (
         not authorized
         or _workflow_authorized(request, type_iri=type_iri, stored_pk=stored_pk)
     ):
-        return _checking_write()
-    return _not_checking_write()
+        operator = _checking_write()
+    else:
+        operator = _not_checking_write()
+    with operator, the_writes_checks(request):
+        yield
 
 
 def check_policy_is_unique(content, pk=None):
@@ -568,9 +577,9 @@ def allowed(
     permission = Permission(access.action_iri_for(request.method), type_iri)
     body = plain_body(data)
     if not transition_check:
-        with _checking_write():
+        with _checking_write(), the_writes_checks(request):
             return allowed_on(request, permission, rbac_context, body, narrow)
-    with _checking_transition(transition):
+    with _checking_transition(transition), the_writes_checks(request):
         return allowed_on(request, permission, rbac_context, body, narrow)
 
 

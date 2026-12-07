@@ -37,7 +37,7 @@ from scrud_django.core.bodies import (
     max_body_depth,  # noqa: F401
 )
 from scrud_django.core.bodies import check_body as core_check_body
-from scrud_django.core.facts import record_write, write_scope
+from scrud_django.core.facts import reading_stored, record_write, write_scope
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     LIST_PRECONDITIONS,
     evaluate_list_preconditions,
@@ -693,8 +693,11 @@ class ListValidatorsMixin:
         view with no requirement (`NotNeutral`: DRF's ``~`` over an
         ``IsAuthorized``) asks its permissions itself."""
         grants = isinstance(self, AccessControlledAPIView)
+        # `obj` is stored: a condition reads it as stored (`reading_stored`),
+        # whatever write the request makes.
         with (
             _not_checking_write(),
+            reading_stored(request),
             checks_read_content(self),
             as_detail_read(self, request) as read,
         ):
@@ -712,7 +715,11 @@ class ListValidatorsMixin:
                 return core_resources._readable_content(
                     read, obj, requirement, grants=grants, permission=permission
                 )
-        with _not_checking_write(), checks_read_content(self):
+        with (
+            _not_checking_write(),
+            reading_stored(request),
+            checks_read_content(self),
+        ):
             if grants:
                 with as_detail_read(self, request) as read:
                     if not readable_by_grants(self, read, obj):
