@@ -91,13 +91,13 @@ class FamilyResourceViewSet(ResourceViewSet):
 
     - ``methods``: a method the type does not serve is refused 405 after the
       request check (`check_permissions`): on the item route before the
-      lookup (`core.resources.load_for_read`'s point), on the list's POST
-      once its preconditions are evaluated (`core.writes.validate_write`'s);
+      lookup (`core.resources.load_for_read`'s point), on the list's GET and
+      HEAD before it lists (`core.lists.readable_queryset`'s), on the list's
+      POST once its preconditions are evaluated (`core.writes.validate_write`'s);
       DRF's ``MethodNotAllowed``, as the core's ``MethodNotAllowedError`` is
-      answered, without the view's ``Allow``. OPTIONS leaves it out of
-      ``Allow`` (`core.resources.served_methods`). The list's GET is served
-      whatever ``methods`` say, as on ninja's family router (follow-up
-      ``family-unserved-methods``);
+      answered, with the route's ``Allow`` (`core.resources.route_allow`),
+      not the view's. OPTIONS leaves it out of
+      ``Allow`` (`core.resources.served_methods`);
     - ``read_view``: an item's GET and HEAD answer, and their ETag, what it
       gives (`core.resources.item_read`), as do a list's envelopes and ETag
       (`core.lists.read_view`);
@@ -156,9 +156,10 @@ class FamilyResourceViewSet(ResourceViewSet):
         copy of an OPTIONS checking one method for ``Allow``
         (``access.checks_allow``), refused before anything is asked, so that
         ``Allow`` leaves it out; on the item route, refused 405 once the
-        request check passed (`refuse_unserved`), before the lookup. A method
-        the view does not route (PATCH) keeps DRF's own 405; the list's POST
-        is refused in `write_body`, once its preconditions are evaluated;
+        request check passed (`refuse_unserved`), before the lookup, as is the
+        list's GET or HEAD. A method the view does not route (PATCH) keeps
+        DRF's own 405; the list's POST is refused in `write_body`, once its
+        preconditions are evaluated;
         OPTIONS itself is always served."""
         if (
             request.method in self.allowed_methods
@@ -168,10 +169,10 @@ class FamilyResourceViewSet(ResourceViewSet):
             self.permission_denied(request)
         super().check_permissions(request)
         if (
-            self.is_item_route()
-            and request.method in self.allowed_methods
+            request.method in self.allowed_methods
             and request.method != "OPTIONS"
             and not access.checks_allow(request)
+            and (self.is_item_route() or request.method in ("GET", "HEAD"))
         ):
             # A HEAD is served where a GET is.
             self.refuse_unserved("GET" if request.method == "HEAD" else request.method)
@@ -180,21 +181,26 @@ class FamilyResourceViewSet(ResourceViewSet):
         """Refuse `method` (405) when the type does not serve it
         (`core.writes.refuse_unserved`), as ninja answers the core's
         ``MethodNotAllowedError``: DRF's ``MethodNotAllowed``, through
-        scoped-rbac's handler, without the view's ``Allow``
-        (`finalize_response`)."""
+        scoped-rbac's handler, with the core's ``Allow`` (the route's,
+        `finalize_response`) instead of the view's."""
         try:
-            core_writes.refuse_unserved(self.get_resource_type(), method)
+            core_writes.refuse_unserved(
+                self.get_resource_type(), method, item=self.is_item_route()
+            )
         except MethodNotAllowedError as exc:
-            self._scrud_unserved = True
+            allow = exc.answer_headers.get("Allow")
+            if allow is not None:
+                self._scrud_unserved_allow = allow
             raise exceptions.MethodNotAllowed(exc.method) from exc
 
     def finalize_response(self, request, response, *args, **kwargs):
         """DRF's, except that a refusal of a method the type does not serve
-        (`refuse_unserved`) has no ``Allow``, as ninja answers it (the
+        (`refuse_unserved`) answers the core's ``Allow``, as ninja does (the
         view's would list the method refused)."""
         response = super().finalize_response(request, response, *args, **kwargs)
-        if self.__dict__.get("_scrud_unserved") and response.has_header("Allow"):
-            del response["Allow"]
+        allow = self.__dict__.get("_scrud_unserved_allow")
+        if allow is not None:
+            response["Allow"] = allow
         return response
 
     # --- reads ---------------------------------------------------------------

@@ -52,6 +52,12 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     (`ui_resource_type_urls()`, `studio_computed_type_urls()`), then a call
     of `registration.register_role_services()`, leaving out
     `family_resource_type_urls()` and `family_urls()`.
+* **`core.writes.refuse_unserved` (and `core.resources.refuse_unserved`)
+  takes a required keyword `item`.** v0.18.0's
+  `refuse_unserved(resource_type, method)` is now
+  `refuse_unserved(resource_type, method, *, item)` (`item`: the method was
+  sent to the type's detail route, else its list), so that the 405's
+  `Allow` lists that route's methods.
 * **`ModelWorkflow.save_checked` raises `CheckedBodyMismatch` where it
   logged a warning.** When an own model's checked save wrote something other
   than it checked (a field of `values` holds another value in the saved
@@ -275,7 +281,10 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   DRF serves them too, through `scrud_django.drf.families.family_urls()` (the
   last route of `scrud_django.drf.urls`), applying a code family's
   `TypeOptions` hooks as ninja does (`ResourceViewMixin.write_body` is the
-  new step giving a create or update its body).
+  new step giving a create or update its body). A code family whose
+  `TypeOptions.methods` leave out GET refuses its list's GET and HEAD 405
+  (with the list's `Allow`) on both front ends, after the request check; the
+  UI's list page still serves them.
   `api(..., families=False)` leaves them out (`api(based_on=...)` carries
   the choice). New problem types: `type-definition-invalid`,
   `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).

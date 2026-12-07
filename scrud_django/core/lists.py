@@ -223,6 +223,7 @@ def readable_queryset(
     requirement: Requirement | Sequence,
     *,
     using: str | None = None,
+    refusing_unserved: bool = True,
 ) -> QuerySet[Resource]:
     """The resources of `resource_type` `request`'s user may list, read on
     database `using` (``None``: as the router reads), in today's order: the
@@ -238,7 +239,12 @@ def readable_queryset(
     list grant (``http.GET`` on the list type, ``collection_type_uri_for``)
     and the other entries' ``has_permission`` of the GET (a type's hooks),
     as the DRF route asks them before it lists; a refusal is
-    ``access.AccessDenied`` (a 403). A request of another method (a write's
+    ``access.AccessDenied`` (a 403). Then, a type whose ``methods`` leave
+    out GET refuses it (`scrud_django.core.writes.refuse_unserved`, a 405
+    with the list route's ``Allow``), after the request check as an item's
+    is, unless `refusing_unserved` is false (only the UI's list page passes
+    it: it serves GET and HEAD whatever the type's ``methods``; follow-up
+    ``ui-unserved-list``). A request of another method (a write's
     list validators, a conditional create's) is not checked here: the
     write's own request check governs it (`validate_write`'s), as DRF
     evaluates a conditional create's list validators without the list
@@ -253,11 +259,14 @@ def readable_queryset(
     first (``request_checks``), as DRF's ``|`` answers the detail route."""
     # Imported here: scrud_django.core.resources imports this module.
     from scrud_django.core.resources import check_request
+    from scrud_django.core.writes import refuse_unserved
 
     requirement = Requirement.of(requirement, caller="readable_queryset")
     require_stored_contexts(requirement, "readable_queryset")
     if request.method in ("GET", "HEAD"):
         check_request(request, resource_type, requirement, list_route=True)
+        if refusing_unserved:
+            refuse_unserved(resource_type, "GET", item=False)
     else:
         request = as_get(request)
     queryset = Resource.objects.filter(resource_type=resource_type)
@@ -311,10 +320,12 @@ def list_queryset(
     ignored: frozenset[str] | None = None,
     using: str | None = None,
     html: bool = False,
+    refusing_unserved: bool = True,
 ) -> QuerySet[Resource]:
     """The list of `resource_type` `request`'s user gets, as the DRF list
     route lists it: `readable_queryset` (its request check, its refusals,
-    `requirement` and `using` as it takes them), then the rows the type's
+    `requirement`, `using` and `refusing_unserved` as it takes them: false
+    only for the UI's list page, follow-up ``ui-unserved-list``), then the rows the type's
     ``TypeOptions.list_rows`` shows of them, when it has one (`html`: the
     list is asked for as HTML), then, when the type's
     ``TypeOptions.content_filter`` is set (`scrud_django.core.types.type_options`
@@ -332,7 +343,14 @@ def list_queryset(
         raise ValueError(
             f"list_queryset lists for a GET or HEAD, not a {request.method}"
         )
-    queryset = listed_rows(request, resource_type, requirement, using=using, html=html)
+    queryset = listed_rows(
+        request,
+        resource_type,
+        requirement,
+        using=using,
+        html=html,
+        refusing_unserved=refusing_unserved,
+    )
     return _listed(queryset, resource_type, params, ignored)
 
 
@@ -343,15 +361,24 @@ def listed_rows(
     *,
     using: str | None = None,
     html: bool = False,
+    refusing_unserved: bool = True,
 ) -> QuerySet[Resource]:
     """The rows of `resource_type`'s list `request`'s user gets, before its
-    content filter and order: `readable_queryset` (`requirement` and
-    `using` as it takes them), then the rows the type's
+    content filter and order: `readable_queryset` (`requirement`, `using`
+    and `refusing_unserved` as it takes them: false only for the UI's list
+    page, which serves a GET the type's ``methods`` leave out; follow-up
+    ``ui-unserved-list``), then the rows the type's
     ``TypeOptions.list_rows`` shows of them, when it has one (`html`: the
     list is asked for as HTML). `list_queryset` (a GET's) and
     `create_list_validators` (a POST's, never as HTML) read the list
     through it."""
-    queryset = readable_queryset(request, resource_type, requirement, using=using)
+    queryset = readable_queryset(
+        request,
+        resource_type,
+        requirement,
+        using=using,
+        refusing_unserved=refusing_unserved,
+    )
     return shown_rows(request, resource_type, queryset, html=html)
 
 

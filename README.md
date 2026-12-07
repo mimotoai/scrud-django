@@ -858,8 +858,7 @@ hooks (`prepare_write` is given a copy of the body and returns the body
 validated and saved; `after_write`'s answer is the write's). A DRF code type
 served by plain `ResourceViewSet` honours only its `checks` and
 `object_checks` (and `json_resource_type`'s `content_filter=`), not these
-(`docs/follow-ups.md`, `drf-prepare-write`); on either front end a family
-type's list GET is served whatever its `methods` (`family-unserved-methods`).
+(`docs/follow-ups.md`, `drf-prepare-write`).
 An app that composes its own DRF URL list from the registration helpers
 instead of including `scrud_django.drf.urls` adds `family_urls()` last, or
 leaves it out to serve no family types. A DRF code type's slug is a fixed

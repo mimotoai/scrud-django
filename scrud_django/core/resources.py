@@ -141,6 +141,20 @@ def served_methods(resource_type, *, item: bool) -> tuple[str, ...]:
 ALLOW_ORDER = ("GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE")
 
 
+def route_allow(resource_type, *, item: bool) -> tuple[str, ...]:
+    """The methods ``Allow`` lists for the route of `resource_type` (`item`:
+    its detail route, else its list), as the 405 of a method the route does
+    not serve carries it (RFC 9110, section 15.5.6): `served_methods`, with
+    ``HEAD`` if and only if ``GET`` is served (HEAD is answered as GET, so a
+    ``methods`` naming ``HEAD`` alone lists none) and ``OPTIONS`` always, in
+    `ALLOW_ORDER`."""
+    methods = set(served_methods(resource_type, item=item)) - {"HEAD"}
+    methods.add("OPTIONS")
+    if "GET" in methods:
+        methods.add("HEAD")
+    return tuple(method for method in ALLOW_ORDER if method in methods)
+
+
 def _as_method(request, method):
     """`request` itself when its method is `method`, else a shallow copy of
     it whose method is (as `as_get` copies it)."""
@@ -354,8 +368,9 @@ def load_for_read(
       body with its object check, as DRF's ``|`` does (`validate_write`
       asks the object check again with the body, `check_object`);
     - then a `method` the type does not serve (``TypeOptions.methods``) is
-      refused (`scrud_django.core.writes.refuse_unserved`, 405); DRF's view
-      and the ninja routes answer it before any authorization (follow-up
+      refused (`scrud_django.core.writes.refuse_unserved`, 405, with the item
+      route's ``Allow``: `route_allow`); DRF's view and the ninja routes
+      answer it before any authorization (follow-up
       ``core-unserved-order``);
     - missing, or a `pk` that is no key, it is ``Http404``; so is one stored
       in a context reserved once normalised (`found_item`, which caches the
@@ -395,7 +410,7 @@ def load_for_read(
             checked = _as_method(request, method)
         check_request(checked, resource_type, requirement, list_route=False, body=body)
     # A HEAD is served where a GET is.
-    refuse_unserved(resource_type, "GET" if method == "HEAD" else method)
+    refuse_unserved(resource_type, "GET" if method == "HEAD" else method, item=True)
     queryset = Resource.objects.filter(resource_type=resource_type)
     if lock_using is not None:
         lock_if_workflow_policy(resource_type, lock_using)
