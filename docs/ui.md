@@ -128,7 +128,9 @@ version are yours to migrate.
 negotiate: its URLs answer HTML, and a type's JSON is at `/api/<slug>/`.
 
 The pages are plain Django views. They read and write through the same core as
-the API, so they refuse what the API refuses, at the same status, and they
+the API, so they refuse what the API refuses, at the same status (except the
+list page, which answers 200 with no rows to a requester who may create but
+not list: see `scrud:collection` below and the release notes), and they
 authenticate with Django's **session user only**: DRF's Basic or Token
 authentication does not apply to pages or to the studio (sign in at your
 login, `/accounts/login/` in the demo). A type served by the UI needs its
@@ -307,10 +309,13 @@ ignored, and the built-in is used). It must include the CSRF meta tag
 (`static.htmx` and `static.scrud_ui`), or the browser cannot write.
 
 `scrud:collection` renders a page of a list. Its context is
-`{children, count, next, previous, label}`: `children` is the list of each
-resource's rendered frame, `count` the list's total count, `next` and
-`previous` the URLs of the neighbouring pages (or `None`), and `label` the
-schema's `title` (or `""`). Each resource in it is rendered in its own frame,
+`{children, count, next, previous, label, listed}`: `children` is the list of each
+resource's rendered frame, `count` the list's total count (`None` on a page that does not list),
+`next` and `previous` the URLs of the neighbouring pages (or `None`), and `label` the
+schema's `title` (or `""`). `listed` is true on every page that lists rows and
+false on the page of a requester who may create the type's resources but not
+list them, which has no children, count or pager (so a wrapper can show a
+form alone). Each resource in it is rendered in its own frame,
 with its own contexts' stylesheets.
 
 `scrud:notice` renders one message. Its context is `{message, level}`, where

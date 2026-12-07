@@ -521,9 +521,32 @@ def _error_kind(kind, method):
 def _read_list(request, resource_type, slug, pk, allow) -> _Answer:
     """A GET (or HEAD) of the list, as the API's list route reads it: the
     rows its user may list (as HTML: `lists.list_queryset`), the page asked
-    for (an invalid page is a 404), its validators and preconditions."""
+    for (an invalid page is a 404), its validators and preconditions.
+
+    That is for a requester who may list: the type serves GET
+    (`resources.served_methods`) and the list's request check passes. A
+    requester who may not, but may create (POST in the list's ``Allow`` for
+    them, `resources.allowed_methods_for`), gets the page with no rows
+    (`_withheld`). Anyone else gets the refusal of the request check, or, for
+    a type that serves GET to nobody, the API's 405
+    (`writes.refuse_unserved`)."""
     requirement = requirement_for(resource_type, slug)
-    resources.check_request(request, resource_type, requirement, list_route=True)
+    refusal = None
+    try:
+        resources.check_request(request, resource_type, requirement, list_route=True)
+    except access.AccessDenied as exc:
+        refusal = exc
+    served = "GET" in resources.served_methods(resource_type, item=False)
+    if refusal is not None or not served:
+        creates = "POST" in resources.allowed_methods_for(
+            request, resource_type, None, requirement
+        )
+        if not creates:
+            if refusal is not None:
+                raise refusal
+            writes.refuse_unserved(resource_type, "GET", item=False)
+        _entered(request)
+        return _withheld()
     _entered(request)
     # (`list_queryset` asks the list's request check again: as it passed.)
     queryset = lists.list_queryset(
@@ -532,7 +555,6 @@ def _read_list(request, resource_type, slug, pk, allow) -> _Answer:
         request.GET,
         requirement=requirement,
         html=True,
-        refusing_unserved=False,
     )
     page = _requested(lambda: lists.requested_page(queryset, request.GET))
     etag, last_modified = lists.list_validators(
@@ -553,6 +575,15 @@ def _read_list(request, resource_type, slug, pk, allow) -> _Answer:
         etag=quote_etag(etag),
         headers=_validators(etag, last_modified),
     )
+
+
+def _withheld() -> _Answer:
+    """The page of a list to a requester who may create but not list: 200
+    with an empty envelope marked ``withheld`` (`render_collection`), no
+    validators (nothing of the rows is compared or revealed), and no row
+    read."""
+    body = {"count": 0, "next": None, "previous": None, "content": [], "withheld": True}
+    return _Answer(200, body, "list")
 
 
 def _create(request, resource_type, slug, pk, allow) -> _Answer:
@@ -811,14 +842,15 @@ def _validators(etag, last_modified) -> dict:
 
 def _refused(exc, request, kind, allow) -> _Answer:
     """`exc` answered as the API answers it (`error_answer`: its status, its
-    problem as the notice's, its own headers; a 405 names the page's
-    methods in ``Allow``); any other exception is raised again."""
+    problem as the notice's, its own headers; a 405 that carries no ``Allow``
+    names the page's methods in it, one that does (the core's, from
+    `route_allow`) keeps it); any other exception is raised again."""
     answered = error_answer(exc, request)
     if answered is None:
         raise exc
     status, body, headers = answered
     headers = dict(headers)
-    if status == 405:
+    if status == 405 and "Allow" not in headers:
         headers["Allow"] = ", ".join(allow)
     return _Answer(status, body, kind, headers=headers)
 

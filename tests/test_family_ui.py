@@ -5,10 +5,13 @@ route renders that resource; a version that does not serve the type is a 404."""
 import pytest
 from django.test import RequestFactory, override_settings
 
+from scrud_django import collection_type_uri_for
 from scrud_django import families as public
 from scrud_django.ui.embed import api_url, embed_for
 
+from .factories import user_with
 from .fixtures import isolate_code_families  # noqa: F401
+from .steps import PlainClient
 from .test_family_router import (
     PREFIX,
     THING,
@@ -61,12 +64,13 @@ def test_a_reader_without_grants_is_refused_by_the_core():
 
 @pytest.mark.django_db
 @FAMILY_URLS
-def test_the_list_page_of_a_family_that_serves_no_get_is_served_by_the_page():
-    """The UI's list page serves GET and HEAD whatever the type's
-    ``methods`` (`ui.pages._allowed`), as before the API's list refused them:
-    a family whose ``methods`` are ``{"POST", "OPTIONS"}`` has its page, 200,
-    which sets no ``Allow`` and lists the rows the API's list refuses (follow-up
-    ``ui-unserved-list``)."""
+def test_the_list_page_of_a_family_that_serves_no_get_withholds_its_rows():
+    """A family whose ``methods`` are ``{"POST", "OPTIONS"}`` serves no GET
+    on its list: the API's list is 405, and the UI's page, for a requester
+    granted both the list and the type, is 200 with no rows (the page serves
+    a requester who may create but not list, as an intake form). It used to
+    list the rows the API refuses (follow-up ``ui-unserved-list``, settled by
+    the owner: the page withholds them)."""
     from scrud_django.core.types import TypeOptions
 
     prefix = "https://family-t8-post-only.test/types/"
@@ -75,12 +79,163 @@ def test_the_list_page_of_a_family_that_serves_no_get_is_served_by_the_page():
     )
     client = logged_in(prefix + "Thing")
     define(client, type_uri=prefix + "Thing", slug="family-t8-post-only")
-    created(client, slug="family-t8-post-only", name="stored-by-post")
+    created(client, slug="family-t8-post-only", name=MARKER)
     assert client.get("/api/family-t8-post-only/").status_code == 405
     page = client.get("/family-t8-post-only/")
     assert page.status_code == 200, page.content
     assert "Allow" not in page.headers
-    assert b"stored-by-post" in page.content
+    assert MARKER.encode() not in page.content
+    assert "ETag" not in page.headers
+    assert "Last-Modified" not in page.headers
+    assert b"scrud-count" not in page.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_list_page_of_a_family_that_serves_neither_get_nor_post_is_405():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-put-only.test/types/"
+    public.type_family(
+        prefix,
+        options=TypeOptions(methods=frozenset({"PUT", "DELETE", "OPTIONS"})),
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-put-only")
+    page = client.get("/family-t8-put-only/")
+    assert page.status_code == 405, page.content
+
+
+MARKER = "SECRET-MARKER-9f3a"
+
+
+def intake(client, grants):
+    """`client` has defined the type and stored a row holding `MARKER`;
+    answers a client of a user holding `grants` on the type's URIs."""
+    define(client, slug=SLUG)
+    created(client, name=MARKER)
+    lst = collection_type_uri_for(THING)
+    spec = {
+        method: [THING, lst] if method == "http.GET" else [THING] for method in grants
+    }
+    other = PlainClient()
+    other.force_login(user_with((spec, "")))
+    return other
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_requester_who_may_create_but_not_list_gets_the_page_without_rows():
+    submitter = intake(logged_in(THING), ["http.POST"])
+    page = submitter.get(f"/{SLUG}/")
+    assert page.status_code == 200, page.content
+    assert MARKER.encode() not in page.content
+    assert b"scrud-count" not in page.content
+    assert b"scrud-pager" not in page.content
+    assert "ETag" not in page.headers
+    assert "Last-Modified" not in page.headers
+    head = submitter.head(f"/{SLUG}/")
+    assert head.status_code == 200
+    assert head.content == b""
+    assert "ETag" not in head.headers
+    # Nothing about the rows: not an out-of-range page, not a precondition.
+    far = submitter.get(f"/{SLUG}/?page=99")
+    assert far.status_code == 200, far.content
+    assert MARKER.encode() not in far.content
+    star = submitter.get(f"/{SLUG}/", HTTP_IF_NONE_MATCH="*")
+    assert star.status_code == 200, star.content
+    assert MARKER.encode() not in star.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_withheld_page_reads_no_row(monkeypatch):
+    submitter = intake(logged_in(THING), ["http.POST"])
+    from scrud_django.core import lists
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a withheld page reads the rows")
+
+    for name in ("list_queryset", "listed_rows", "readable_queryset"):
+        monkeypatch.setattr(lists, name, forbidden)
+    monkeypatch.setattr(lists, "requested_page", forbidden)
+    monkeypatch.setattr(lists, "list_validators", forbidden)
+    assert submitter.get(f"/{SLUG}/").status_code == 200
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_embed_of_a_list_withholds_its_rows_from_a_requester_who_may_only_create():
+    submitter = intake(logged_in(THING), ["http.POST"])
+    request = RequestFactory().get("/x/")
+    request.user = _user_of(submitter)
+    html = str(embed_for(request)(f"/api/{SLUG}/"))
+    assert MARKER not in html, html
+    assert "scrud-collection" in html, html
+    assert "scrud-count" not in html, html
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_requester_who_may_create_but_not_list_creates_through_the_page():
+    submitter = intake(logged_in(THING), ["http.POST"])
+    page = submitter.post(
+        f"/{SLUG}/", {"name": "from intake"}, content_type="application/json"
+    )
+    assert page.status_code == 201, page.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_requester_who_may_list_and_create_gets_the_rows_as_before():
+    both = intake(logged_in(THING), ["http.GET", "http.POST"])
+    page = both.get(f"/{SLUG}/")
+    assert page.status_code == 200, page.content
+    assert MARKER.encode() in page.content
+    assert b"scrud-count" in page.content
+    assert "ETag" in page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_requester_with_no_grants_is_still_refused_the_list_page():
+    nobody = intake(logged_in(THING), [])
+    assert nobody.get(f"/{SLUG}/").status_code == 403
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_stored_collection_wrapper_is_told_whether_the_page_lists(monkeypatch):
+    from . import test_ui_render
+    from .test_ui_render import make_component, make_stylesheet
+
+    # The page's URLconf routes no UI type of its own (the helpers reverse a
+    # route to register them): the types are registered all the same.
+    monkeypatch.setattr(test_ui_render, "reverse", lambda *args, **kwargs: "")
+
+    submitter = intake(logged_in(THING), ["http.POST"])
+    lister = PlainClient()
+    lister.force_login(
+        user_with(
+            (
+                {
+                    "http.GET": [THING, collection_type_uri_for(THING)],
+                    "http.POST": [THING],
+                },
+                "",
+            )
+        )
+    )
+    make_component(
+        "intake-wrapper",
+        "<p>listed={{ listed }} count={{ count }}</p>{{ children|length }}",
+    )
+    make_stylesheet("intake", [(collection_type_uri_for(THING), "intake-wrapper")])
+    withheld = submitter.get(f"/{SLUG}/")
+    assert withheld.status_code == 200, withheld.content
+    assert b"listed=False count=None" in withheld.content
+    listed = lister.get(f"/{SLUG}/")
+    assert b"listed=True count=1" in listed.content
 
 
 @pytest.mark.django_db
@@ -307,3 +462,134 @@ def test_the_pages_and_embeds_of_a_family_type_served_by_drf_render():
     assert api_url(SLUG, None) == f"/api/{SLUG}/"
     assert api_url(SLUG, pk) == f"/api/{SLUG}/{pk}/"
     assert logged_in().get(f"/{SLUG}/").status_code == 403
+
+
+def intake_family(prefix, slug, grants, options):
+    """As `intake`, for a family under `prefix` with `options`; answers a
+    client of a user holding `grants`, and the one that defined the type."""
+    from scrud_django.core.types import TypeOptions
+
+    public.type_family(prefix, options=TypeOptions(**options))
+    type_uri = prefix + "Thing"
+    client = logged_in(type_uri)
+    define(client, type_uri=type_uri, slug=slug)
+    created(client, slug=slug, name=MARKER)
+    spec = {
+        method: (
+            [type_uri, collection_type_uri_for(type_uri)]
+            if method == "http.GET"
+            else [type_uri]
+        )
+        for method in grants
+    }
+    other = PlainClient()
+    other.force_login(user_with((spec, "")))
+    return other, client
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_content_filter_query_never_reaches_the_withheld_page():
+    prefix = "https://family-t8-filtered.test/types/"
+    slug = "family-t8-filtered"
+    options = {"content_filter": True}
+    submitter, definer = intake_family(prefix, slug, ["http.POST"], options)
+    # The query a lister's page answers 400 (not a content key) ...
+    assert definer.get(f"/{slug}/?1=x").status_code == 400
+    # ... the withheld page does not read it.
+    bad = submitter.get(f"/{slug}/?1=x")
+    assert bad.status_code == 200, bad.content
+    assert MARKER.encode() not in bad.content
+    # A query that would filter the rows out (or in) changes nothing.
+    for query in ("?name=first", f"?name={MARKER}", "?nosuch=1"):
+        page = submitter.get(f"/{slug}/{query}")
+        assert page.status_code == 200, (query, page.content)
+        assert MARKER.encode() not in page.content
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_date_precondition_never_makes_the_withheld_page_a_304():
+    submitter = intake(logged_in(THING), ["http.POST"])
+    for date in ("Fri, 01 Jan 2100 00:00:00 GMT", "Mon, 01 Jan 1990 00:00:00 GMT"):
+        page = submitter.get(f"/{SLUG}/", HTTP_IF_MODIFIED_SINCE=date)
+        assert page.status_code == 200, (date, page.content)
+        assert MARKER.encode() not in page.content
+        assert "ETag" not in page.headers
+        assert "Last-Modified" not in page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_withheld_page_of_a_far_page_or_a_star_match_has_no_validators():
+    submitter = intake(logged_in(THING), ["http.POST"])
+    far = submitter.get(f"/{SLUG}/?page=99")
+    star = submitter.get(f"/{SLUG}/", HTTP_IF_NONE_MATCH="*")
+    for page in (far, star):
+        assert page.status_code == 200, page.content
+        assert "ETag" not in page.headers
+        assert "Last-Modified" not in page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_a_fault_of_the_list_check_is_not_a_withheld_page(monkeypatch):
+    """Only an access refusal withholds the rows: a requester who may list
+    and create, whose list check raises a database error, gets no 200 page
+    (the fault propagates as the page answers errors; an empty page would pass it off as no rows)."""
+    from django.db import DatabaseError
+
+    from scrud_django.core import resources
+
+    both = intake(logged_in(THING), ["http.GET", "http.POST"])
+    real = resources.check_request
+
+    def faulty(request, resource_type, requirement, **kwargs):
+        if kwargs.get("list_route") and request.method == "GET":
+            raise DatabaseError("boom")
+        return real(request, resource_type, requirement, **kwargs)
+
+    monkeypatch.setattr(resources, "check_request", faulty)
+    with pytest.raises(DatabaseError):
+        both.get(f"/{SLUG}/")
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405_of_a_list_page_keeps_the_cores_allow():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-put-allow.test/types/"
+    public.type_family(
+        prefix,
+        options=TypeOptions(methods=frozenset({"PUT", "DELETE", "OPTIONS"})),
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug="family-t8-put-allow")
+    api = client.get("/api/family-t8-put-allow/")
+    page = client.get("/family-t8-put-allow/")
+    assert api.status_code == page.status_code == 405
+    assert api.headers["Allow"] == "OPTIONS"
+    assert page.headers["Allow"] == "OPTIONS", page.headers
+
+
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_the_405_of_an_item_page_that_serves_no_get_keeps_the_cores_allow():
+    from scrud_django.core.types import TypeOptions
+
+    prefix = "https://family-t8-item-allow.test/types/"
+    slug = "family-t8-item-allow"
+    public.type_family(
+        prefix,
+        options=TypeOptions(methods=frozenset({"POST", "PUT", "DELETE", "OPTIONS"})),
+    )
+    client = logged_in(prefix + "Thing")
+    define(client, type_uri=prefix + "Thing", slug=slug)
+    location = created(client, slug=slug)
+    pk = location.rstrip("/").rsplit("/", 1)[1]
+    api = client.get(f"/api/{slug}/{pk}/")
+    page = client.get(f"/{slug}/{pk}/")
+    assert api.status_code == page.status_code == 405, page.content
+    assert "GET" not in api.headers["Allow"]
+    assert page.headers["Allow"] == api.headers["Allow"], page.headers

@@ -52,6 +52,21 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
     (`ui_resource_type_urls()`, `studio_computed_type_urls()`), then a call
     of `registration.register_role_services()`, leaving out
     `family_resource_type_urls()` and `family_urls()`.
+* **The UI's list page of every type, code types included, answers a
+  requester who may create but not list with a page of no rows (#59).** It
+  changes what three requesters get, for released types too:
+  * a requester who may create the type but not list it (POST in the list's
+    `Allow` for them) got 403 and now gets 200 with no rows, count, pager,
+    `ETag` or `Last-Modified`, so a type can work as an intake form;
+  * an anonymous visitor of a type that anonymous may create got 401 and now
+    gets 200 with no rows (an app that redirects a 401 to its sign-in page
+    no longer does for such types);
+  * a requester who may list but not create, on a type whose methods leave
+    out GET, got the rows the API refuses and now gets 405 (it is 200 with
+    no rows when they may create).
+  A stored `scrud:collection` wrapper's context gains `listed` (false on
+  that page) and its `count` is `None` there. Embeds of a list withhold the
+  rows the same way.
 * **`core.writes.refuse_unserved` (and `core.resources.refuse_unserved`)
   takes a required keyword `item`.** v0.18.0's
   `refuse_unserved(resource_type, method)` is now
@@ -283,8 +298,16 @@ before you upgrade, and run `migrate` (the outbox app has a new migration).
   `TypeOptions` hooks as ninja does (`ResourceViewMixin.write_body` is the
   new step giving a create or update its body). A code family whose
   `TypeOptions.methods` leave out GET refuses its list's GET and HEAD 405
-  (with the list's `Allow`) on both front ends, after the request check; the
-  UI's list page still serves them.
+  (with the list's `Allow`) on both front ends, after the request check. The
+  UI's list page (and an embed of a list) shows rows only to a requester who
+  may list them: the type serves GET and the list's request check passes.
+  A requester who may create but not list (POST in the list's `Allow` for
+  them) gets the page with no rows (200, no count, pager, `ETag` or
+  `Last-Modified`, whatever `?page=` or preconditions they send), so a type
+  works as an intake form; a stored collection wrapper's context gains
+  `listed` (false on that page, true on every other), and the built-in
+  `scrud:collection` leaves out its count and pager then. Anyone else gets
+  the request check's refusal, or 405 for a type that serves GET to nobody.
   `api(..., families=False)` leaves them out (`api(based_on=...)` carries
   the choice). New problem types: `type-definition-invalid`,
   `type-family-invalid` (400), `type-in-use` and `type-family-in-use` (409).

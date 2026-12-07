@@ -230,11 +230,17 @@ def render_collection(
     Under a published branch's prefix, the items' and the pager's links are
     its (`selection.in_mount`). `mode` is each item's (see
     `render_resource`); inside a preview (`using_preview`) each item renders
-    as a preview."""
+    as a preview.
+
+    An envelope marked ``withheld`` (the page of a requester who may create
+    but not list, `scrud_django.ui.pages`) renders no children, count or
+    pager, and the context's ``listed`` is false (true on every page that
+    lists rows), so a stored wrapper can show its own form alone."""
     scope_chain = tuple(scope_chain)
     preview = in_preview()
     envelope = envelope if isinstance(envelope, Mapping) else {}
-    items = envelope.get("content")
+    listed = not envelope.get("withheld")
+    items = envelope.get("content") if listed else None
     children = []
     with request_memo():
         rules_cache = {}
@@ -262,10 +268,11 @@ def render_collection(
     title = schema.get("title")
     context = {
         "children": children,
-        "count": envelope.get("count", len(children)),
+        "count": envelope.get("count", len(children)) if listed else None,
         "next": _pager_link(request, envelope.get("next")),
         "previous": _pager_link(request, envelope.get("previous")),
         "label": title if isinstance(title, str) else "",
+        "listed": listed,
     }
     ranking = rank_rules(
         effective_rules([]),
