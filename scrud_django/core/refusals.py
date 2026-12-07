@@ -16,6 +16,7 @@ leaves, and where a check answering a ``bool`` is turned into a refusal
 `scrud_django.core.writes.check_post_save`)."""
 
 import logging
+from contextlib import contextmanager
 
 from django.core.exceptions import PermissionDenied
 from scoped_rbac import access
@@ -73,3 +74,26 @@ def without_reasons(exc: access.AccessDenied) -> access.AccessDenied:
     except TypeError:
         return access.AccessDenied(exc.message)
     return access.AccessDenied(exc.message) if bare.reasons else bare
+
+
+#: The record of reasons as scoped-rbac holds it (deferred ones not yet
+#: computed). scoped-rbac 0.13 has no public reader of it: its private
+#: ``_recorded`` is used, and, should it go, the public ``recorded_reasons``
+#: (which computes deferred reasons when read, in the block reading them).
+_raw_record = getattr(access, "_recorded", access.recorded_reasons)
+
+
+@contextmanager
+def record_kept(request):
+    """A block whose checks' record of reasons (``access.record_reasons``)
+    does not outlive it: the record `request` held before is restored when
+    it ends, deferred reasons still deferred. For checks that filter rather
+    than refuse (a list's, a readability's): a row they leave out leaves no
+    reasons for a later refusal to answer with, and the reasons of the
+    refusal being answered (on a copy of the request sharing its record,
+    DRF's ``clone_request``) are not erased."""
+    saved = _raw_record(request)
+    try:
+        yield
+    finally:
+        access.record_reasons(request, saved)

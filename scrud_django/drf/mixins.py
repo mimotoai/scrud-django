@@ -114,6 +114,23 @@ from scrud_django.workflow import (
 
 logger = logging.getLogger(__name__)
 
+
+def _shows_or_withholds(shows) -> bool:
+    """`shows()`, a view's answer to whether a refusal may carry its
+    reasons, else ``False`` when it raises (a database error, an adopter's
+    lookup or readability bug): fail closed, the refusal answered as it is,
+    without its reasons, rather than as a 500. The failure is logged."""
+    try:
+        return bool(shows())
+    except Exception:
+        logger.warning(
+            "Whether a refusal may show its reasons could not be read; "
+            "they are withheld",
+            exc_info=True,
+        )
+        return False
+
+
 # The methods whose lookup, authorization, preconditions, workflow check and
 # write run in one transaction with the row locked (`ResourceViewMixin.dispatch`).
 LOCKED_WRITE_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
@@ -1334,14 +1351,17 @@ class ResourceViewMixin(
         `scrud_django.drf.exceptions.scrud_exception_handler` asks: on the
         list route, yes; on an item's, only for an item its requester may
         read (`scrud_django.core.resources.item_refusal_shows_reasons`, with
-        `object_readable` of its content)."""
+        `object_readable` of its content). A view whose lookup or
+        readability fails to answer tells nothing (`_shows_or_withholds`)."""
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
         if lookup_url_kwarg not in self.kwargs:
             return True
-        return core_resources.item_refusal_shows_reasons(
-            self.get_resource_type(),
-            self.kwargs[lookup_url_kwarg],
-            lambda obj: self.object_readable(request, self.object_for_checks(obj)),
+        return _shows_or_withholds(
+            lambda: core_resources.item_refusal_shows_reasons(
+                self.get_resource_type(),
+                self.kwargs[lookup_url_kwarg],
+                lambda obj: self.object_readable(request, self.object_for_checks(obj)),
+            )
         )
 
     def get_instance(self, request, slug: str):
@@ -1926,19 +1946,13 @@ class GenericViewMixin(
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
         if lookup_url_kwarg not in self.kwargs:
             return True
-        try:
-            return core_resources.refusal_shows_reasons_of(
+        return _shows_or_withholds(
+            lambda: core_resources.refusal_shows_reasons_of(
                 self.get_queryset(),
                 {self.lookup_field: self.kwargs[lookup_url_kwarg]},
                 lambda obj: self.object_readable(request, self.object_for_checks(obj)),
             )
-        except Exception:
-            logger.warning(
-                "Whether a refusal may show its reasons could not be read; "
-                "they are withheld",
-                exc_info=True,
-            )
-            return False
+        )
 
     def get_resource_type(self):
         """The view's resource type (``resource_type_name``), read once per

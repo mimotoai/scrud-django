@@ -32,6 +32,7 @@ from scoped_rbac.conf import conditional_list_max_rows
 from scoped_rbac.policy import Permission
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
+from scrud_django.core import refusals
 from scrud_django.core.authz import (
     _every_context,
     _not_checking_write,
@@ -634,8 +635,8 @@ def meets_object_checks(requirement, request, obj, *, request_checks=False):
     object checks alone.
 
     A filter, not a refusal: the reasons its checks record of a refused
-    `obj` (``access.record_reasons``) are cleared once it answers, so a
-    later refusal without reasons of its own does not answer with them."""
+    `obj` (``access.record_reasons``) do not outlive it, and the record held
+    before is kept (`scrud_django.core.refusals.record_kept`)."""
 
     def satisfied(option):
         if request_checks and not option_allows_request(option, request):
@@ -651,13 +652,12 @@ def meets_object_checks(requirement, request, obj, *, request_checks=False):
             # Raised for this object, the detail route refuses it alone.
             return False
 
-    try:
-        return all(meets(entry) for entry in Requirement.unchecked(requirement))
-    except REFUSALS:
-        # Raised by a request check: DRF's ``|`` raises it for the object.
-        return False
-    finally:
-        access.record_reasons(request, ())
+    with refusals.record_kept(request):
+        try:
+            return all(meets(entry) for entry in Requirement.unchecked(requirement))
+        except REFUSALS:
+            # Raised by a request check: DRF's ``|`` raises it for the object.
+            return False
 
 
 def _grants_meet(requirement, request, obj, permission_of):

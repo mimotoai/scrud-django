@@ -126,13 +126,19 @@ def test_the_grants_asked_in_each_context_refuse_with_their_reasons():
             return [*super().get_rbac_permissions(), AllowingIsAuthorized()]
 
     reverse("json-ld-list")
-    content = ResourceRegistration.register(
-        {"rbac_context": "a", "foo": "y"}, "json-ld"
-    ).content
+    stored = ResourceRegistration.register({"rbac_context": "a", "foo": "y"}, "json-ld")
+    content = stored.content
     only_x = {"condition": 'foo == "x"', "message": "Only x."}
-    reader = user_with(({"http.GET": {JSON_LD: only_x}}, "a"))
+    # A reader, whose PUT the grants asked in each context refuse.
+    reader = user_with(({"http.GET": [JSON_LD], "http.PUT": {JSON_LD: only_x}}, "a"))
 
-    view, drf = view_of(AddingViewSet, reader)
+    view, _ = view_of(AddingViewSet, reader)
+    # A PUT of the item's route: the error answer asks whether its
+    # requester may read it (a reader: the reasons are told).
+    drf = Request(APIRequestFactory().put("/"))
+    drf.user = reader
+    view.request, view.action = drf, "update"
+    view.kwargs = {"slug": str(stored.pk)}
     with pytest.raises(PermissionDenied) as refused:
         view.check_grants_in_each_context(drf, content)
     response = scrud_exception_handler(refused.value, {"view": view, "request": drf})

@@ -1343,9 +1343,9 @@ class ModelWorkflow:
         may not read, one in a reserved context or one gone, untranslated,
         as `write` raises them; a refusal carries its ``reasons`` only to a
         reader of the row, `told_to_readers`), and then what
-        `delete_checked` does (it
-        makes no RBAC check of its own; a route calling it directly
-        authorizes the row itself): the delete and ``scrud_post_delete``.
+        `delete_checked` does (it makes no RBAC check of its own; a route
+        calling it directly authorizes the row itself): the delete and
+        ``scrud_post_delete``.
         The object check never reads `instance` as passed, which a route
         may have changed (a cached parent its contexts are read from, say),
         or read before another write moved the row; the lock is taken

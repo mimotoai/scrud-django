@@ -932,3 +932,74 @@ def test_scoped_rbacs_role_routes_tell_non_readers_nothing():
         drf, ninja = parity(case)
     assert drf == ninja
     assert SECRET_ROLE_MESSAGE not in drf.body, drf
+
+
+NOT_CHANGED = {"condition": 'display_name != "changed"', "message": "Not that name."}
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "route",
+    ["partner-profiles-detail", "object-for-checks-partner-profiles-detail"],
+    ids=["grants", "own-object-checks"],
+)
+def test_a_drf_readers_refusal_keeps_its_reasons(route):
+    """A reader's PUT refused by a condition with a message, on a DRF item
+    route, carries its reasons: also on a view whose ``IsAuthorized``
+    overrides its object checks (``tests.urls.ViewCheckedIsAuthorized``),
+    whose readability (asked by the error answer) runs those object checks
+    on a copy of the request sharing its record of reasons."""
+    profile = a_profile("drf", UserFactory())
+    reader = assign_role({"http.GET": [PP], "http.PUT": {PP: NOT_CHANGED}}, "q")
+    client = Client()
+    client.force_login(reader)
+    response = client.put(
+        reverse(route, args=[profile.pk]),
+        json.dumps(dict(profile.content, display_name="changed")),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(profile.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    assert response.status_code == 403, response.content
+    assert json.loads(response.content)["reasons"] == [NOT_CHANGED["message"]]
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_a_resource_view_whose_readability_fails_withholds_the_reasons():
+    """``ResourceViewMixin.refusal_shows_reasons`` of a view whose
+    readability check raises (a database error, an adopter's bug): the
+    refusal is answered as it is, without its reasons (fail closed), not as
+    a 500."""
+    from rest_framework.exceptions import PermissionDenied
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    from scrud_django.drf.views import ResourceViewSet
+
+    class FailingResources(ResourceViewSet):
+        failing = False
+
+        def object_readable(self, request, obj):
+            # Once the refusal is raised: what the error answer asks.
+            if self.failing:
+                raise RuntimeError("the readability check fails")
+            return super().object_readable(request, obj)
+
+        def update(self, request, slug):
+            self.failing = True
+            exc = PermissionDenied()
+            exc.reasons = (OWNER_ONLY,)
+            raise exc
+
+    profile = a_profile("drf", UserFactory())
+    request = APIRequestFactory().put(
+        "/", dict(profile.content), format="json", HTTP_ACCEPT="application/json"
+    )
+    force_authenticate(request, UserFactory(is_staff=True, is_superuser=True))
+    view = FailingResources.as_view(
+        {"put": "update"}, resource_type_name="partner-profiles"
+    )
+    response = view(request, slug=str(profile.pk))
+    assert response.status_code == 403, response.data
+    assert "reasons" not in response.data
