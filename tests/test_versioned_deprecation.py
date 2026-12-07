@@ -306,12 +306,27 @@ def _patterns(patterns):
 
 @pytest.mark.django_db
 @DEPRECATED
-def test_every_url_pattern_of_a_deprecated_version_carries_the_headers(admin, served):
+def test_every_url_pattern_of_a_deprecated_version_carries_the_headers(
+    admin, served, monkeypatch
+):
     """Each pattern's view, called as Django calls it (a GET, each path
     parameter ``x``; whatever it answers, a 405 or a 404 included), even
-    one another pattern of the same route shadows (reached by no URL)."""
+    one another pattern of the same route shadows (reached by no URL). The
+    family routes' ``type_slug`` matches only a type a family serves: a
+    type ``x`` is defined under a family, so that ``x`` resolves there."""
+    from scrud_django.families import type_family
     from tests.deprecated_urls import V1
 
+    from .fixtures import isolate_code_families, store_defined_type
+
+    isolate_code_families(monkeypatch)
+    type_family("https://deprecated-family.test/types/")
+    store_defined_type(
+        "https://deprecated-family.test/types/X",
+        "x",
+        {"type": "object"},
+        {"@context": {}},
+    )
     user = User.objects.get(username="admin")
     patterns = list(_patterns(V1.urls[0]))
     assert len(patterns) > 100
@@ -344,3 +359,13 @@ def test_every_url_pattern_of_a_deprecated_version_carries_the_headers(admin, se
     # own-model routers' routes.
     for route in ("docs", "openapi.json", "todo-lists/<slug>/", "roles/", "posts/"):
         assert route in routes, sorted(routes)
+    # The family router's routes too.
+    family_routes = {
+        re.sub(r"^<scrud_family_type_\d+:", "<family:", route)
+        for route in routes
+        if route.startswith("<scrud_family_type_")
+    }
+    assert family_routes == {
+        "<family:type_slug>/",
+        "<family:type_slug>/<slug>/",
+    }, sorted(routes)

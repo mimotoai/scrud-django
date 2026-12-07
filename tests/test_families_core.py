@@ -1,0 +1,280 @@
+"""Families in code (`type_family`) and the family lookups of the core."""
+
+import pytest
+from safetydance_django.test import *  # noqa: F403, F401
+
+from scrud_django import families as public
+from scrud_django.core import families
+from scrud_django.core.families import Family, serves
+from scrud_django.core.types import (
+    TypeOptions,
+    served_slug,
+    slug_for,
+    type_options,
+    type_options_for_slug,
+)
+from scrud_django.core.versions import serving_as
+from scrud_django.registration import store_type
+
+from .fixtures import (  # noqa: F401
+    isolate_code_families,
+    isolate_representations,
+    store_defined_type,
+)
+from .steps import *  # noqa: F403
+
+PREFIX = "https://fam-core.test/types/"
+OTHER = "https://fam-core-other.test/ns#"
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch):
+    isolate_code_families(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["relative/", "/types/", "https://fam-core.test/types", "", "no-scheme/x/"],
+)
+def test_type_family_refuses_a_prefix_that_is_not_an_absolute_iri_with_a_delimiter(
+    prefix,
+):
+    with pytest.raises(ValueError):
+        public.type_family(prefix)
+
+
+def test_type_family_refuses_nested_and_overlapping_prefixes():
+    public.type_family(PREFIX)
+    with pytest.raises(ValueError):
+        public.type_family(PREFIX + "sub/")
+    with pytest.raises(ValueError):
+        public.type_family("https://fam-core.test/")
+    with pytest.raises(ValueError):
+        public.type_family(PREFIX)
+    public.type_family(OTHER)
+
+
+@pytest.mark.django_db
+def test_all_families_returns_code_families_without_the_stored_type():
+    options = TypeOptions(content_filter=True)
+    public.type_family(PREFIX, options=options)
+    found = {f.prefix: f for f in families.all_families()}
+    assert found[PREFIX] == Family(PREFIX, None, options)
+    assert families.family_for(PREFIX + "a") == found[PREFIX]
+    assert families.family_for("https://elsewhere.test/a") is None
+
+
+def test_serves_truth_table():
+    everywhere = Family(PREFIX, None)
+    limited = Family(PREFIX, ("v1", "v2"))
+    assert serves(everywhere, None)
+    assert serves(everywhere, "v1")
+    assert serves(limited, "v1")
+    assert not serves(limited, "v3")
+    assert not serves(limited, None)
+
+
+@pytest.mark.django_db
+def test_type_options_falls_back_to_the_family_in_a_version_and_unversioned():
+    options = TypeOptions(content_filter=True)
+    public.type_family(PREFIX, options=options)
+    iri = PREFIX + "unregistered"
+    with serving_as("v1"):
+        assert type_options(iri) is options
+    assert type_options(iri, label=None) is options
+    with serving_as("v1"):
+        with pytest.raises(LookupError):
+            type_options("https://elsewhere.test/unregistered")
+
+
+@pytest.mark.django_db
+def test_slug_lookups_fall_back_to_the_stored_row_under_a_family():
+    options = TypeOptions(content_filter=True)
+    public.type_family(PREFIX, options=options)
+    iri = PREFIX + "fam-core-thing"
+    row = store_defined_type(
+        iri, "fam-core-thing", {"type": "object"}, {"@context": {}}
+    )
+    assert slug_for(iri, label="v1") == "fam-core-thing"
+    assert slug_for(iri, label=None) == "fam-core-thing"
+    assert served_slug(row, label="v1") == "fam-core-thing"
+    assert type_options_for_slug("fam-core-thing", label="v1") is options
+    assert families.served_family_type("fam-core-thing", label="v1").type_uri == iri
+    assert families.served_family_type("no-such-slug-fc", label="v1") is None
+
+
+@pytest.mark.django_db
+def test_served_family_type_respects_versions_and_fixed_slugs(monkeypatch):
+    from scrud_django.core import urls as core_urls
+
+    # The slugs noted below are forgotten after the test.
+    monkeypatch.setattr(
+        core_urls,
+        "_fixed_slugs",
+        {key: set(slugs) for key, slugs in core_urls._fixed_slugs.items()},
+    )
+    public.type_family(PREFIX)
+    store_defined_type(PREFIX + "fc-a", "fc-a", {"type": "object"}, {"@context": {}})
+    store_defined_type(
+        "https://fam-core.test/other/fc-b", "fc-b", {"type": "object"}, {"@context": {}}
+    )
+    assert families.served_family_type("fc-a", label=None) is not None
+    assert families.served_family_type("fc-b", label=None) is None
+    store_defined_type(
+        PREFIX + "fc-fixed", "fc-fixed", {"type": "object"}, {"@context": {}}
+    )
+    assert families.served_family_type("fc-fixed", label=None) is not None
+    core_urls.note_fixed_slugs("fam-core-api", ["fc-fixed"])
+    assert families.served_family_type("fc-fixed", label=None) is None
+
+
+@pytest.mark.django_db
+def test_a_type_row_with_no_definition_is_not_served():
+    """R10: only definitions under a family are served (spec Goal 4); a
+    row a server wrote under a family's prefix, with no ``TypeDefinition``,
+    is not."""
+    public.type_family(PREFIX)
+    store_type(
+        PREFIX + "fc-bare",
+        "fc-bare",
+        1,
+        {"type": "object"},
+        {"@context": {}},
+        using="default",
+    )
+    assert families.served_family_type("fc-bare", label=None) is None
+    assert families.served_family_type("fc-bare", label="v1") is None
+    assert families.served_family_types(label=None) == []
+    with pytest.raises(LookupError):
+        slug_for(PREFIX + "fc-bare", label="v1")
+
+
+@pytest.mark.django_db
+def test_a_code_claimed_iri_under_a_family_is_not_served(monkeypatch):
+    """The code-declared type wins (spec section 2): a stored definition of
+    an IRI code claims is not served by the family router."""
+    from scrud_django import registration
+
+    isolate_representations(monkeypatch)
+    public.type_family(PREFIX)
+    iri = PREFIX + "fc-claimed"
+    store_defined_type(iri, "fc-claimed", {"type": "object"}, {"@context": {}})
+    assert families.served_family_type("fc-claimed", label=None) is not None
+    registration.json_resource_type_spec(
+        iri, "fc-claimed", schema_func=lambda: {"type": "object"}
+    ).register()
+    assert registration.code_claimed(iri)
+    assert families.served_family_type("fc-claimed", label=None) is None
+    assert families.served_family_type("fc-claimed", label="v1") is None
+
+
+@pytest.mark.django_db
+def test_the_slug_matches_exactly():
+    """A slug matches its type's alone, whatever the column's collation (a
+    MySQL or MariaDB default ignores case)."""
+    public.type_family(PREFIX)
+    store_defined_type(
+        PREFIX + "fc-case", "fc-case", {"type": "object"}, {"@context": {}}
+    )
+    assert families.served_family_type("fc-case", label=None) is not None
+    assert families.served_family_type("FC-CASE", label=None) is None
+    assert families.served_family_type("fc-Case", label=None) is None
+
+
+@pytest.mark.django_db
+def test_type_options_for_an_unregistered_iri_reads_no_database(
+    django_assert_num_queries,
+):
+    options = TypeOptions(content_filter=True)
+    public.type_family(PREFIX, options=options)
+    with django_assert_num_queries(0):
+        assert type_options(PREFIX + "x", label=None) is options
+        assert type_options("https://elsewhere.test/x", label=None) == TypeOptions()
+        with serving_as("v1"):
+            assert type_options(PREFIX + "x") is options
+
+
+@pytest.mark.django_db
+def test_a_database_error_falls_back_as_before(monkeypatch):
+    from django.db import OperationalError
+
+    def broken(*args, **kwargs):
+        raise OperationalError("no such table")
+
+    monkeypatch.setattr(families, "family_for", broken)
+    monkeypatch.setattr(families, "served_family_type", broken)
+    monkeypatch.setattr(families, "_types_db", lambda using: "default")
+    with serving_as("v1"):
+        with pytest.raises(LookupError):
+            type_options("https://elsewhere.test/unregistered")
+    assert type_options_for_slug("fam-core-none", label="v1") == TypeOptions()
+    with pytest.raises(LookupError):
+        slug_for("https://elsewhere.test/unregistered", label="v1")
+
+
+@pytest.mark.django_db
+def test_serving_family_type_reads_the_serving_versions_family_type(monkeypatch):
+    from django.db import OperationalError
+
+    public.type_family(PREFIX)
+    iri = PREFIX + "fc-serving"
+    store_defined_type(
+        iri, "fc-serving", {"type": "object"}, {"@context": {}}, served={"v1": "latest"}
+    )
+    assert families.serving_family_type("fc-serving") is None
+    with serving_as("v1"):
+        assert families.serving_family_type("fc-serving").type_uri == iri
+        assert families.serving_family_type("fc-no-such") is None
+    with serving_as("v2"):
+        assert families.serving_family_type("fc-serving") is None
+
+    def broken(*args, **kwargs):
+        raise OperationalError("no such table")
+
+    monkeypatch.setattr(families, "served_family_type", broken)
+    with serving_as("v1"):
+        assert families.serving_family_type("fc-serving") is None
+
+
+@pytest.mark.django_db
+def test_a_lookup_on_the_event_loop_answers_as_without_families(monkeypatch, caplog):
+    """R11: on the event loop (where ASGI resolves a path) the database
+    cannot be read; a guarded family lookup answers its default and warns
+    once per process."""
+    import logging
+
+    from asgiref.sync import async_to_sync
+
+    public.type_family(PREFIX)
+    store_defined_type(
+        PREFIX + "fc-loop", "fc-loop", {"type": "object"}, {"@context": {}}
+    )
+    monkeypatch.setattr(families, "_event_loop_warned", False)
+
+    async def on_the_loop():
+        return [
+            families.database_guarded(
+                families.served_family_type, "default", "fc-loop", label=None
+            )
+            for _ in range(2)
+        ]
+
+    with caplog.at_level(logging.WARNING, logger="scrud_django.urls"):
+        assert async_to_sync(on_the_loop)() == ["default", "default"]
+    assert [r.levelno for r in caplog.records if r.name == "scrud_django.urls"] == [
+        logging.WARNING
+    ]
+    assert (
+        families.database_guarded(
+            families.served_family_type, "default", "fc-loop", label=None
+        ).slug
+        == "fc-loop"
+    )
+
+
+def test_type_family_refuses_options_with_compute():
+    """A family serves stored JSON types: options with a ``compute`` (a
+    computed type's) are refused, and nothing is declared."""
+    with pytest.raises(ValueError, match="compute"):
+        public.type_family(PREFIX, options=TypeOptions(compute=lambda request, key: {}))
+    assert PREFIX not in {family.prefix for family in families.code_families()}

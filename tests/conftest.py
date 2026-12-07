@@ -339,6 +339,11 @@ def _register_types():
         resource_types.json_resource_types()
         resource_types.hooked_resource_types()
     registration.workflow_policy_resource_type()
+    # The built-in TypeFamily and TypeDefinition types, with their hooks.
+    from scrud_django.families import family_type_specs
+
+    for spec in family_type_specs():
+        spec.register()
     # The UI types and the studio's computed types, with their hooks.
     _register_ui_types()
 

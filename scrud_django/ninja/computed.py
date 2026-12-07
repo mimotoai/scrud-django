@@ -23,6 +23,7 @@ from scrud_django.ninja.entry import entry
 from scrud_django.ninja.errors import NATIVE_BODY_ATTR
 from scrud_django.ninja.routers import (
     DRF_RENDERS,
+    SpecTypes,
     _noting_serving_api,
     _resource_type,
     _serving_api,
@@ -91,7 +92,7 @@ def computed_router(
     )
     def computed(request, slug: str):
         check_authenticated(request)
-        rtype = _resource_type(request, spec)
+        rtype = _resource_type(request, SpecTypes(spec))
         try:
             content, etag = computed_answer(request, rtype, slug)
         except (Http404, PermissionDenied) as exc:

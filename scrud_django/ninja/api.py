@@ -15,14 +15,17 @@ from scrud_django import registration, ui
 from scrud_django import services as service_catalog
 from scrud_django.core import documents, transitions
 from scrud_django.core import types as core_types
+from scrud_django.core import urls as core_urls
 from scrud_django.core import versions as core_versions
-from scrud_django.core.urls import note_api_routes
+from scrud_django.core.urls import FAMILY_ROUTES, note_api_routes, note_fixed_slugs
 from scrud_django.core.versions import (
     DEFAULT_NAMESPACE,
     ApiVersion,
     register_version,
 )
-from scrud_django.ninja import computed, entry, errors, negotiation, routers, services
+from scrud_django.families import family_type_specs
+from scrud_django.ninja import computed, entry, errors, negotiation, services
+from scrud_django.ninja import families as family_routes
 from scrud_django.ninja import routers as router_kinds
 from scrud_django.ninja import versions as ninja_versions
 from scrud_django.ninja.versions import (
@@ -44,23 +47,13 @@ from scrud_django.registration import TypeSpec, built_in_type_specs
 #: (``scoped_rbac.ninja.api.router``).
 SCOPED_RBAC_ROUTES = "scoped-rbac-"
 
-#: The slugs no type may have: the first path segment of the routes that are
-#: not a type's: the service catalog (``services/``), scoped-rbac's
-#: (``roles/``, ``role-assignments/``, ``user-rbac-policy/``, and its HSR
-#: route ``_hsr/``), the collection documents' (`routers.COLLECTION_ROUTES`)
-#: and an API version's own documents' (``type-documents/``,
-#: `routers.type_documents_router`).
-RESERVED_SLUGS = frozenset(
-    {
-        "services",
-        "roles",
-        "role-assignments",
-        "user-rbac-policy",
-        "_hsr",
-        *routers.COLLECTION_ROUTES,
-        routers.TYPE_DOCUMENTS,
-    }
-)
+#: The slugs no type may have (`scrud_django.core.urls.RESERVED_SLUGS`): the
+#: first path segment of the routes that are not a type's: the service
+#: catalog (``services/``), scoped-rbac's (``roles/``, ``role-assignments/``,
+#: ``user-rbac-policy/``, and its HSR route ``_hsr/``), the collection
+#: documents' (`routers.COLLECTION_ROUTES`) and an API version's own
+#: documents' (``type-documents/``, `routers.type_documents_router`).
+RESERVED_SLUGS = core_urls.RESERVED_SLUGS
 
 
 def _check_specs(specs: Sequence[object]) -> None:
@@ -250,6 +243,7 @@ def api(
     sunset: datetime | None = None,
     deprecation_link: str | None = None,
     sunset_link: str | None = None,
+    families: bool | None = None,
     **ninja_kwargs,
 ) -> ScrudNinjaAPI:
     """A ``NinjaAPI`` serving scrud's resource types: the built-in ones (JSON
@@ -387,7 +381,21 @@ def api(
     `add_routers` applied, keyed by slug or prefix (``ImproperlyConfigured``
     to remove or replace a key the base lacks, or to add one it has); each
     is built afresh for this version. The API is a `ScrudNinjaAPI`, whose
-    ``scrud_declaration`` a later version is based on."""
+    ``scrud_declaration`` a later version is based on.
+
+    With `families` (the default), the API serves type families
+    (`scrud_django.core.families`): the built-in ``TypeFamily`` and
+    ``TypeDefinition`` types (`scrud_django.families.family_type_specs`),
+    and, mounted last at its root, after every other router (those added
+    to it later aside), the family router
+    (`scrud_django.ninja.families.family_router`): every stored type a
+    family serves in the API (its label, or unversioned) at
+    ``<type_slug>/`` and ``<type_slug>/<key>/`` (``family-list``,
+    ``family-detail``), answering as a type's routes do; a path that is no
+    such type matches none of its patterns, and falls through to what the
+    URLconf mounts after the API. Without, neither. Not given (``None``),
+    it is `based_on`'s (carried forward, as its declaration is), else
+    true."""
     if "auth" in ninja_kwargs:
         raise TypeError(
             "scrud_django.ninja.api() takes no auth: scrud resolves the user of "
@@ -421,6 +429,9 @@ def api(
         remove=remove,
         versioned=label is not None,
     )
+    if families is None:
+        # Carried forward from the base, as its declaration is.
+        families = True if based_on is None else based_on.scrud_families
     if urls_namespace is None:
         urls_namespace = (
             DEFAULT_NAMESPACE if label is None else f"{DEFAULT_NAMESPACE}-{label}"
@@ -444,6 +455,7 @@ def api(
     ninja_kwargs.setdefault("openapi_url", None)
     specs = [
         *built_in_type_specs(),
+        *(family_type_specs() if families else ()),
         *(ui_specs() if ui_types else ()),
         *declaration.types,
     ]
@@ -469,6 +481,7 @@ def api(
                 specs=specs,
                 ninja_kwargs=ninja_kwargs,
                 claimed=claimed,
+                families=families,
             )
         except BaseException:
             registration._withdraw_claims(claimed)
@@ -502,6 +515,7 @@ def api(
                 declaration=declaration,
                 specs=specs,
                 ninja_kwargs=ninja_kwargs,
+                families=families,
             )
         except BaseException:
             if declared is None:
@@ -530,9 +544,11 @@ def _build(
     specs,
     ninja_kwargs,
     claimed=None,
+    families=True,
 ) -> ScrudNinjaAPI:
     """`api`'s API, once its specs are checked (and a version's
-    declaration): its types registered, its routers built and mounted.
+    declaration): its types registered, its routers built and mounted (with
+    `families`, the family router last).
     The claim of each spec registered (`registration._Claim`, standing; a
     built-in type's spec claims none) is appended to `claimed`, when
     given."""
@@ -544,6 +560,7 @@ def _build(
     scrud_api.scrud_context = ctx
     scrud_api.scrud_declaration = declaration
     scrud_api.scrud_specs = tuple(specs)
+    scrud_api.scrud_families = families
     # The routers mounted, by prefix.
     mounted = {}
     type_routes = []
@@ -632,6 +649,26 @@ def _build(
         scrud_api.add_router(prefix, router)
         mounted.setdefault(prefix, router)
     scrud_api.scrud_routers = MappingProxyType(mounted)
+    # Each route's type slug for its core mark (`mark_core_routes`): the
+    # family routes' type is the request's, none fixed.
+    marks = dict(route_slugs)
+    if families:
+        # Last: its patterns match only the types a family serves here, so
+        # every other path reaches the routes after it. Not a fixed slug
+        # (it serves no first segment of its own).
+        scrud_api.add_router(
+            "",
+            family_routes.family_router(
+                converter=family_routes.register_family_converter(label), ctx=ctx
+            ),
+        )
+        # Where a definition's slug is checked for routes the family route
+        # would shadow (core.type_definitions).
+        core_urls.note_family_api(urls_namespace, label)
+        for name in FAMILY_ROUTES.values():
+            type_routes.append(name)
+            offers[name] = negotiation.resource_renderers()
+            marks[name] = None
     scrud_routes = frozenset(
         [
             *type_routes,
@@ -667,8 +704,11 @@ def _build(
         serve_version(scrud_api)
     # Last: the views the URLconf serves are marked as the core's, and the
     # types' routes noted in the API's namespace (where the UI finds them).
-    router_kinds.mark_core_routes(scrud_api, route_slugs)
+    router_kinds.mark_core_routes(scrud_api, marks)
     note_api_routes(route_slugs.values(), namespace=urls_namespace)
+    # Every first segment the API's code mounts (add_router noted the
+    # routers'): its types' slugs and scrud's own routes.
+    note_fixed_slugs(urls_namespace, [*route_slugs.values(), *RESERVED_SLUGS])
     if api_version is not None:
         note_built(scrud_api)
     return scrud_api

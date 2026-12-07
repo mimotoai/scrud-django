@@ -1,0 +1,29 @@
+{
+  "openteams": "http://api.openteams.com/json-ld/",
+  "@type": "http://api.openteams.com/json-ld/TypeDefinition",
+  "rbac_context": {
+    "@id": "openteams:AccessControlContext"
+  },
+  "type_uri": {
+    "@id": "openteams:TypeDefinitionTypeUri",
+    "@type": "@id"
+  },
+  "slug": {
+    "@id": "openteams:TypeDefinitionSlug"
+  },
+  "schema": {
+    "@id": "openteams:TypeDefinitionSchema",
+    "@type": "@json"
+  },
+  "context": {
+    "@id": "openteams:TypeDefinitionContext",
+    "@type": "@json"
+  },
+  "revision": {
+    "@id": "openteams:TypeDefinitionRevision"
+  },
+  "served": {
+    "@id": "openteams:TypeDefinitionServed",
+    "@type": "@json"
+  }
+}

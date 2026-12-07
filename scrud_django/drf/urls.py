@@ -33,6 +33,10 @@ urlpatterns = [
 # (`registration.register_or_defer`).
 urlpatterns.extend(registration.built_in_resource_type_urls())
 
+from scrud_django.drf.families import family_resource_type_urls  # noqa: E402
+
+urlpatterns.extend(family_resource_type_urls())
+
 if ui.is_enabled():
     from scrud_django.ui.types import ui_resource_type_urls
 

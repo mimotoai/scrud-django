@@ -33,6 +33,7 @@ from scrud_django.core.urls import (
     api_route_name,
     api_slugs,
     serving_api_namespace,
+    type_reverse,
 )
 from scrud_django.core.versions import (
     ApiVersion,
@@ -215,16 +216,41 @@ def ui_route_name(slug: str, kind, *, request=None) -> str | None:
 
 def ui_reverse(slug: str, kind, *, args=(), kwargs=None, request=None) -> str:
     """`scrud_django.core.urls.api_reverse` of the type `slug` in the API
-    the UI binds to (`ui_route_name`). ``NoReverseMatch`` when the URLconf
-    routes none there, or the UI binds to no API (`UNBOUND`)."""
+    the UI binds to (`ui_route_name`); for a type only a family serves there
+    (`ui_family_type`), the family router's route
+    (`scrud_django.core.urls.type_reverse`), in that API alone.
+    ``NoReverseMatch`` when the URLconf routes none there, or the UI binds
+    to no API (`UNBOUND`)."""
     namespace = _namespace_for(request)
     if namespace is UNBOUND:
         raise NoReverseMatch(
             f"The UI app binds to no API (scrud_django_ui.E003), so it reads "
             f"no {kind} of the type {slug!r}."
         )
+    if api_route_name(slug, kind, request=request, namespace=namespace) is None:
+        family = ui_family_type(slug)
+        if family is not None:
+            return type_reverse(
+                family,
+                kind,
+                key=args[0] if args else None,
+                request=request,
+                namespace=namespace,
+            )
     return api_reverse(
         slug, kind, args=args, kwargs=kwargs, request=request, namespace=namespace
+    )
+
+
+def ui_family_type(slug: str, using: str | None = None):
+    """The type a family serves under `slug` in the API version the UI
+    binds to (`scrud_django.core.families.served_family_type`, read
+    uncached); ``None`` when none does there (never another version's), or
+    the database cannot answer."""
+    from scrud_django.core.families import database_guarded, served_family_type
+
+    return database_guarded(
+        served_family_type, None, slug, label=ui_label(), using=using
     )
 
 

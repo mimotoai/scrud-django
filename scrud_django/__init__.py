@@ -137,7 +137,31 @@ class ScrudServices:
                 catalog[type_uri] = url_func(request=request)
             except NoReverseMatch:
                 continue
+        if request is not None:
+            self._add_family_types(catalog, label, request)
         return catalog
+
+    @staticmethod
+    def _add_family_types(catalog, label, request):
+        """Add to `catalog` the types the serving API serves through its
+        family router (`scrud_django.core.families.served_family_types`),
+        each at its list route (`core.urls.type_reverse`: the family
+        route, within the serving version). A registered type is not
+        replaced; one whose list the serving API does not route (a front
+        end with no family router) is left out, as above. The stored
+        types are read per request, so a type defined is listed at once;
+        a catalog asked for outside a request (a process's ETag of its
+        registered services) lists none and reads no database."""
+        from scrud_django.core.families import database_guarded, served_family_types
+        from scrud_django.core.urls import type_reverse
+
+        for row in database_guarded(served_family_types, [], label=label):
+            if row.type_uri in catalog:
+                continue
+            try:
+                catalog[row.type_uri] = type_reverse(row, "list", request=request)
+            except NoReverseMatch:
+                continue
 
     def etag_for(self, request=None):
         """The ETag of `catalog` for `request` (`etag_of`)."""

@@ -159,19 +159,29 @@ def routes_to_ui(path_info: str, rest: str) -> bool:
     return match.url_name in ("list", "detail") and match.kwargs.get("slug") == segment
 
 
-def is_resource_view(view, slug: str) -> bool:
+def is_resource_view(view, slug: str, match=None) -> bool:
     """Whether `view` is a scrud resource view serving the type `slug`: a
     view a trusted builder marked as built for `slug`
     (`scrud_django.core.types.mark_route`: registration's DRF routes,
     ninja's ``api()``), and, for a DRF view, one whose ``resource_type_name``
-    is `slug` too."""
+    is `slug` too. A family route's view (its mark names no slug: the
+    type is the request's) is one when the resolved `match` is the family
+    route of the type `slug` (its ``type_slug`` kwarg names it; not its
+    route name, which a code type slugged ``family`` shares)."""
     from scrud_django.core.types import (
         UNRECORDED_ROUTE,
         route_authorization,
         route_slug,
     )
+    from scrud_django.core.urls import FAMILY_TYPE_KWARG
 
-    if route_authorization(view) == UNRECORDED_ROUTE or route_slug(view) != slug:
+    if route_authorization(view) == UNRECORDED_ROUTE:
+        return False
+    if route_slug(view) is None and match is not None:
+        return FAMILY_TYPE_KWARG in match.kwargs and (
+            str(match.kwargs[FAMILY_TYPE_KWARG] or "") == slug
+        )
+    if route_slug(view) != slug:
         return False
     initkwargs = getattr(view, "initkwargs", None) or {}
     return initkwargs.get("resource_type_name", slug) == slug

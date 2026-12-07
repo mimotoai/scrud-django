@@ -29,6 +29,36 @@ logger = logging.getLogger("scrud_django.urls")
 _api_routes: dict[str | None, dict[str, None]] = {}
 _api_routes_lock = threading.Lock()
 
+#: The slugs no type may have: the first path segment of the routes of a
+#: scrud API that are not a type's: the service catalog (``services/``),
+#: scoped-rbac's (``roles/``, ``role-assignments/``, ``user-rbac-policy/``,
+#: and its HSR route ``_hsr/``), the collection documents' (the ninja
+#: front end's ``routers.COLLECTION_ROUTES``) and an API version's own
+#: documents' (``type-documents/``, ``routers.type_documents_router``).
+#: Public as ``scrud_django.ninja.api.RESERVED_SLUGS``; kept here so that
+#: the core refuses them too (a ``TypeDefinition``'s slug).
+RESERVED_SLUGS = frozenset(
+    {
+        "services",
+        "roles",
+        "role-assignments",
+        "user-rbac-policy",
+        "_hsr",
+        "collections-json-schema",
+        "collections-json-ld",
+        "type-documents",
+    }
+)
+
+# The first path segments code-declared routes serve (type slugs, own-model
+# router prefixes, scrud's own routes), by API (its URL namespace, ``None``
+# when it has none).
+_fixed_slugs: dict[str | None, set[str]] = {}
+
+# The APIs that mount a family router (`note_family_api`): their URL
+# namespace (short, as given) and API version label (``None``: unversioned).
+_family_apis: dict[str, str | None] = {}
+
 #: The kinds of a type's API routes: its list (``<slug>-list``) and its
 #: items' (``<slug>-detail``).
 ROUTE_KINDS = ("list", "detail")
@@ -46,6 +76,38 @@ def note_api_routes(slugs: Iterable[str], *, namespace: str | None) -> None:
         noted = _api_routes.setdefault(namespace, {})
         for slug in slugs:
             noted[slug] = None
+
+
+def note_fixed_slugs(api_key: str | None, slugs: Iterable[str]) -> None:
+    """Note the first path segments (`slugs`) a code-declared route of the
+    API `api_key` (its URL namespace) serves: a type's slug, an own-model
+    router's prefix, one of scrud's own routes. A route that serves any
+    first segment (a family router mounted at ``""``) is not noted."""
+    slugs = [slug for slug in slugs if slug]
+    with _api_routes_lock:
+        _fixed_slugs.setdefault(api_key, set()).update(slugs)
+
+
+def note_family_api(api_key: str, label: str | None) -> None:
+    """Note that the API named `api_key` (its URL namespace) mounts a family
+    router, serving the families of the API version `label` (``None``:
+    unversioned)."""
+    with _api_routes_lock:
+        _family_apis[api_key] = label
+
+
+def family_apis() -> tuple[tuple[str, str | None], ...]:
+    """``(namespace, label)`` of each API noted to mount a family router
+    (`note_family_api`), in the order noted."""
+    with _api_routes_lock:
+        return tuple(_family_apis.items())
+
+
+def fixed_slugs() -> frozenset[str]:
+    """The first path segments code-declared routes serve, of every API
+    (`note_fixed_slugs`)."""
+    with _api_routes_lock:
+        return frozenset(slug for noted in _fixed_slugs.values() for slug in noted)
 
 
 def api_namespaces() -> tuple[str | None, ...]:
@@ -484,3 +546,103 @@ def first_absolute_reverse(
         except NoReverseMatch as exc:
             error = exc
     raise error
+
+
+#: The route names of the family router (``scrud_django.ninja.families``),
+#: by kind: a family type's list (reversed with ``type_slug``) and its
+#: items' (with ``type_slug`` and the item's key, ``slug``).
+FAMILY_ROUTES = {"list": "family-list", "detail": "family-detail"}
+
+#: The path parameter of a family route naming its type: what tells a
+#: resolved match is a family route (a code type slugged ``family`` has
+#: routes named as `FAMILY_ROUTES` too).
+FAMILY_TYPE_KWARG = "type_slug"
+
+
+def type_reverse(
+    resource_type,
+    kind: Literal["list", "detail"],
+    *,
+    key=None,
+    request=None,
+    namespace=None,
+) -> str:
+    """The URL of `resource_type`'s API route of `kind` (absolute when given
+    a `request`; ``"detail"``: of its item `key`), as `absolute_reverse`
+    links: in the API serving `request` (else the one `namespace` names),
+    within an API version that version's alone.
+
+    A type code declared (`_code_declared`), or one no family serves, has
+    its own route (``<slug>-<kind>``, `scrud_django.core.types.route_name`:
+    the slug the serving version serves it under), its links exactly those
+    its own route gives (its ``NoReverseMatch`` or ``LookupError``
+    included). A type a family serves (`_family_type`) has the family
+    router's (`FAMILY_ROUTES`, reversed with ``type_slug`` and, for an
+    item, ``slug``), in the same API, never a ``<slug>-<kind>`` route some
+    other view of the project is named; ``NoReverseMatch`` (logged at ERROR
+    on ``scrud_django.urls``) when that API routes none. ``ValueError`` for
+    another `kind`."""
+    from scrud_django.core.types import route_name
+
+    if kind not in ROUTE_KINDS:
+        raise ValueError(f"type_reverse: {kind!r} is not one of {ROUTE_KINDS}.")
+    if _code_declared(resource_type) or not _family_type(resource_type, request):
+        # Its own route, exactly as before families.
+        return absolute_reverse(
+            route_name(resource_type, kind, families=False),
+            args=[key] if kind == "detail" else [],
+            request=request,
+            namespace=namespace,
+        )
+    kwargs = {"type_slug": resource_type.slug}
+    if kind == "detail":
+        kwargs["slug"] = key
+    try:
+        return absolute_reverse(
+            FAMILY_ROUTES[kind], kwargs=kwargs, request=request, namespace=namespace
+        )
+    except NoReverseMatch:
+        logger.error(
+            "The type %r (slug %r) has no route of its own and the API "
+            "serving the request routes no %r: its link cannot be reversed.",
+            resource_type.type_uri,
+            resource_type.slug,
+            FAMILY_ROUTES[kind],
+        )
+        raise
+
+
+def _code_declared(resource_type) -> bool:
+    """Whether code declared `resource_type` (a spec or registration noted
+    its slug, it is a built-in type, or code claimed its IRI): its routes
+    are its own, never a family's. Reads no database."""
+    from scrud_django.core.types import _built_in_slug, type_slugs
+    from scrud_django.registration import code_claimed
+
+    return (
+        resource_type.slug in type_slugs()
+        or _built_in_slug(resource_type.type_uri) is not None
+        or code_claimed(resource_type.type_uri)
+    )
+
+
+def _family_type(resource_type, request) -> bool:
+    """Whether `resource_type` is a type a family serves: the type the
+    family route serving `request` resolved (its ``type_slug``, which
+    carries it), else one whose IRI falls under a family (code families
+    first: they read no database)."""
+    from scrud_django.core.families import (
+        code_family_for,
+        database_guarded,
+        family_for,
+    )
+
+    match = getattr(request, "resolver_match", None)
+    served = getattr(
+        getattr(match, "kwargs", {}).get(FAMILY_TYPE_KWARG), "resource_type", None
+    )
+    if served is not None and served.type_uri == resource_type.type_uri:
+        return True
+    if code_family_for(resource_type.type_uri) is not None:
+        return True
+    return database_guarded(family_for, None, resource_type.type_uri) is not None

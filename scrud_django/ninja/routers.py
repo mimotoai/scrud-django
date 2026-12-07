@@ -25,6 +25,7 @@ from scrud_django.core import urls as core_urls
 from scrud_django.core.bodies import check_body
 from scrud_django.core.collections import collection_context, collection_schema
 from scrud_django.core.errors import precondition_answer
+from scrud_django.core.families import serving_family_type
 from scrud_django.core.types import (
     SAFE_METHODS,
     mark_route,
@@ -158,16 +159,84 @@ def type_router(
     Every operation passes `entry` first. The API varies the route's
     responses on ``Accept`` (`vary_on_accept`) and answers its errors as
     uniform errors are for each request
-    (`scrud_django.ninja.errors.answer_natively_when_off`)."""
-    ctx = api_context(ctx, urls_namespace)
+    (`scrud_django.ninja.errors.answer_natively_when_off`).
+
+    The family router (`scrud_django.ninja.families.family_router`) serves
+    the same operations, from a type it reads from the path
+    (`type_operations`)."""
+    router = types_router()
+    type_operations(
+        router,
+        SpecTypes(spec),
+        api_context(ctx, urls_namespace),
+        list_path="/",
+        item_path="/{slug}/",
+        list_name=f"{spec.slug}-list",
+        item_name=f"{spec.slug}-detail",
+        operation_prefix=spec.slug,
+    )
+    return router
+
+
+def types_router() -> ScrudfulRouter:
+    """A ``ScrudfulRouter`` whose operations pass `entry` first and note the
+    API serving them (`_noting_serving_api`): `type_router`'s, the family
+    router's."""
     router = ScrudfulRouter()
     router.add_decorator(entry, mode="view")
     router.add_decorator(_noting_serving_api, mode="view")
-    slug = spec.slug
-    url_name = f"{slug}-detail"
-    item = _item_operation_options(spec, ctx)
-    list_name = f"{slug}-list"
-    served = _served_methods(spec)
+    return router
+
+
+class SpecTypes:
+    """The type of a `type_router`: `spec`'s, read per request by its slug
+    (`_read_type`); the methods its hooks name (`_served_methods`) and its
+    document media type."""
+
+    def __init__(self, spec: TypeSpec):
+        self.spec = spec
+
+    @property
+    def methods(self) -> frozenset[str]:
+        return _served_methods(self.spec)
+
+    @property
+    def document_media_type(self):
+        return self.spec.document_media_type
+
+    def read(self, request, using):
+        """The type, read on `using` (``None``: the default database)."""
+        return _read_type(self.spec, using)
+
+    def slug(self, request) -> str:
+        """The slug the API serves the type under."""
+        return self.spec.slug
+
+
+def type_operations(
+    router,
+    source,
+    ctx: ApiContext,
+    *,
+    list_path: str,
+    item_path: str,
+    list_name: str,
+    item_name: str,
+    operation_prefix: str,
+    type_slug: bool = False,
+) -> None:
+    """Add `type_router`'s operations to `router`, at `list_path` and
+    `item_path` (whose item key is ``slug``), named `list_name` and
+    `item_name`, their operation ids ``<operation_prefix>_<operation>``,
+    serving the type `source` gives (`SpecTypes`, or the family router's):
+    its ``read(request, using)`` (``request`` ``None``: no request, in
+    describe mode, where it may answer ``None``), its ``slug(request)``, its
+    ``methods`` (those of `ROUTED_METHODS` it serves) and its
+    ``document_media_type``. With `type_slug`, each path has a
+    ``type_slug`` parameter too (the family router's), which each handler
+    takes and leaves to `source`."""
+    item = _item_operation_options(source, ctx)
+    served = source.methods
 
     def operation(methods, path, **kwargs):
         """``router.api_operation`` of those of `methods` the type serves,
@@ -177,100 +246,191 @@ def type_router(
             return lambda handler: handler
         return router.api_operation(methods, path, **kwargs)
 
-    @operation(["GET", "HEAD"], "/", url_name=list_name, operation_id=f"{slug}_list")
-    @described(_collection_entity(spec, ctx))
+    def list_operation(handler):
+        handler = described(_collection_entity(source, ctx))(handler)
+        return operation(
+            ["GET", "HEAD"],
+            list_path,
+            url_name=list_name,
+            operation_id=f"{operation_prefix}_list",
+        )(handler)
+
+    def create_operation(handler):
+        handler = described(_item_entity(source, ctx))(handler)
+        return operation(
+            ["POST"],
+            list_path,
+            url_name=list_name,
+            operation_id=f"{operation_prefix}_create",
+        )(handler)
+
+    def item_operation(methods, name):
+        def decorate(handler):
+            return operation(
+                methods,
+                item_path,
+                url_name=item_name,
+                operation_id=f"{operation_prefix}_{name}",
+            )(scrudful(**item)(handler))
+
+        return decorate
+
+    def list_options_operation(handler):
+        return router.api_operation(
+            ["OPTIONS"], list_path, url_name=list_name, include_in_schema=False
+        )(handler)
+
+    def item_options_operation(handler):
+        return router.api_operation(
+            ["OPTIONS"], item_path, url_name=item_name, include_in_schema=False
+        )(handler)
+
+    # ninja reads each handler's signature for its path parameters: the
+    # family router's take ``type_slug`` too.
+    if type_slug:
+
+        @list_operation
+        def family_list(request, type_slug: str, response: HttpResponse):
+            return _list_resources(request, response, source)
+
+        @create_operation
+        def family_create(request, type_slug: str):
+            return _create(request, source)
+
+        @item_operation(["GET", "HEAD"], "retrieve")
+        def family_retrieve(
+            request, type_slug: str, slug: str, obj, response: HttpResponse
+        ):
+            return _retrieve(request, response, obj, source)
+
+        @item_operation(["PUT"], "replace")
+        def family_replace(
+            request, type_slug: str, slug: str, obj, response: HttpResponse
+        ):
+            return _replace(request, response, obj, source)
+
+        @item_operation(["DELETE"], "destroy")
+        def family_destroy(request, type_slug: str, slug: str, obj):
+            return _destroy(request, obj, source)
+
+        # scrud's own OPTIONS, replacing scrudful's automatic one on each path.
+        @list_options_operation
+        def family_list_options(request, type_slug: str):
+            return _options(request, source, None)
+
+        @item_options_operation
+        def family_item_options(request, type_slug: str, slug: str):
+            return _options(request, source, slug)
+
+        return
+
+    @list_operation
     def list_resources(request, response: HttpResponse):
-        rtype = _resource_type(request, spec)
-        requirement = requirement_for(rtype)
-        queryset = lists.list_queryset(
-            request,
-            rtype,
-            request.GET,
-            requirement=requirement,
-            ignored=lists.ignored_list_parameters(),
-        )
-        page = _requested_page(lambda: lists.requested_page(queryset, request.GET))
-        etag, last_modified = lists.list_validators(
-            request, rtype, queryset, page, requirement
-        )
-        failed = lists.evaluate_list_read_preconditions(
-            request.method,
-            precondition_headers(request),
-            etag=etag,
-            last_modified=last_modified,
-        )
-        if failed is not None:
-            return _precondition_response(request, failed)
-        _set_validators(response, etag, last_modified)
-        return lists.list_body(request, rtype, page)
+        return _list_resources(request, response, source)
 
-    @operation(["POST"], "/", url_name=list_name, operation_id=f"{slug}_create")
-    @described(_item_entity(spec, ctx))
+    @create_operation
     def create(request):
-        rtype = _resource_type(request, spec)
-        requirement = requirement_for(rtype)
-        body = request_json(request)
-        # Inside the entry's transaction (`entry`), which holds a
-        # conditional create's lock until it ends.
-        answer = _requested_page(
-            lambda: writes.create_answer(
-                request,
-                rtype,
-                body,
-                requirement=requirement,
-                using=write_db(),
-                present=_body_present(request),
-                ignored=lists.ignored_list_parameters(),
-                uniform=True,
-            )
-        )
-        if answer.problem is not None:
-            return _problem_response(request, answer.problem)
-        response = _serving_api(request).create_response(
-            request, answer.content, status=answer.status
-        )
-        response["Location"] = answer.location
-        _set_validators(response, answer.etag, answer.last_modified)
-        return response
+        return _create(request, source)
 
-    @operation(
-        ["GET", "HEAD"], "/{slug}/", url_name=url_name, operation_id=f"{slug}_retrieve"
-    )
-    @scrudful(**item)
+    @item_operation(["GET", "HEAD"], "retrieve")
     def retrieve(request, slug: str, obj, response: HttpResponse):
-        _as_document(request, response, spec)
-        return obj.content
+        return _retrieve(request, response, obj, source)
 
-    @operation(["PUT"], "/{slug}/", url_name=url_name, operation_id=f"{slug}_replace")
-    @scrudful(**item)
+    @item_operation(["PUT"], "replace")
     def replace(request, slug: str, obj, response: HttpResponse):
-        # scrudful's item decorator looked `obj` up and evaluated its
-        # preconditions.
-        answer = _item_write(request, spec, obj, request_json(request))
-        setattr(request, WRITTEN_ATTR, answer.written)
-        _as_document(request, response, spec)
-        return answer.content
+        return _replace(request, response, obj, source)
 
-    @operation(
-        ["DELETE"], "/{slug}/", url_name=url_name, operation_id=f"{slug}_destroy"
-    )
-    @scrudful(**item)
+    @item_operation(["DELETE"], "destroy")
     def destroy(request, slug: str, obj):
-        _item_write(request, spec, obj, None)
-        return _no_content()
+        return _destroy(request, obj, source)
 
     # scrud's own OPTIONS, replacing scrudful's automatic one on each path.
-    @router.api_operation(["OPTIONS"], "/", url_name=list_name, include_in_schema=False)
+    @list_options_operation
     def list_options(request):
-        return _options(request, spec, None)
+        return _options(request, source, None)
 
-    @router.api_operation(
-        ["OPTIONS"], "/{slug}/", url_name=url_name, include_in_schema=False
-    )
+    @item_options_operation
     def item_options(request, slug: str):
-        return _options(request, spec, slug)
+        return _options(request, source, slug)
 
-    return router
+
+def _list_resources(request, response, source):
+    """A page of the list of `source`'s type (GET, HEAD)."""
+    rtype = _resource_type(request, source)
+    requirement = requirement_for(rtype)
+    queryset = lists.list_queryset(
+        request,
+        rtype,
+        request.GET,
+        requirement=requirement,
+        ignored=lists.ignored_list_parameters(),
+    )
+    page = _requested_page(lambda: lists.requested_page(queryset, request.GET))
+    etag, last_modified = lists.list_validators(
+        request, rtype, queryset, page, requirement
+    )
+    failed = lists.evaluate_list_read_preconditions(
+        request.method,
+        precondition_headers(request),
+        etag=etag,
+        last_modified=last_modified,
+    )
+    if failed is not None:
+        return _precondition_response(request, failed)
+    _set_validators(response, etag, last_modified)
+    return lists.list_body(request, rtype, page)
+
+
+def _create(request, source):
+    """A create of a resource of `source`'s type (POST)."""
+    rtype = _resource_type(request, source)
+    requirement = requirement_for(rtype)
+    body = request_json(request)
+    # Inside the entry's transaction (`entry`), which holds a
+    # conditional create's lock until it ends.
+    answer = _requested_page(
+        lambda: writes.create_answer(
+            request,
+            rtype,
+            body,
+            requirement=requirement,
+            using=write_db(),
+            present=_body_present(request),
+            ignored=lists.ignored_list_parameters(),
+            uniform=True,
+        )
+    )
+    if answer.problem is not None:
+        return _problem_response(request, answer.problem)
+    response = _serving_api(request).create_response(
+        request, answer.content, status=answer.status
+    )
+    response["Location"] = answer.location
+    _set_validators(response, answer.etag, answer.last_modified)
+    return response
+
+
+def _retrieve(request, response, obj, source):
+    """The item `obj` (GET, HEAD), as its reader gets it (scrudful's item
+    decorator loaded it, `_item_operation_options`)."""
+    _as_document(request, response, source)
+    return obj.content
+
+
+def _replace(request, response, obj, source):
+    """A replace of the item `obj` (PUT)."""
+    # scrudful's item decorator looked `obj` up and evaluated its
+    # preconditions.
+    answer = _item_write(request, source, obj, request_json(request))
+    setattr(request, WRITTEN_ATTR, answer.written)
+    _as_document(request, response, source)
+    return answer.content
+
+
+def _destroy(request, obj, source):
+    """A delete of the item `obj` (DELETE)."""
+    _item_write(request, source, obj, None)
+    return _no_content()
 
 
 #: The methods of a type's routes but OPTIONS (`type_router`).
@@ -284,8 +444,8 @@ def _served_methods(spec) -> frozenset[str]:
     return ROUTED_METHODS if methods is None else ROUTED_METHODS & methods
 
 
-def _options(request, spec, slug):
-    """The answer to an OPTIONS of `spec`'s item `slug` (``None``: its
+def _options(request, source, slug):
+    """The answer to an OPTIONS of `source`'s item `slug` (``None``: its
     list), as the DRF route answers it: a 204 with no content, whose
     ``Allow`` is the core's (``core.resources.allowed_methods_for``) for the
     requester, resolved first as for every other method (`resolve_user`,
@@ -298,7 +458,7 @@ def _options(request, spec, slug):
     if is_preflight(request.method, request.headers.get):
         return _no_content()
     resolve_user(request)
-    rtype = _resource_type(request, spec)
+    rtype = _resource_type(request, source)
     response = _no_content()
     response["Allow"] = ", ".join(
         resources.allowed_methods_for(request, rtype, slug, requirement_for(rtype))
@@ -516,16 +676,20 @@ def _link_namespace(ctx, request):
     return ctx.full_namespace()
 
 
-def _collection_entity(spec, ctx):
-    """The entity of `spec`'s list body: the collection documents' Links
-    (`collections_router`), within the serving API's namespace (`ctx`'s
-    without a request)."""
+def _collection_entity(source, ctx):
+    """The entity of the list body of `source`'s type (`type_operations`):
+    the collection documents' Links (`collections_router`), within the
+    serving API's namespace (`ctx`'s without a request); none for a type
+    `source` names no slug of without a request (the family router's)."""
 
     def link(name):
         def target(request, obj):
+            slug = source.slug(request)
+            if slug is None:
+                return None
             return absolute_reverse(
                 name,
-                args=[spec.slug],
+                args=[slug],
                 request=request,
                 namespace=_link_namespace(ctx, request),
             )
@@ -538,16 +702,12 @@ def _collection_entity(spec, ctx):
     )
 
 
-def _item_entity(spec, ctx):
-    """The entity of a resource of `spec`'s type (a create's answer): its
-    type's schema and JSON-LD context Links."""
+def _item_entity(source, ctx):
+    """The entity of a resource of `source`'s type (a create's answer): its
+    type's schema and JSON-LD context Links (`_item_link_targets`)."""
 
     def targets(request):
-        return resources.item_link_targets(
-            request,
-            _resource_type(request, spec),
-            namespace=_link_namespace(ctx, request),
-        )
+        return _item_link_targets(request, source, ctx)
 
     return Entity(
         schema_link_or_func=lambda request, obj: targets(request)[0],
@@ -621,10 +781,10 @@ def _problem_response(request, problem):
     return response
 
 
-def _item_write(request, spec, obj, body):
-    """The write of the item `obj` of `spec`'s type by `request`'s method
+def _item_write(request, source, obj, body):
+    """The write of the item `obj` of `source`'s type by `request`'s method
     (`scrud_django.core.writes.write_item`), on the write database."""
-    rtype = _resource_type(request, spec)
+    rtype = _resource_type(request, source)
     return writes.write_item(
         request,
         rtype,
@@ -636,11 +796,12 @@ def _item_write(request, spec, obj, body):
     )
 
 
-def _item_operation_options(spec, ctx):
-    """The ``@scrudful`` arguments of `spec`'s item operations."""
+def _item_operation_options(source, ctx):
+    """The ``@scrudful`` arguments of the item operations of `source`'s
+    type (`type_operations`)."""
 
     def before(request, **path_params):
-        rtype = _resource_type(request, spec)
+        rtype = _resource_type(request, source)
         body = None
         if request.method == "PUT" and not access.checks_allow(request):
             body = request_json(request)
@@ -658,7 +819,7 @@ def _item_operation_options(spec, ctx):
         written = getattr(request, WRITTEN_ATTR, None)
         if written is not None:
             return written
-        rtype = _resource_type(request, spec)
+        rtype = _resource_type(request, source)
         allow_copy = access.checks_allow(request)
         body = None
         if request.method == "PUT" and not allow_copy:
@@ -681,11 +842,7 @@ def _item_operation_options(spec, ctx):
         return obj
 
     def targets(request):
-        return resources.item_link_targets(
-            request,
-            _resource_type(request, spec),
-            namespace=_link_namespace(ctx, request),
-        )
+        return _item_link_targets(request, source, ctx)
 
     def schema_link(request, obj):
         return targets(request)[0]
@@ -709,24 +866,26 @@ def _item_operation_options(spec, ctx):
     }
 
 
-def _resource_type(request, spec):
-    """The resource type of `spec` for `request` (read once per request): on
-    `type_db` for an unsafe method, as DRF reads it for a write. `request`
-    is ``None`` when scrudful builds its HTTP Schema Resource: the type is
-    then read on the default database. Serving an API version, the type is
-    read by its IRI (a version may serve it under a slug of its own, not
-    its row's); otherwise by its slug, as before versions."""
+def _resource_type(request, source):
+    """The resource type `source` (a `SpecTypes`, or the family router's)
+    reads for `request` (read once per request): on `type_db` for an
+    unsafe method, as DRF reads it for a write. `request` is ``None`` when
+    scrudful builds its HTTP Schema Resource: the type is then read on the
+    default database (the family router's: none, ``None``)."""
     if request is None:
-        return _read_type(spec, None)
+        return source.read(None, None)
     rtype = getattr(request, TYPE_ATTR, None)
     if rtype is None:
         using = None if request.method in SAFE_METHODS else type_db()
-        rtype = _read_type(spec, using)
+        rtype = source.read(request, using)
         setattr(request, TYPE_ATTR, rtype)
     return rtype
 
 
 def _read_type(spec, using):
+    """The type of `spec`, read on `using`. Serving an API version, by its
+    IRI (a version may serve it under a slug of its own, not its row's);
+    otherwise by its slug, as before versions."""
     if serving_label() is None:
         return get_resource_type_for(spec.slug, using=using)
     return _type_or_404(get_resource_type_for_iri(spec.resource_type_uri, using))
@@ -737,9 +896,17 @@ def _resource_type_of_slug(slug):
     `get_resource_type_for`, which reads a slug the serving API version
     registered by its type's IRI (`get_resource_type_for_iri`), and any
     other only when an unversioned registration names it (a built-in
-    type's, say). ``Http404`` when none is: never the type another version
-    serves under the slug, or stores with it."""
-    return get_resource_type_for(slug)
+    type's, say); else the type a family serves under `slug` in the
+    serving version (`core.families.serving_family_type`). ``Http404``
+    when none is: never the type another version serves under the slug,
+    or stores with it."""
+    try:
+        return get_resource_type_for(slug)
+    except Http404:
+        found = serving_family_type(slug)
+        if found is None:
+            raise
+        return found
 
 
 def _type_or_404(resource_type):
@@ -822,11 +989,12 @@ def _varying_on_accept(view, *, preflights):
     return varied
 
 
-def _as_document(request, response, spec):
-    """Serve `response` as `spec`'s document media type, as DRF's content
-    negotiation selects it (`_as_media_type`, ``DocumentMediaTypeMixin``)."""
-    if spec.document_media_type is not None:
-        _as_media_type(request, response, spec.document_media_type)
+def _as_document(request, response, source):
+    """Serve `response` as the document media type of `source`'s type (a
+    `SpecTypes`'s, or none), as DRF's content negotiation selects it
+    (`_as_media_type`, ``DocumentMediaTypeMixin``)."""
+    if source.document_media_type is not None:
+        _as_media_type(request, response, source.document_media_type)
 
 
 def _as_media_type(request, response, media_type):
@@ -857,3 +1025,17 @@ def _options_denials(request):
         if not access.checks_allow(request):
             raise
         raise PermissionDenied(exc.message) from exc
+
+
+def _item_link_targets(request, source, ctx):
+    """The schema and JSON-LD context Links of a resource of `source`'s
+    type (``core.resources.item_link_targets``), within the serving API's
+    namespace (`ctx`'s without a request); ``(None, None)`` for a type
+    `source` reads none of without a request (the family router's, in
+    scrudful's describe mode)."""
+    rtype = _resource_type(request, source)
+    if rtype is None:
+        return None, None
+    return resources.item_link_targets(
+        request, rtype, namespace=_link_namespace(ctx, request)
+    )

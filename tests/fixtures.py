@@ -550,3 +550,43 @@ def uniform_errors_set(uniform):
     return override_settings(
         SCOPED_RBAC=dict(settings.SCOPED_RBAC, UNIFORM_ERRORS=uniform)
     )
+
+
+def isolate_code_families(monkeypatch):
+    """The families declared in code (`scrud_django.families.type_family`),
+    as they are, for a test declaring its own: what it declares is
+    forgotten after it."""
+    from scrud_django.core import families
+
+    monkeypatch.setattr(families, "_code_families", dict(families._code_families))
+
+
+def store_defined_type(type_uri, slug, schema, context, *, served=None):
+    """The type `type_uri` stored (`registration.store_type`, revision 1,
+    on `type_db`) with the ``TypeDefinition`` resource defining it, as a
+    definition written through the API leaves them (its write hooks not
+    run): only a type with a definition is served by its family (R10).
+    `served` is the definition's ``served`` map (``{"*": "latest"}`` by
+    default). Returns the type's row."""
+    from scrud_django.core.families import SERVED_EVERYWHERE, TYPE_DEFINITION_TYPE_URI
+    from scrud_django.models import Resource
+    from scrud_django.registration import (
+        get_resource_type_for_iri,
+        store_type,
+        type_db,
+    )
+
+    row = store_type(type_uri, slug, 1, schema, context, using=type_db())
+    definition_type = get_resource_type_for_iri(TYPE_DEFINITION_TYPE_URI)
+    content = {
+        "type_uri": type_uri,
+        "slug": slug,
+        "revision": 1,
+        "schema": schema,
+        "context": context,
+        "served": dict(SERVED_EVERYWHERE if served is None else served),
+    }
+    ResourceRegistration.register_instance(
+        Resource(content=content, resource_type=definition_type)
+    )
+    return row

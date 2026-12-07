@@ -183,6 +183,24 @@ README shows, `tests/test_readme_versioned.py`); a URLconf a test imports
 builds and registers its versions process-wide, so a test URLconf takes
 labels of its own unless it is one of those.
 
+`scrud_django/core/families.py` and `scrud_django/ninja/families.py` serve
+types defined at runtime (README "Types defined through the API"; spec
+`docs/superpowers/specs/2026-12-04-type-families-design.md`): a family is a
+prefix of type IRIs, declared in code (`scrud_django.families.type_family`)
+or stored as a `TypeFamily` resource, and a stored `TypeDefinition` creates
+the `ResourceType` row (`registration.store_type`) and documents of a type
+under one (`core/type_definitions.py`, `core/type_families.py`: the write
+hooks of the two built-in types, `families.family_type_specs()`, served by
+every `api()` unless `families=False`, which `based_on` carries). One
+family router per API, mounted last, matches `type_slug` with a fall-through
+path converter (`served_family_type`: a slug no fixed route of the API or the
+UI owns), so code-declared types and own models never change; links of family
+types go through `core.urls.type_reverse`, within the serving version, and
+`registration.code_claimed` / `claimed_iris` keep a definition off an IRI code
+claims (`scrud_django.W012` reports a family stored before the claim). The
+lookups read the database uncached (follow-ups `family-request-cost`,
+`family-write-races`); the DRF router is pending (`family-drf-router`).
+
 `scrud_django/ui/` is the third front end of the core, the htmx UI: plain
 Django views (`scrud_django/ui/pages.py`), routed by `scrud_django.ui.urls`
 (the app includes it last at `/` with no namespace argument; it is
