@@ -2041,9 +2041,9 @@ operation's facts, which scrud supplies through scoped-rbac's
 |---|---|
 | `requester` | `{"iri": ...}`, the requester's IRI, or `null` for an anonymous request. |
 | `action` | The permission's action IRI (`http.GET`, `http.PUT`, ...). |
-| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, a list's request check, or a check made before the resource is looked up. |
+| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, or a list's request check. Unknown in an item's request check, which runs before the item is looked up: a condition reading it is undetermined there, and the object check (then a PUT's workflow and post-save checks) decides. |
 | `proposed` | What the operation writes, as it is in the context evaluated. `null` for a read, a list, a delete. |
-| `prior_states` | The names of the states `stored` is in under the context's workflow policy: a list, `[]` with no `stored` or no policy. |
+| `prior_states` | The names of the states `stored` is in under the context's workflow policy: a list, `[]` with no `stored` or no policy. Unknown where `stored` is. |
 | `transition` | The transition the workflow check is authorizing; `null` outside it. |
 
 The facts describe the operation, not the check: every check of one write,

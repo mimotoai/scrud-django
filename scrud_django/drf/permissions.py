@@ -57,6 +57,7 @@ from scrud_django.core.authz import (  # noqa: F401
     resource_contexts,
     with_context,
 )
+from scrud_django.core.facts import before_the_lookup
 from scrud_django.core.requirements import DEFERRING_ITEM_METHODS
 from scrud_django.mixins.resource_mixin import rbac_contexts_of  # noqa: F401
 
@@ -115,7 +116,7 @@ class ItemRequestDefers(IsAuthorized):
     route (`defers_item_request`: a GET, HEAD, PUT, PATCH or DELETE of the
     ``retrieve``, ``update``, ``partial_update`` or ``destroy`` action)
     passes an undetermined decision, as ``IsAuthorized`` passes a list's: a
-    grant conditioned on ``stored`` (``null`` before the lookup), or on a
+    grant conditioned on ``stored`` (unknown before the lookup), or on a
     field the request carries no body for, is decided by the checks that
     follow, every one of which must allow: the object check
     (``get_object()``, which reads ``stored``), and for a PUT the workflow
@@ -140,7 +141,10 @@ class ItemRequestDefers(IsAuthorized):
     ``IsAuthorized.has_permission`` checks it (its body's contexts for a PUT;
     a copy, which `tests.test_upstream_drift` pins: follow-up
     ``item-write-deferral-hook``), first deciding
-    (``list_request=False``), then, refused, with ``list_request=True``."""
+    (``list_request=False``), then, refused, with ``list_request=True``,
+    both before the lookup (`scrud_django.core.facts.before_the_lookup`:
+    ``stored`` and ``prior_states`` unknown, so a condition reading them is
+    undetermined)."""
 
     def has_permission(self, request, view):
         if not (
@@ -180,12 +184,16 @@ class ItemRequestDefers(IsAuthorized):
             )
 
         try:
-            try:
-                authorize(False)
-            except access.AccessDenied:
-                # Refused or undetermined: passing now, it was undetermined.
-                authorize(True)
-                owe_object_check(request)
+            # Before the lookup: a condition reading ``stored`` or
+            # ``prior_states`` is undetermined (`before_the_lookup`).
+            with before_the_lookup(request):
+                try:
+                    authorize(False)
+                except access.AccessDenied:
+                    # Refused or undetermined: passing now, it was
+                    # undetermined.
+                    authorize(True)
+                    owe_object_check(request)
         except access.AccessDenied as exc:
             refusal = exc  # `exc` is unbound when the except clause ends.
             access.record_reasons(request, lambda: refusal.reasons)

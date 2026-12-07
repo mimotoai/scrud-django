@@ -19,7 +19,7 @@ route (`readable_by_grants`, `readable_by_object_checks`).
 
 import copy
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol
@@ -39,6 +39,7 @@ from scrud_django.core.authz import (
     may_act_in_context,
     resource_contexts,
 )
+from scrud_django.core.facts import before_the_lookup
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import ResourceRemoval
 
@@ -66,7 +67,7 @@ _ITEM_REQUEST: ContextVar[bool] = ContextVar("scrud_item_request", default=False
 def checking_item_request():
     """While the block runs, a `GrantsLeaf`'s request check of a
     `DEFERRING_ITEM_METHODS` request passes an undetermined decision (a
-    condition reading ``stored``, ``null`` before the lookup, or a field the
+    condition reading ``stored``, unknown before the lookup, or a field the
     request carries no body for), as scoped-rbac passes a list's
     (``access.authorize_request(list_request=True)``). Run it only around a
     request check that the item's object check follows, failing closed
@@ -447,7 +448,10 @@ class GrantsLeaf:
         is raised. A method the route does not serve is its caller's 405.
 
         On an item's route (`checking_item_request`), an undetermined
-        decision passes (`defers_undetermined`): the object check decides."""
+        decision passes (`defers_undetermined`): the object check decides.
+        There the check runs before the lookup
+        (`scrud_django.core.facts.before_the_lookup`): a condition reading
+        ``stored`` or ``prior_states`` is undetermined, and deferred."""
         if request.method == "OPTIONS":
             return True
         if request.method in ("PUT", "POST") and not access.checks_allow(request):
@@ -464,15 +468,17 @@ class GrantsLeaf:
             resource = None
             rbac_contexts = [SOME_CONTEXT]
             written = False
+        defers = defers_undetermined(request)
         try:
-            access.authorize_request(
-                request,
-                self._permission(request),
-                rbac_contexts,
-                resource,
-                list_request=defers_undetermined(request),
-                written=written,
-            )
+            with before_the_lookup(request) if defers else nullcontext():
+                access.authorize_request(
+                    request,
+                    self._permission(request),
+                    rbac_contexts,
+                    resource,
+                    list_request=defers,
+                    written=written,
+                )
         except access.AccessDenied:
             return False
         return True

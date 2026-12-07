@@ -216,16 +216,12 @@ def test_changed_in_a_cel_grant(front_end):
 
 
 @pytest.mark.django_db
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "An item PUT's request check reads stored null before the lookup, "
-        "where changed(null, proposed, keys) is true for a key the body "
-        "has: the plain grant is DENIED there, not deferred (Task 4 report)."
-    ),
-)
-def test_changed_in_a_plain_cel_grant(front_end):
-    """The plan's plain form: ``!changed(stored, proposed, ['a'])``."""
+def test_changed_in_a_plain_cel_grant(front_end, caplog):
+    """The plain form, ``!changed(stored, proposed, ['a'])``: an item PUT's
+    request check runs before the lookup, where ``stored`` is unknown (left
+    out: the condition is undetermined there, not decided by a ``null``
+    ``stored``), and defers it to the object and post-save checks, which
+    read ``stored``. Nothing is logged at WARNING or above for it."""
     user = user_with(
         (
             {
@@ -241,9 +237,68 @@ def test_changed_in_a_plain_cel_grant(front_end):
     item = ResourceRegistration.register(
         {"name": "p", "display_name": "P", "rbac_context": "q"}, "partner-profiles"
     )
+    client = client_for(user)
     alone = {"name": "p", "display_name": "P", "slug": "p", "rbac_context": "q"}
-    response = put(client_for(user), front_end, item, alone, "partner-profiles-detail")
+    with caplog.at_level("WARNING"):
+        response = put(client, front_end, item, alone, "partner-profiles-detail")
     assert response.status_code == 200, response.content
+    assert content_of(item) == alone
+    assert [r for r in caplog.records if r.levelno >= 30] == []
+    renamed = dict(alone, display_name="Q")
+    response = put(client, front_end, item, renamed, "partner-profiles-detail")
+    assert response.status_code == 403, response.content
+    assert content_of(item) == alone
+
+
+ASSIGNEE_DELETES_WHILE_FILLING = (
+    '"filling" in prior_states && stored.assignees.filling == requester.iri'
+)
+
+
+@pytest.mark.django_db
+def test_only_the_assignee_deletes_while_filling(front_end):
+    """The spec's rule on another method: ``http.DELETE`` conditioned on
+    ``"filling" in prior_states && stored.assignees.filling ==
+    requester.iri``. Before the lookup ``prior_states`` is unknown, not
+    ``[]``, so the item request check defers it (``false && ...`` would
+    deny there): the object check decides."""
+
+    def deleter():
+        return user_with(
+            (
+                {
+                    "http.GET": [TODO],
+                    "http.DELETE": {
+                        TODO: {"condition": ASSIGNEE_DELETES_WHILE_FILLING}
+                    },
+                },
+                "org",
+            )
+        )
+
+    assignee, other = deleter(), deleter()
+
+    def delete(user, resource):
+        return client_for(user).delete(
+            api_url(front_end, "todos-detail", args=[resource.pk]),
+            HTTP_IF_MATCH="*",
+        )
+
+    filling = checklist(front_end, assignee)
+    submitted = ResourceRegistration.register(
+        dict(filling.content, step="submitted"), "todos"
+    )
+    # A reader refused: 403, not hidden.
+    response = delete(other, filling)
+    assert response.status_code == 403, response.content
+    assert Resource.objects.filter(pk=filling.pk).exists()
+    # Not while submitted, even for its assignee.
+    response = delete(assignee, submitted)
+    assert response.status_code == 403, response.content
+    assert Resource.objects.filter(pk=submitted.pk).exists()
+    response = delete(assignee, filling)
+    assert response.status_code == 204, response.content
+    assert not Resource.objects.filter(pk=filling.pk).exists()
 
 
 # when

@@ -7,13 +7,14 @@ scoped-rbac's ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook: `request_fields`.
 ``action``                The permission's action IRI (``http.PUT``, ...).
 ``stored``                The content before the operation, as it is in the
                           context evaluated; ``null`` for a create, a move
-                          into the context, a list's request check, or a
-                          check made before the resource is looked up.
+                          into the context, or a list's request check;
+                          `UNKNOWN` in an item's request check before the
+                          lookup (`before_the_lookup`).
 ``proposed``              What the operation writes, as it is in the context
                           evaluated; ``null`` for a read, a list, a delete.
 ``prior_states``          The states of the context's workflow policy
                           ``stored`` is in; ``[]`` with no ``stored`` or no
-                          policy.
+                          policy; `UNKNOWN` where ``stored`` is.
 ``transition``            The transition the workflow check is authorizing
                           (`scrud_django.core.authz.current_transition`).
 ========================  ==================================================
@@ -48,6 +49,16 @@ another request's write is never masked):
   POST's as a create of it, ``stored`` null and ``proposed`` it.
 - `checking_operation`, a check of an operation scrud makes on the
   request's behalf (a push's write of each item): that operation's facts.
+
+An item route's request check that defers what it cannot decide
+(`before_the_lookup`: inside ``core.requirements.checking_item_request``,
+and DRF's ``ItemRequestDefers``) runs before the item is looked up: it
+reads ``stored`` and ``prior_states`` as `UNKNOWN`, a value CEL cannot read,
+so a condition reading either is undetermined there (an evaluation error)
+and deferred to the object, workflow and post-save checks, which know them.
+A condition that does not read them decides as anywhere else (``x ||
+stored.y`` with a true ``x`` allows; ``false && stored.y`` denies). Its
+other facts are as the marks below give them.
 
 Any other check of ``http.POST``, ``http.PUT`` or ``http.PATCH`` (or of
 another action), during a request that may carry a body (a POST, PUT or
@@ -97,6 +108,28 @@ _WORKFLOW_POLICIES_ATTR = "_scrud_workflow_policies"
 _THE_WRITES = "the write's checks"
 _STORED = "a stored resource"
 _UNSTORED = "content that is not stored"
+_BEFORE_LOOKUP = "an item's request check, before the lookup"
+
+
+class _Unknown:
+    """The type of `UNKNOWN`."""
+
+    __slots__ = ()
+
+    def __repr__(self):
+        return "UNKNOWN"
+
+    def __reduce__(self):
+        return "UNKNOWN"
+
+
+#: What ``stored`` and ``prior_states`` are in an item's request check made
+#: before the lookup (`before_the_lookup`): not a CEL value, so a condition
+#: reading either is an evaluation error there (undetermined), while one
+#: that does not read them is evaluated as usual. A field the hook leaves
+#: out would not do: the resource's own field of that name (a body's) would
+#: show through.
+UNKNOWN = _Unknown()
 
 #: The actions whose checks are of stored resources (`_stored_and_proposed`).
 _READ_ACTIONS = frozenset({"http.GET", "http.HEAD"})
@@ -295,6 +328,16 @@ def checking_operation(
     return _marked(request, facts)
 
 
+def before_the_lookup(request):
+    """The block in which an item route's request check of `request` runs
+    before the item is looked up, deferring what it cannot decide
+    (``core.requirements.GrantsLeaf.has_permission`` inside
+    ``checking_item_request``, DRF's ``ItemRequestDefers``): ``stored`` and
+    ``prior_states`` are `UNKNOWN` there, unless a block inside it marks
+    its checks otherwise."""
+    return _marked(request, _BEFORE_LOOKUP)
+
+
 @contextmanager
 def write_scope(request) -> Iterator[None]:
     """The block in which `request`'s write is handled: the facts it
@@ -370,7 +413,13 @@ def _stored_and_proposed(request, permission, context, resource):
     module)."""
     named = _is_context_name(context)
     record = _record_of(request, create=False)
-    marks = record.marks if record is not None else []
+    # `before_the_lookup` changes only `stored` (`request_fields`): the
+    # other marks decide as without it.
+    marks = (
+        [m for m in record.marks if m is not _BEFORE_LOOKUP]
+        if record is not None
+        else []
+    )
     if _UNSTORED in marks:
         return None, None
     if permission.action in _READ_ACTIONS:
@@ -457,11 +506,23 @@ def request_fields(request, *, permission, context, resource) -> dict:
     )
     stored, proposed = _stored_and_proposed(request, permission, context, resource)
     fields["action"] = permission.action
-    fields["stored"] = stored
     fields["proposed"] = proposed
-    fields["prior_states"] = _prior_states(request, permission, context, stored)
+    if _innermost_mark(request) is _BEFORE_LOOKUP:
+        fields["stored"] = UNKNOWN
+        fields["prior_states"] = UNKNOWN
+    else:
+        fields["stored"] = stored
+        fields["prior_states"] = _prior_states(request, permission, context, stored)
     fields["transition"] = current_transition()
     return fields
+
+
+def _innermost_mark(request):
+    """The innermost mark on `request`'s record, ``None`` without one."""
+    record = _record_of(request, create=False)
+    if record is None or not record.marks:
+        return None
+    return record.marks[-1]
 
 
 request_fields.extends = True

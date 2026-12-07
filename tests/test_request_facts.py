@@ -787,3 +787,52 @@ def test_a_conditional_create_reads_its_lists_rows_as_stored(front_end):
         HTTP_IF_MATCH=listed["ETag"],
     )
     assert response.status_code == 201, response.content
+
+
+@pytest.mark.django_db
+def test_stored_is_unknown_in_an_item_request_check_before_the_lookup(rf):
+    """In an item route's deferring request check (`facts.before_the_lookup`)
+    ``stored`` and ``prior_states`` are `facts.UNKNOWN`: a condition reading
+    either is undetermined (deferred), not decided by a ``null`` ``stored``
+    or ``[]``; one that does not read them decides as usual. The other facts
+    are as without the mark, and a body still sets none."""
+    from scoped_rbac.cel import compile_expression, evaluate
+
+    user = user_with(({"http.PUT": {TODO: cel('"done" in prior_states')}}, "q"))
+    request = rf.put("/")
+    request.user = user
+    body = dict(A_TODO, stored={"forged": True}, prior_states=["done"])
+    facts.record_write(request, proposed=body)
+    permission = Permission("http.PUT", TODO)
+    with facts.the_writes_checks(request):
+        outside = facts.request_fields(
+            request, permission=permission, context="q", resource=body
+        )
+        with facts.before_the_lookup(request):
+            fields = facts.request_fields(
+                request, permission=permission, context="q", resource=body
+            )
+            # A check of a stored resource inside it reads it as stored.
+            with facts.reading_stored(request):
+                read = facts.request_fields(
+                    request,
+                    permission=Permission("http.GET", TODO),
+                    context="q",
+                    resource=A_TODO,
+                )
+    assert outside["stored"] is None and outside["prior_states"] == []
+    assert fields["stored"] is facts.UNKNOWN
+    assert fields["prior_states"] is facts.UNKNOWN
+    for name in ("requester", "action", "proposed", "transition"):
+        assert fields[name] == outside[name], name
+    assert read["stored"] == A_TODO
+    data = {**body, **fields}
+    for expression, decision in (
+        ("stored == null", None),
+        ('"done" in prior_states', None),
+        ("!changed(stored, proposed, ['title'])", None),
+        ("true || stored.owner == requester.iri", True),
+        ("false && stored.owner == requester.iri", False),
+        ('action == "http.PUT"', True),
+    ):
+        assert evaluate(compile_expression(expression), data) is decision, expression

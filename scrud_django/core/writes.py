@@ -478,7 +478,7 @@ def validate_write(
         )
     requirement = Requirement.of(requirement, caller="validate_write")
     # An update's object check follows, below: what its request check cannot
-    # decide yet (``stored`` is null there), it defers to it.
+    # decide yet (``stored`` is unknown there), it defers to it.
     with checking_item_request() if stored is not None else nullcontext():
         check_request(
             request, resource_type, requirement, list_route=stored is None, body=body
