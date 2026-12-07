@@ -1739,13 +1739,14 @@ def code_claimed(type_iri: str) -> bool:
 # The schema hooks of the types ``ResourceTypeRegistration`` was constructed
 # with (by IRI), as ``(schema_func, schema_resource)``: types registered
 # without a `TypeSpec` claim nothing (`_REPRESENTATIONS`), so
-# `code_declared_schemas` finds them here.
+# `code_declared_schemas` finds them here. Guarded by `_REPRESENTATIONS_LOCK`.
 _CODE_SCHEMAS: dict[str, tuple] = {}
 
 
 def _note_code_schema(iri, schema_func, schema_resource) -> None:
     if schema_func is not None or schema_resource is not None:
-        _CODE_SCHEMAS[iri] = (schema_func, schema_resource)
+        with _REPRESENTATIONS_LOCK:
+            _CODE_SCHEMAS[iri] = (schema_func, schema_resource)
 
 
 def code_declared_schemas() -> dict[str, dict]:

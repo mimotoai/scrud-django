@@ -39,9 +39,11 @@ def claim(iri, schema, label):
 
 
 def w013():
+    """The W013 warnings about this module's own types (IRIs under `BASE`):
+    a type another module registered is none of these tests' business."""
     found = scrud_checks.check_reserved_fact_names(None)
     assert {warning.id for warning in found} <= {"scrud_django.W013"}, found
-    return found
+    return [w for w in found if isinstance(w.obj, str) and w.obj.startswith(BASE)]
 
 
 @pytest.mark.django_db
