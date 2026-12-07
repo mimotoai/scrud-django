@@ -3210,6 +3210,62 @@ earlier do not share its marks. Test: copy the request before `record_write`
 and check on the copy inside the write; it reads null facts where the
 write's own checks read the record.
 
+<a id="refusal-reasons-to-non-readers"></a>
+## refusal-reasons-to-non-readers: routes outside scrud's own send a refusal's reasons to non-readers
+
+A refusal carries its `reasons` (the messages of the requester's conditions
+that refused it, #60) only to a requester who may read the item, on scrud's
+routes: the resource routes (`core.resources.item_refusal`, DRF's
+`refusal_shows_reasons`), the UI's item pages and the studio's answers,
+`GenericViewMixin` views and `ModelWorkflow`'s own-model writes
+(`covered(item=True)` hooks, `write`, `delete`). Routes scrud does not
+wrap still send them to anyone they refuse, a non-reader included, on both
+front ends alike (not a regression: they did so before #60):
+
+- an app's own ninja routes whose scoped-rbac `rbac_load` or `item_check`
+  hooks are not wrapped in `ModelWorkflow.covered`;
+- scoped-rbac's `crud_router`;
+- scoped-rbac's Role and RoleAssignment routes (`roles/`,
+  `role-assignments/`), on DRF and on ninja.
+
+A PUT refused at the request check, before the lookup, by a condition with
+a message tells a writer who may not read the row that message. Test:
+`tests/test_refusal_reasons.py::test_scoped_rbacs_role_routes_tell_non_readers_nothing`
+(strict xfail): a writer in context "a" without `http.GET` on roles PUTs a
+role there; both front ends answer 403 with the message in `reasons`, and
+should answer without it.
+
+<a id="refusal-record-accessor"></a>
+## refusal-record-accessor: scrud reads scoped-rbac's record of reasons through a private function
+
+`scrud_django.core.refusals.record_kept` (the list and readability filters'
+`core.requirements.meets_object_checks`) saves the record of reasons a
+request holds (`access.record_reasons`) and restores it once the filter's
+checks end. It needs the record as scoped-rbac holds it, deferred reasons
+(a function) not yet computed. scoped-rbac 0.13 has no public reader of
+that: `access.recorded_reasons` computes deferred reasons when it reads
+them. So scrud reads the private `access._recorded`, pinned by
+`tests/test_upstream_drift.py::test_scoped_rbacs_recorded_is_what_record_kept_saves_and_restores`.
+Should `_recorded` go, `record_kept` falls back to `recorded_reasons`,
+which computes the deferred reasons at the filter's start: outside the
+block of the facts their conditions read (`core.facts`), so they can name
+conditions that did not refuse, or miss one that did. Fix upstream: a
+public reader of the record as held (or `record_reasons` / a context
+manager that saves and restores it); then use it here and drop the pin.
+
+<a id="stored-definitions-with-reserved-names"></a>
+## stored-definitions-with-reserved-names: a `TypeDefinition` stored before the reserved fact names declares one
+
+Writes of a `TypeDefinition` whose schema has a top-level property named like
+a fact (`requester`, `action`, `stored`, `proposed`, `prior_states`,
+`transition`) are refused (400), and `scrud_django.W013` warns of code types
+that declare one, but a definition stored before that release is neither
+refused nor reported: grant conditions read the fact in place of its field.
+Suggested fix: a database check over the stored definitions' schemas (as
+`check_stored_workflow_policies` does for policies), warning per type and
+property. Test: store such a definition directly, run `manage.py check
+--database default`, and expect a warning naming it.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
