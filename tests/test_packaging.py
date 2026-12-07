@@ -7,7 +7,7 @@ PYPROJECT = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read
 PROJECT = PYPROJECT["project"]
 
 DRF_EXTRA = [
-    "django-scoped-rbac[drf]>=0.12.1,<0.13",
+    "django-scoped-rbac[drf]>=0.12.1,<0.14",
     "scrudful[drf]>=0.10.1,<0.11",
     "djangorestframework>=3.15",
     "django-filter>=25.1",
@@ -19,7 +19,7 @@ def test_base_install_is_ninja_without_drf():
         [
             "django>=5.2,<6.0",
             "django-ninja>=1.7.0,<1.7.4",
-            "django-scoped-rbac[ninja]>=0.12.1,<0.13",
+            "django-scoped-rbac[ninja]>=0.12.1,<0.14",
             "scrudful[ninja]>=0.10.1,<0.11",
             "django-reversion>=5.1",
             "jsonpath-ng>=1.6",

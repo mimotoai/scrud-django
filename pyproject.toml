@@ -12,7 +12,7 @@ dependencies = [
     # scrud_django.ninja patches NinjaAPI._get_urls, a private name: pin ninja
     # here rather than rely on scoped-rbac's and scrudful's pins.
     "django-ninja>=1.7.0,<1.7.4",
-    "django-scoped-rbac[ninja]>=0.12.1,<0.13",
+    "django-scoped-rbac[ninja]>=0.12.1,<0.14",
     "scrudful[ninja]>=0.10.1,<0.11",
     "django-reversion>=5.1",
     "jsonpath-ng>=1.6",
@@ -23,7 +23,7 @@ dependencies = [
 search = ["django-haystack>=3.3", "whoosh-reloaded>=2.7.5"]
 ui = ["jinja2>=3.1,<4"]
 drf = [
-    "django-scoped-rbac[drf]>=0.12.1,<0.13",
+    "django-scoped-rbac[drf]>=0.12.1,<0.14",
     "scrudful[drf]>=0.10.1,<0.11",
     "djangorestframework>=3.15",
     "django-filter>=25.1",
@@ -64,6 +64,11 @@ build-backend = "uv_build"
 
 [tool.uv]
 default-groups = ["dev"]
+
+# TEMPORARY (#60): develop against the local scoped-rbac request-fields branch.
+# Task 7 replaces this with a released version.
+[tool.uv.sources]
+django-scoped-rbac = { path = "../django-scoped-rbac-requester-fields", editable = true }
 
 [tool.uv.build-backend]
 module-root = ""
