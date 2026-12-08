@@ -286,11 +286,13 @@ def _read_router(
         model, iri, queryset=queryset, post_save_checked=workflow is not None
     )
     if workflow is not None:
-        load = workflow.covered(load, item=True)
+        load = workflow.covered(load, item=True, queryset=queryset)
     before = item_check(iri, load=load)["before"]
     item_hooks = {
         "load": load,
-        "before": before if workflow is None else workflow.covered(before, item=True),
+        "before": before
+        if workflow is None
+        else workflow.covered(before, item=True, queryset=queryset),
     }
     router = ScrudfulRouter()
 

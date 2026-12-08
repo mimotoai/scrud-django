@@ -1,11 +1,12 @@
 import functools
 import inspect
+import logging
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 
 from django.core.exceptions import FieldError, ImproperlyConfigured, ValidationError
 from django.db import DEFAULT_DB_ALIAS, router
-from django.db.models import Max
+from django.db.models import Max, Model
 from django.http import Http404
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, PermissionDenied
@@ -25,6 +26,7 @@ from scrudful.rest_framework import ScrudfulViewFunc
 
 from scrud_django.core import resources as core_resources
 from scrud_django.core import writes as core_writes
+from scrud_django.core.authz import refusal_reasons_in_context, resource_contexts
 from scrud_django.core.bodies import (
     MARIADB_MAX_BODY_DEPTH,  # noqa: F401
     MAX_BODY_DEPTH,  # noqa: F401
@@ -37,6 +39,13 @@ from scrud_django.core.bodies import (
     max_body_depth,  # noqa: F401
 )
 from scrud_django.core.bodies import check_body as core_check_body
+from scrud_django.core.facts import (
+    after_the_lookup,
+    reading_stored,
+    record_write,
+    write_scope,
+    writing_stored,
+)
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     LIST_PRECONDITIONS,
     evaluate_list_preconditions,
@@ -69,8 +78,10 @@ from scrud_django.drf.permissions import (
     checks_read_content,
     content_of,
     may_act_in_context,  # noqa: F401  (re-exported)
+    object_check_owed,
     reading_content,
     reads_each_context,
+    settle_object_check,
 )
 from scrud_django.drf.requirements import (
     NotNeutral,
@@ -107,9 +118,32 @@ from scrud_django.workflow import (
     lock_workflow_policy_type,
 )
 
+logger = logging.getLogger(__name__)
+
+
+def _shows_or_withholds(shows) -> bool:
+    """`shows()`, a view's answer to whether a refusal may carry its
+    reasons, else ``False`` when it raises (a database error, an adopter's
+    lookup or readability bug): fail closed, the refusal answered as it is,
+    without its reasons, rather than as a 500. The failure is logged."""
+    try:
+        return bool(shows())
+    except Exception:
+        logger.warning(
+            "Whether a refusal may show its reasons could not be read; "
+            "they are withheld",
+            exc_info=True,
+        )
+        return False
+
+
 # The methods whose lookup, authorization, preconditions, workflow check and
 # write run in one transaction with the row locked (`ResourceViewMixin.dispatch`).
 LOCKED_WRITE_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
+
+# The methods whose body the request check reads, recorded as the write's
+# ``proposed`` (`scrud_django.core.facts`).
+WRITE_FACT_METHODS = frozenset({"POST", "PUT"})
 
 # The methods whose resource type is read on its write database
 # (`ResourceViewMixin.get_resource_type`): the unsafe ones, any POST (one that
@@ -548,10 +582,17 @@ class LockedWriteMixin:
         raise NotImplementedError()
 
     def dispatch(self, request, *args, **kwargs):
+        # The facts a write records for its checks (`core.facts`) are
+        # cleared once the request is answered, its error answer included.
+        with write_scope(request):
+            return self._dispatch(request, *args, **kwargs)
+
+    def _dispatch(self, request, *args, **kwargs):
         # A view instance serves one request: forget what a reused one
         # recorded of its last (`_CREATE_STATE`).
         for name in _CREATE_STATE:
             self.__dict__.pop(name, None)
+        settle_object_check(request)
         if request.method in LOCKED_WRITE_METHODS:
             attribute = "locked_write_db"
         elif self.is_list_post(request) and list_preconditions_to_evaluate(
@@ -559,7 +600,10 @@ class LockedWriteMixin:
         ):
             attribute = "conditional_create_db"
         else:
-            return super().dispatch(request, *args, **kwargs)
+            response = super().dispatch(request, *args, **kwargs)
+            # Raised before the answer is returned.
+            self.refuse_owed_object_check(request, response)
+            return response
         db = self.locked_write_database()
         with core_writes.write_transaction(db) as rollback, ExitStack() as locks:
             setattr(self, attribute, db)
@@ -571,10 +615,14 @@ class LockedWriteMixin:
                 self._scrud_create_locks = None
             if response.status_code >= 400:
                 rollback()
-            elif attribute == "conditional_create_db":
+            else:
                 # Raised inside the transaction: what the handler wrote is
                 # rolled back.
-                if not self.list_preconditions_evaluated():
+                self.refuse_owed_object_check(request, response)
+                if (
+                    attribute == "conditional_create_db"
+                    and not self.list_preconditions_evaluated()
+                ):
                     raise ImproperlyConfigured(
                         f"{type(self).__name__} answered a POST to its list "
                         f"with {response.status_code} without evaluating its "
@@ -588,6 +636,29 @@ class LockedWriteMixin:
                         "@scrudful_viewset (or call it first)."
                     )
         return response
+
+    def refuse_owed_object_check(self, request, response):
+        """Refuse (``ImproperlyConfigured``) `response`, an answer that is no
+        error, when `request`'s request check passed a decision it could not
+        make (``ItemRequestDefers``) and no object check decided it since
+        (`scrud_django.drf.permissions.object_check_owed`): the handler
+        answered (or wrote) without ``get_object()``, what the grants never
+        allowed. An OPTIONS, whose ``Allow`` scrudful checks on copies of
+        the request, is not refused."""
+        if request.method == "OPTIONS" or response.status_code >= 400:
+            return
+        if object_check_owed(request):
+            raise ImproperlyConfigured(
+                f"{type(self).__name__} answered a {request.method} with "
+                f"{response.status_code} without the object check its request "
+                "check deferred to: a grant condition it could not decide "
+                "before the lookup (one reading stored) was passed to the "
+                "object check, which never ran. A retrieve, update or destroy "
+                "of a view serving ItemRequestDefers must look the item up "
+                "with get_object() (or call check_object_permissions) before "
+                "it answers or writes; else set permission_classes = "
+                "[IsAuthorized] on the view, which refuses such a grant."
+            )
 
     def initial(self, request, *args, **kwargs):
         """Refuse a request rewritten from an OPTIONS
@@ -628,6 +699,14 @@ class LockedWriteMixin:
             queryset = queryset.using(self.locked_write_db)
             queryset = queryset.select_for_update()
         return queryset
+
+
+def _view_type_iri(view, request) -> str | None:
+    """The type IRI `view`'s checks name (scoped-rbac's
+    ``view_permission``: ``resource_type_iri_for``), ``None`` for a view
+    that names none (scoped-rbac then refuses it)."""
+    type_iri_for = getattr(view, "resource_type_iri_for", None)
+    return type_iri_for(request) if callable(type_iri_for) else None
 
 
 class ListValidatorsMixin:
@@ -682,8 +761,11 @@ class ListValidatorsMixin:
         view with no requirement (`NotNeutral`: DRF's ``~`` over an
         ``IsAuthorized``) asks its permissions itself."""
         grants = isinstance(self, AccessControlledAPIView)
+        # `obj` is stored: a condition reads it as stored (`reading_stored`),
+        # whatever write the request makes.
         with (
             _not_checking_write(),
+            reading_stored(request),
             checks_read_content(self),
             as_detail_read(self, request) as read,
         ):
@@ -701,7 +783,11 @@ class ListValidatorsMixin:
                 return core_resources._readable_content(
                     read, obj, requirement, grants=grants, permission=permission
                 )
-        with _not_checking_write(), checks_read_content(self):
+        with (
+            _not_checking_write(),
+            reading_stored(request),
+            checks_read_content(self),
+        ):
             if grants:
                 with as_detail_read(self, request) as read:
                     if not readable_by_grants(self, read, obj):
@@ -721,15 +807,62 @@ class ListValidatorsMixin:
         anonymous user) of an object `object_readable` refuses is a 404:
         another answer would reveal that it exists. scoped-rbac's
         ``AccessControlledAPIView.check_object_permissions`` (which reads
-        only the grants) then lets the 404 through."""
-        try:
-            super().check_object_permissions(request, obj)
-            self.check_grants_in_each_context(request, obj)
-            self.check_object_hooks(request, obj)
-        except (PermissionDenied, NotAuthenticated):
-            if not self.object_readable(request, obj):
-                raise Http404 from None
-            raise
+        only the grants) then lets the 404 through.
+
+        A `Resource` (scrudful's ``Allow`` asks it of the object
+        ``get_object()`` returned) is checked as ``get_object()`` checks it:
+        as its content (`object_for_checks`), the permissions reading each
+        context as the resource is there (`checks_read_content`).
+
+        The checks are the write's own (`write_checks`, when the view has
+        it: `ResourceViewMixin`'s), as the core's object check runs inside
+        ``authorizing_write``: during a PUT, the per-context check and the
+        type's object hooks (and the reasons of their refusal) read the
+        write's facts, not the null facts of a check outside it, whatever
+        the order of the view's bases. A view without it (`GenericViewMixin`,
+        an app's own model) checks a stored object: its checks read it as
+        ``stored`` (`reading_stored`, ``proposed`` null), never the null
+        facts of a check outside any block, which a ``stored == null`` grant
+        would pass."""
+        if isinstance(obj, Resource):
+            obj = self.object_for_checks(obj)
+        write_checks = getattr(self, "write_checks", None)
+        with checks_read_content(self):
+            try:
+                with self._object_checks_facts(request, write_checks, obj):
+                    super().check_object_permissions(request, obj)
+                    self.check_grants_in_each_context(request, obj)
+                    self.check_object_hooks(request, obj)
+            except (PermissionDenied, NotAuthenticated):
+                if not self.object_readable(request, obj):
+                    raise Http404 from None
+                raise
+        # What the request check deferred, this one decided
+        # (`scrud_django.drf.permissions.ItemRequestDefers`).
+        settle_object_check(request)
+
+    def _object_checks_facts(self, request, write_checks, obj):
+        """The block of `check_object_permissions`'s checks of `obj`:
+        `write_checks` (`ResourceViewMixin`'s); else, for a PUT or PATCH of
+        a view that names its type, `writing_stored` (a check of the
+        write's action on the view's type and of `obj` reads it as
+        ``stored`` and the body as sent as ``proposed``; any other write
+        check reads null facts); else `reading_stored`."""
+        if callable(write_checks):
+            return write_checks(request)
+        type_iri = _view_type_iri(self, request)
+        if (
+            type_iri is not None
+            and request.method in ("PUT", "PATCH")
+            and not access.checks_allow(request)
+        ):
+            return writing_stored(
+                request,
+                proposed=access.body_mapping(request.data),
+                type_iri=type_iri,
+                pk=getattr(obj, "pk", None) if isinstance(obj, Model) else None,
+            )
+        return reading_stored(request)
 
     def type_hooks(self):
         """The `scrud_django.core.types.HookLeaf` of the hooks registered for
@@ -769,7 +902,17 @@ class ListValidatorsMixin:
             # requirement's grants (`grants_allow`, the core's).
             if all(map(reads_each_context, reading_content(get_rbac_permissions()))):
                 return
-            allowed = grants_allow(self, request, obj, view_permission(request, self))
+            permission = view_permission(request, self)
+            allowed = grants_allow(self, request, obj, permission)
+            if not allowed:
+                # Its reasons, as the core's refusal carries them, read now,
+                # as the grants were (the error answer reads the record).
+                access.record_reasons(
+                    request,
+                    refusal_reasons_in_context(
+                        request, permission, obj, resource_contexts(obj)
+                    ),
+                )
         if not allowed:
             # DRF's own refusal (403, or 401 for the anonymous user).
             self.permission_denied(request)
@@ -1185,6 +1328,12 @@ class ResourceViewMixin(
             read[using] = get_resource_type_for(self.resource_type_name, using=using)
         return read[using]
 
+    def write_type_iris(self, request) -> tuple[str, ...]:
+        """The types a write's checks name (`scrud_django.core.facts`): the
+        view's (``resource_type_iri_for``: its permissions' and post-save
+        check's) and its resource type's (the workflow check's)."""
+        return (self.resource_type_iri_for(request), self.get_resource_type().type_uri)
+
     def get_queryset(self):
         """The type's resources. Inside a locked write (`dispatch`) they are
         read on the write database with their rows locked
@@ -1228,6 +1377,15 @@ class ResourceViewMixin(
         # checked below has no rbac_context attribute for scoped-rbac's
         # check_object_permissions to read.
         core_resources.found_item(self.get_resource_type(), obj)
+        if self.request.method == "PUT" and not access.checks_allow(self.request):
+            # The content before the write, for its object check and every
+            # check after it (`core.facts`).
+            record_write(
+                self.request,
+                stored=content_of(obj),
+                type_iris=self.write_type_iris(self.request),
+                pk=obj.pk,
+            )
         with checks_read_content(self):
             self.check_object_permissions(self.request, self.object_for_checks(obj))
         return obj
@@ -1237,6 +1395,24 @@ class ResourceViewMixin(
         (`scrud_django.drf.permissions.content_of`), the stored ``dict``
         itself."""
         return content_of(obj)
+
+    def refusal_shows_reasons(self, request) -> bool:
+        """Whether a refusal of `request` may carry its ``reasons``, which
+        `scrud_django.drf.exceptions.scrud_exception_handler` asks: on the
+        list route, yes; on an item's, only for an item its requester may
+        read (`scrud_django.core.resources.item_refusal_shows_reasons`, with
+        `object_readable` of its content). A view whose lookup or
+        readability fails to answer tells nothing (`_shows_or_withholds`)."""
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        if lookup_url_kwarg not in self.kwargs:
+            return True
+        return _shows_or_withholds(
+            lambda: core_resources.item_refusal_shows_reasons(
+                self.get_resource_type(),
+                self.kwargs[lookup_url_kwarg],
+                lambda obj: self.object_readable(request, self.object_for_checks(obj)),
+            )
+        )
 
     def get_instance(self, request, slug: str):
         """The resource named by the URL: DRF's ``get_object()``, filtered and
@@ -1532,6 +1708,14 @@ class ResourceViewMixin(
                 request
             ):
                 check_body(request, self)
+                if request.method in WRITE_FACT_METHODS:
+                    # The write's facts, before its first check
+                    # (`core.facts`).
+                    record_write(
+                        request,
+                        proposed=request.data,
+                        type_iris=self.write_type_iris(request),
+                    )
             with self.write_checks(request):
                 super().check_permissions(request)
             self.check_request_hooks(request)
@@ -1737,6 +1921,34 @@ class GenericViewMixin(
                 "there too)."
             )
 
+    def check_permissions(self, request):
+        """DRF's request check, whose PUT or PATCH reads ``proposed`` as the
+        body as sent in a check of the write's own (its action on the
+        view's type, `after_the_lookup` with ``stored`` null: the row is not
+        looked up yet), as ninja's covered routes read it: a grant on what
+        the write writes (``proposed.text == "ok"``) is decided there, and
+        the object check decides again with the row as ``stored``
+        (`ListValidatorsMixin.check_object_permissions`). Any other check
+        during it (another type's, an app's own permission class's) reads
+        null facts, as a check outside any block does. A method the view
+        does not serve, scrudful's body-less copy of an OPTIONS, and a view
+        that names no type are checked as DRF checks them."""
+        type_iri = _view_type_iri(self, request)
+        if (
+            type_iri is not None
+            and request.method in ("PUT", "PATCH")
+            and request.method in self.allowed_methods
+            and not access.checks_allow(request)
+        ):
+            with after_the_lookup(
+                request,
+                stored=None,
+                proposed=access.body_mapping(request.data),
+                type_iri=type_iri,
+            ):
+                return super().check_permissions(request)
+        return super().check_permissions(request)
+
     def filter_queryset(self, queryset):
         """DRF's, inside a locked write (`dispatch`) read on its database (the
         row itself is locked by `lock_object_row`, not through this
@@ -1796,6 +2008,29 @@ class GenericViewMixin(
             return set(rows.select_for_update().values_list("pk", flat=True))
         except (TypeError, ValueError, ValidationError):
             return None
+
+    def refusal_shows_reasons(self, request) -> bool:
+        """Whether a refusal of `request` may carry its ``reasons``, which
+        `scrud_django.drf.exceptions.scrud_exception_handler` asks, as for
+        ``ResourceViewMixin``: on the list route, yes; on an item's, only
+        for an object its requester may read
+        (`scrud_django.core.resources.refusal_shows_reasons_of`: the
+        object of the view's queryset that the URL names, by
+        ``lookup_field``, with `object_readable` of it as the object
+        checks get it). An object the lookup cannot find tells nothing, and
+        neither does a view whose queryset (or readability) fails to answer
+        (fail closed: the refusal is answered as it is, without its reasons,
+        and the failure logged)."""
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        if lookup_url_kwarg not in self.kwargs:
+            return True
+        return _shows_or_withholds(
+            lambda: core_resources.refusal_shows_reasons_of(
+                self.get_queryset(),
+                {self.lookup_field: self.kwargs[lookup_url_kwarg]},
+                lambda obj: self.object_readable(request, self.object_for_checks(obj)),
+            )
+        )
 
     def get_resource_type(self):
         """The view's resource type (``resource_type_name``), read once per

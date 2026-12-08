@@ -1036,7 +1036,14 @@ class WorkflowTransitionError(ScrudException):
     default_code = "workflow_transition_invalid"
     title = "Invalid workflow transition"
 
-    def __init__(self, policy, prior_state, proposed_state, message=None):
+    def __init__(
+        self,
+        policy,
+        prior_state,
+        proposed_state,
+        message=None,
+        reasons: Sequence[str] = (),
+    ):
         """`policy` names the policy: a `StoredPolicyReference` (a stored
         policy), which the body gives as its URL, or a `DefaultPolicyReference`
         (a settings default), which the body gives as
@@ -1044,8 +1051,12 @@ class WorkflowTransitionError(ScrudException):
         error. Any other value is given as it is. No policy the library raises
         an error for is embedded. ``detail`` is `message` (else the title);
         the body's ``detail`` is the policy reference when there is no
-        `message`, as it has always been."""
+        `message`, as it has always been. `reasons` are the messages of the
+        requester's ``scrud_workflow`` conditions that refused the
+        transition (spec 2026-12-06, §4), the body's ``reasons`` when there
+        are any (none: no ``reasons`` member, as before)."""
         super().__init__(message if message is not None else self.title)
+        self.reasons = tuple(reasons)
         self.type = "http://api.openteams.com/http-problem/workflow-transition-invalid"
         self.detail_is_policy = message is None
         self.policy = policy
@@ -1069,13 +1080,16 @@ class WorkflowTransitionError(ScrudException):
         data["prior_state"] = self.prior_state
         data["proposed_state"] = self.proposed_state
         data["message"] = self.message
+        if self.reasons:
+            data["reasons"] = list(self.reasons)
         return data
 
 
 class HiddenWorkflowTransitionError(WorkflowTransitionError):
     """A workflow error under a stored policy the requester may not read: the
-    same status, ``type`` and ``title``, a generic message, and no policy or
-    states."""
+    same status, ``type`` and ``title``, a generic message, and no policy,
+    states or reasons (a reason would tell what the requester may not
+    read)."""
 
     MESSAGE = (
         "The request is not allowed by a workflow policy that applies to this resource."

@@ -132,6 +132,9 @@ SETTINGS: dict[str, Any] = dict(
     SCOPED_RBAC={
         "POLICY_FOR_UNAUTHENTICATED": "tests.rbac_defaults.policy_for_unauthenticated",
         "POLICY_FOR_STAFF": "tests.rbac_defaults.policy_for_staff",
+        # The operation's facts (#60): requester, action, stored, proposed,
+        # prior_states and transition.
+        "REQUEST_FIELDS": "scrud_django.core.facts.request_fields",
     },
     SCRUD_WORKFLOW={
         "DEFAULT_WORKFLOW_POLICIES": "tests.workflow_defaults.workflow_policies",

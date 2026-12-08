@@ -229,6 +229,53 @@ and the receivers logging unchecked saves of governed models) and
 composes with scoped-rbac's ninja blocks). `tests/own_models.py` is the tested
 router the README shows (`tests/test_readme_own_models.py`).
 
+The operation's facts that grant conditions read (#60) live in
+`scrud_django/core/facts.py` (read its docstring): scoped-rbac's
+`SCOPED_RBAC["REQUEST_FIELDS"]` hook `request_fields`, installed as scoped-rbac's
+default when the setting is unset (`ScrudConfig.ready`, `conf.DEFAULTS`); an
+app's hook must declare `extends = True` and call it, or the system check
+`scrud_django.E020` fails (`manage.py check`, `runserver`, `migrate`). A write records `stored` and
+`proposed` on its request (`record_write`, once the body and then the row are
+known; cleared by `write_scope`) and the record lives on the first request
+that created it. Checks are scoped positively by marks: `the_writes_checks`
+(the write's own checks read its record), `reading_stored` and
+`reading_unstored` (a stored resource reads as `stored`; a draft reads null),
+`before_the_lookup` (`stored` and `prior_states` are `UNKNOWN`); any other
+check during a body-carrying request reads null (fail closed), and
+`http.GET`/`http.HEAD` checks always read `stored`. `core/refusals.py` resolves a
+refusal's `reasons` before the block that read the facts ends, and
+`told_to_readers` (ninja) / `record_kept` (filters) keep them from non-readers
+and from leaking between checks. `core/cel_functions.py` registers `changed`.
+An item route's request check defers what it cannot decide
+(`core.requirements.checking_item_request`, DRF `ItemRequestDefers`): the
+object, workflow and post-save checks decide, and DRF marks the object check
+owed, so a view that never runs it raises `ImproperlyConfigured`
+(`refuse_owed_object_check`) rather than allowing. An own model's routes
+(`ModelWorkflow.covered`) ask scoped-rbac's strict request check before the
+lookup (`decided_before_the_lookup`) and decide what it cannot on the row,
+running the hook under `after_the_lookup` (`stored` the row, and its
+`to_cel()` fields over the request check's resource); `write` and `delete`
+leave it to their object check under the lock. A row read as `stored`
+(`_as_read`, `after_the_lookup`) is a governed row's workflow state
+(`core.transitions.governed_state`), any other model instance's
+`to_cel()` or `{}`, never null. A covered item hook's `lookup` must be a
+path parameter of its route (else `ImproperlyConfigured`), a hook that
+loads another row than the covered lookup's raises `ImproperlyConfigured`,
+and a row the covered lookup misses runs the hook under `after_the_lookup`
+with `before_the_lookup` inside it (`stored` `UNKNOWN`: a condition reading
+it refuses, a 404). DRF's `GenericViewMixin` object check runs under
+`reading_stored`, a PUT's or PATCH's under `writing_stored` (the row as
+`stored`, the body as sent as `proposed`), and its request check under
+`after_the_lookup` (`stored` null, `proposed` the body); it stays strict
+(follow-up `own-model-drf-request-check`). Every mark that gives a write's
+facts is scoped positively (`WriteFacts.covers`: the write's action, its
+type, its item): `checking_operation`, `writing_stored`,
+`after_the_lookup` and the record; any other check during a body-carrying
+request (an app's permission class asking of another type) reads null
+facts. scoped-rbac's blocks without `covered`
+still read null facts in a PUT's checks (follow-up
+`own-model-blocks-unmarked-writes`).
+
 ## Commands
 
 Python 3.13 is pinned in `.python-version`; CI covers 3.11-3.13, not 3.14 (the

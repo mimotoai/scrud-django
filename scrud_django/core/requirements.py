@@ -19,6 +19,8 @@ route (`readable_by_grants`, `readable_by_object_checks`).
 
 import copy
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -30,13 +32,16 @@ from scoped_rbac.conf import conditional_list_max_rows
 from scoped_rbac.policy import Permission
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
+from scrud_django.core import refusals
 from scrud_django.core.authz import (
     _every_context,
     _not_checking_write,
     condition_resource,
     may_act_in_context,
+    refusal_reasons_in_context,
     resource_contexts,
 )
+from scrud_django.core.facts import before_the_lookup
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import ResourceRemoval
 
@@ -47,6 +52,92 @@ REFUSALS = (Http404, PermissionDenied)
 # Rows fetched per chunk while candidates are evaluated one by one, as
 # scoped-rbac's ``access._CANDIDATE_CHUNK_SIZE``.
 CANDIDATE_CHUNK_SIZE = 2000
+
+#: The methods of an item's route whose request check passes a decision it
+#: cannot make (`checking_item_request`): each looks the item up and asks
+#: its object check next (a PUT then its workflow and post-save checks),
+#: every one of which must allow. A POST (a create, on the list) and a list
+#: are not among them.
+DEFERRING_ITEM_METHODS = frozenset({"GET", "HEAD", "PUT", "PATCH", "DELETE"})
+
+# Whether the request checks running are those of an item's route, whose
+# object check follows (`checking_item_request`).
+_ITEM_REQUEST: ContextVar[bool] = ContextVar("scrud_item_request", default=False)
+
+
+@contextmanager
+def checking_item_request():
+    """While the block runs, a `GrantsLeaf`'s request check of a
+    `DEFERRING_ITEM_METHODS` request passes an undetermined decision (a
+    condition reading ``stored``, unknown before the lookup, or a field the
+    request carries no body for), as scoped-rbac passes a list's
+    (``access.authorize_request(list_request=True)``). Run it only around a
+    request check that the item's object check follows, failing closed
+    (spec ``2026-12-06-requester-grant-conditions-design``, "Left to the
+    builder": the object check reads ``stored``; a PUT's workflow and
+    post-save checks follow it): the item request checks of
+    `scrud_django.core.resources.load_for_read`, ``validate_write`` of an
+    update and ``item_write_answer`` (`scrud_django.core.writes`), the ninja
+    and UI item routes (which load the item with ``load_for_read`` next),
+    ``Allow``'s of an item, and an ``AnyOf`` option's paired with its object
+    check. `scrud_django.core.resources.check_request` alone does not enter
+    it: a route of your own that asks it and then reads the row without the
+    object check gets a decision, never a deferral."""
+    token = _ITEM_REQUEST.set(True)
+    try:
+        yield
+    finally:
+        _ITEM_REQUEST.reset(token)
+
+
+def decided_before_the_lookup(
+    request,
+    permission: Permission,
+    contexts,
+    resource=None,
+    *,
+    written: bool,
+) -> bool:
+    """scoped-rbac's request check of an item route (``access
+    .authorize_request``, of `permission` in `contexts` for `resource`), made
+    before the item is looked up (`before_the_lookup`: ``stored`` and
+    ``prior_states`` unknown), for a caller that asks it again on the item
+    (``ModelWorkflow``'s own-model checks): ``True`` when the grants allow
+    it there, ``False`` when they cannot decide it (a condition reading
+    ``stored``, say), which the caller must then decide on the item before
+    it acts: its object check, or the request check again inside
+    `scrud_django.core.facts.after_the_lookup`. Refused outright, it raises
+    scoped-rbac's ``AccessDenied`` (or another access error, a reserved
+    context's 400), as the request check does, its reasons read in the
+    block."""
+    with before_the_lookup(request):
+        try:
+            access.authorize_request(
+                request,
+                permission,
+                contexts,
+                resource,
+                list_request=False,
+                written=written,
+            )
+            return True
+        except access.AccessDenied:
+            # Refused or undetermined: passing now, it was undetermined.
+            access.authorize_request(
+                request,
+                permission,
+                contexts,
+                resource,
+                list_request=True,
+                written=written,
+            )
+            return False
+
+
+def defers_undetermined(request) -> bool:
+    """Whether `request`'s request check passes an undetermined decision:
+    inside `checking_item_request`, for a `DEFERRING_ITEM_METHODS` request."""
+    return _ITEM_REQUEST.get() and request.method in DEFERRING_ITEM_METHODS
 
 
 class Leaf(Protocol):
@@ -400,9 +491,16 @@ class GrantsLeaf:
         (`rbac_contexts_of`, the default context ``""`` for none), with
         `body` as the resource; any other request in ``SOME_CONTEXT``. A
         refusal is ``False``; another access error (a reserved context, 400)
-        is raised. A method the route does not serve is its caller's 405."""
+        is raised. A method the route does not serve is its caller's 405.
+
+        On an item's route (`checking_item_request`), an undetermined
+        decision passes (`defers_undetermined`): the object check decides.
+        There the check runs before the lookup
+        (`scrud_django.core.facts.before_the_lookup`): a condition reading
+        ``stored`` or ``prior_states`` is undetermined, and deferred."""
         if request.method == "OPTIONS":
             return True
+        access.record_reasons(request, ())
         if request.method in ("PUT", "POST") and not access.checks_allow(request):
             content = access.contexts_body(body)
             rbac_contexts, resource, written = access.request_contexts(
@@ -417,31 +515,65 @@ class GrantsLeaf:
             resource = None
             rbac_contexts = [SOME_CONTEXT]
             written = False
+        defers = defers_undetermined(request)
         try:
-            access.authorize_request(
-                request,
-                self._permission(request),
-                rbac_contexts,
-                resource,
-                list_request=False,
-                written=written,
-            )
-        except access.AccessDenied:
+            with before_the_lookup(request) if defers else nullcontext():
+                access.authorize_request(
+                    request,
+                    self._permission(request),
+                    rbac_contexts,
+                    resource,
+                    list_request=defers,
+                    written=written,
+                )
+        except access.AccessDenied as exc:
+            # Its reasons, deferred (`access.record_reasons`): read where
+            # the refusal is answered, inside the block of its facts
+            # (`scrud_django.core.refusals`); before the lookup, read as the
+            # block leaves it.
+            refusal = exc
+            access.record_reasons(request, lambda: refusal.reasons)
             return False
         return True
 
     def has_object_permission(self, request, obj):
+        """Whether the grants allow the request on `obj` in one of its
+        contexts (superusers only for none). A refusal records its reasons
+        (`access.record_reasons`, deferred): those of every context."""
+        access.record_reasons(request, ())
         contexts = access.usable_contexts(self.contexts_for(obj))
         if not contexts:
             # Granted by no role: only superusers may act on it.
             return access.may_act_on(request, self._permission(request), obj, [])
-        return any(
+        if any(
             self.has_context_permission(request, obj, context) for context in contexts
+        ):
+            access.record_reasons(request, ())
+            return True
+        permission = self._permission(request)
+        every = _every_context.get()
+        access.record_reasons(
+            request,
+            lambda: refusal_reasons_in_context(
+                request, permission, obj, contexts, every=every
+            ),
         )
+        return False
 
     def has_context_permission(self, request, obj, context):
+        """Whether the grants allow the request on `obj` in `context`, its
+        conditions reading `obj` as it is there. A refusal records its
+        reasons (`access.record_reasons`, deferred)."""
+        access.record_reasons(request, ())
         resource = condition_resource(obj, context, every=_every_context.get())
-        return access.may_act_in(request, self._permission(request), context, resource)
+        permission = self._permission(request)
+        if access.may_act_in(request, permission, context, resource):
+            return True
+        access.record_reasons(
+            request,
+            lambda: access.refusal_reasons(request, permission, [context], resource),
+        )
+        return False
 
 
 def _leaves(entries):
@@ -544,7 +676,11 @@ def meets_object_checks(requirement, request, obj, *, request_checks=False):
     DRF's ``|`` answers an object (``OR.has_object_permission``); a refusal
     a request check raises refuses `obj`, as it refuses DRF's whole ``|``.
     Without (the DRF views' list and readability, as on ``develop``), the
-    object checks alone."""
+    object checks alone.
+
+    A filter, not a refusal: the reasons its checks record of a refused
+    `obj` (``access.record_reasons``) do not outlive it, and the record held
+    before is kept (`scrud_django.core.refusals.record_kept`)."""
 
     def satisfied(option):
         if request_checks and not option_allows_request(option, request):
@@ -560,11 +696,12 @@ def meets_object_checks(requirement, request, obj, *, request_checks=False):
             # Raised for this object, the detail route refuses it alone.
             return False
 
-    try:
-        return all(meets(entry) for entry in Requirement.unchecked(requirement))
-    except REFUSALS:
-        # Raised by a request check: DRF's ``|`` raises it for the object.
-        return False
+    with refusals.record_kept(request):
+        try:
+            return all(meets(entry) for entry in Requirement.unchecked(requirement))
+        except REFUSALS:
+            # Raised by a request check: DRF's ``|`` raises it for the object.
+            return False
 
 
 def _grants_meet(requirement, request, obj, permission_of):

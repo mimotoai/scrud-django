@@ -111,6 +111,43 @@ def test_get_rbac_permissions_decides_whether_each_context_is_asked():
 
 @pytest.mark.django_db
 @test_context
+def test_the_grants_asked_in_each_context_refuse_with_their_reasons():
+    """The grants a viewset asks in each context of the object check (its
+    ``get_rbac_permissions`` adds a leaf with its own
+    ``has_context_permission``) refuse with the messages of the conditions
+    that refused, as the core's ``check_grants_in_each_context`` does: the
+    error answer carries them (#60)."""
+    from scrud_django.drf.exceptions import scrud_exception_handler
+
+    class AddingViewSet(ResourceViewSet):
+        permission_classes = [IsAuthorized]
+
+        def get_rbac_permissions(self):
+            return [*super().get_rbac_permissions(), AllowingIsAuthorized()]
+
+    reverse("json-ld-list")
+    stored = ResourceRegistration.register({"rbac_context": "a", "foo": "y"}, "json-ld")
+    content = stored.content
+    only_x = {"condition": 'foo == "x"', "message": "Only x."}
+    # A reader, whose PUT the grants asked in each context refuse.
+    reader = user_with(({"http.GET": [JSON_LD], "http.PUT": {JSON_LD: only_x}}, "a"))
+
+    view, _ = view_of(AddingViewSet, reader)
+    # A PUT of the item's route: the error answer asks whether its
+    # requester may read it (a reader: the reasons are told).
+    drf = Request(APIRequestFactory().put("/"))
+    drf.user = reader
+    view.request, view.action = drf, "update"
+    view.kwargs = {"slug": str(stored.pk)}
+    with pytest.raises(PermissionDenied) as refused:
+        view.check_grants_in_each_context(drf, content)
+    response = scrud_exception_handler(refused.value, {"view": view, "request": drf})
+    assert response.status_code == 403
+    assert response.data["reasons"] == ["Only x."]
+
+
+@pytest.mark.django_db
+@test_context
 def test_get_rbac_permissions_reading_each_context_keeps_the_detail_answer():
     """The detail route of a viewset whose permission class allows every
     context while its ``get_rbac_permissions`` reads each context: a user

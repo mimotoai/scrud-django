@@ -34,7 +34,13 @@ from scrud_django.ui.embed import (
 from scrud_django.ui.types import UI_COMPONENT_TYPE_URI
 
 from .fixtures import *  # noqa
-from .fixtures import TYPE_URI_TODO_LIST, assign_role, assign_ui_role
+from .fixtures import (
+    TYPE_URI_TODO_LIST,
+    UI_TYPE_URIS,
+    assign_role,
+    assign_ui_role,
+    user_with,
+)
 from .steps import *  # noqa: F403, F401
 from .test_studio_page import setup_branches
 from .test_ui_branch_prefixes import ADMIN, mounted, publish
@@ -924,3 +930,47 @@ def test_embed_authorization_equals_the_page_get(todo_list):
     assert "Groceries" not in notice and 'class="scrud-notice' in notice
     # the page's own refusal notice, word for word
     assert notice_texts(notice) == notice_texts(refusal) != []
+
+
+@pytest.mark.django_db
+@test_context
+def test_a_ui_answer_to_a_write_lists_the_rows_a_stored_condition_allows(todo_list):
+    """The page answering a UI PUT embeds the to-do lists' list as its GET
+    does: each row's GET check reads the row as stored (#60's facts), even
+    during the PUT."""
+    readable = 'stored.title != "secret"'
+    user = user_with(
+        (
+            {
+                "http.GET": [
+                    collection_type_uri_for(TYPE_URI_TODO_LIST),
+                    *UI_TYPE_URIS,
+                ],
+                "http.PUT": [TYPE_URI_TODO_LIST],
+            },
+            "project-a",
+        ),
+        ({"http.GET": {TYPE_URI_TODO_LIST: {"condition": readable}}}, "project-a"),
+        # An item GET's request check, before the lookup, reads no
+        # ``stored``: the grant there is outright, in a context holding no
+        # list (`tests.test_request_facts.ELSEWHERE`).
+        ({"http.GET": [TYPE_URI_TODO_LIST]}, "o"),
+    )
+    make_list("Chores", items=["Sweep"])
+    lists = reverse("todo-lists-list")
+    host('<section class="host">{{ embed("' + lists + '?page=1") }}</section>')
+    Given.http.force_login(user)
+    page = get_page(ui_of(todo_list), scope="host", HTTP_HX_REQUEST="true")
+    assert "Chores" in page
+    When.http.put(
+        ui_of(todo_list),
+        data=json.dumps({**todo_list.content, "title": "Weekend shopping"}),
+        content_type="application/json",
+        HTTP_IF_MATCH=f'"{todo_list.etag}"',
+        HTTP_HX_REQUEST="true",
+        HTTP_SCRUD_UI_SCOPE="host",
+    )
+    Then.http.status_code_is(200)
+    answer = html()
+    assert "Weekend shopping" in answer
+    assert "Chores" in answer

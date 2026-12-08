@@ -1877,3 +1877,74 @@ def check_code_claims_under_families(app_configs, databases=None, **kwargs):
                         )
                     )
     return found
+
+
+def check_request_fields_hook(app_configs, **kwargs):
+    """An Error (``scrud_django.E020``) when scoped-rbac's
+    ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook is not scrud's
+    (``scrud_django.core.facts.request_fields``) nor one marked as extending
+    it (``extends = True``, which ``request_fields`` carries, and which
+    trusts the hook to call scrud's): grant conditions would then read none
+    of the operation's facts (``action``, ``stored``, ``proposed``,
+    ``prior_states``, ``transition``), and a content or body field of one
+    of those names would be read in its place, so a body could set a fact.
+    Left unset, the hook is scrud's (`scrud_django.apps`, which installs it
+    as scoped-rbac's default). A hook that cannot be imported is left to
+    scoped-rbac, which fails on the first condition evaluated."""
+    from scoped_rbac.conf import request_fields_hook
+
+    try:
+        hook = request_fields_hook()
+    except Exception:  # an import error: scoped-rbac's to report
+        return []
+    if getattr(hook, "extends", False) is True:
+        return []
+    return [
+        checks.Error(
+            'SCOPED_RBAC["REQUEST_FIELDS"] is not scrud-django\'s hook nor one '
+            "extending it: grant conditions would read none of the operation's "
+            "facts (action, stored, proposed, prior_states, transition), and a "
+            "resource's or a request body's field of one of those names would be "
+            "read in its place.",
+            hint=(
+                'Leave SCOPED_RBAC["REQUEST_FIELDS"] unset (scrud-django installs '
+                "its hook), set it to "
+                '"scrud_django.core.facts.request_fields", or to a hook of your '
+                "own that calls it, extends what it returns and sets "
+                "extends = True on itself."
+            ),
+            obj=hook,
+            id="scrud_django.E020",
+        )
+    ]
+
+
+def check_reserved_fact_names(app_configs, **kwargs):
+    """A Warning (``scrud_django.W013``) for each type registered by code
+    whose JSON Schema names, among its top-level ``properties``, one of the
+    names of the operation's facts (`scrud_django.core.facts.RESERVED_NAMES`),
+    naming the type IRI and the property: a grant condition reads the fact
+    in its place, never the resource's field. Stored ``TypeDefinition``s
+    are refused at write time instead
+    (`scrud_django.core.type_definitions.prepare_definition_write`)."""
+    from scrud_django.core.facts import RESERVED_NAMES
+    from scrud_django.registration import code_declared_schemas
+
+    found = []
+    for iri, schema in sorted(code_declared_schemas().items()):
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            continue
+        for name in sorted(RESERVED_NAMES.intersection(properties)):
+            found.append(
+                checks.Warning(
+                    f"The type {iri!r} declares the property {name!r}, which "
+                    "is reserved for grant conditions: a condition reads the "
+                    f"operation's fact {name!r} there, never the resource's "
+                    "field.",
+                    hint=f"Rename the property {name!r}.",
+                    obj=iri,
+                    id="scrud_django.W013",
+                )
+            )
+    return found

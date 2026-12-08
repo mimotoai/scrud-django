@@ -42,9 +42,10 @@ only renders.
 """
 
 import copy
+import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -62,14 +63,17 @@ from scrud_django.core.authz import (
     _workflow_decision,
     content_of,
     may_act_in_context,
+    refusal_reasons_in_context,
     request_actor,
 )
 from scrud_django.core.bodies import check_body
 from scrud_django.core.decisions import WorkflowDecision, applying
 from scrud_django.core.errors import precondition_answer
+from scrud_django.core.facts import record_write, write_scope
 from scrud_django.core.requirements import (
     Requirement,
     asks_grants_itself,
+    checking_item_request,
     is_hook,
     requirement_leaves,
 )
@@ -258,6 +262,19 @@ def validate_schema(resource_type, body, *, validators=None) -> None:
     if resource_type.type_uri in JSON_SCHEMA_TYPE_URIS:
         compile_json_schema(body)
     validators.validator_for(resource_type)(body)
+
+
+def _in_write_scope(write):
+    """Run `write` ``(request, ...)`` in `request`'s `write_scope`: the
+    write's facts (`scrud_django.core.facts`) are cleared once it ends,
+    unless a front end's scope holds them longer (its error answer)."""
+
+    @functools.wraps(write)
+    def scoped(request, *args, **kwargs):
+        with write_scope(request):
+            return write(request, *args, **kwargs)
+
+    return scoped
 
 
 def write_hooks(resource_type) -> TypeOptions:
@@ -461,9 +478,21 @@ def validate_write(
             "may read the stored resource."
         )
     requirement = Requirement.of(requirement, caller="validate_write")
-    check_request(
-        request, resource_type, requirement, list_route=stored is None, body=body
-    )
+    # An update's object check follows, below: what its request check cannot
+    # decide yet (``stored`` is unknown there), it defers to it.
+    with checking_item_request() if stored is not None else nullcontext():
+        check_request(
+            request, resource_type, requirement, list_route=stored is None, body=body
+        )
+    if stored is not None:
+        # The content before the write, for every check after this one
+        # (`scrud_django.core.facts`): check_request recorded the body.
+        record_write(
+            request,
+            stored=content_of(stored),
+            type_iris=(resource_type.type_uri, type_iri),
+            pk=stored.pk,
+        )
     # POST is served on the list route only, PUT on the item route only.
     refuse_unserved(
         resource_type, "POST" if stored is None else "PUT", item=stored is not None
@@ -559,20 +588,32 @@ def check_post_save(
     permission = Permission(access.action_iri_for(request.method), type_iri)
     for leaf in requirement_leaves(requirement):
         contexts = access.usable_contexts(leaf.contexts_for(check))
+        access.record_reasons(request, ())
         allowed = leaf.has_object_permission(request, check) and all(
             leaf.has_context_permission(request, check, context) for context in contexts
         )
-        if allowed and not (asks_grants_itself(leaf) or is_hook(leaf)):
+        if not allowed:
+            # The reasons its refusal recorded, read now: in the post-save
+            # check's block (`authorizing_write`), whose facts it read.
+            reasons = access.recorded_reasons(request)
+            access.record_reasons(request, ())
+            raise access.AccessDenied(reasons=reasons)
+        if not (asks_grants_itself(leaf) or is_hook(leaf)):
             # Its own has_context_permission (and its super() call) read
             # the content as stored, or its class is not trusted to ask
             # the grants: they are asked too, each context as the resource
             # is there. Object checks only narrow.
-            allowed = all(
-                may_act_in_context(request, permission, check, [context])
+            refused = [
+                context
                 for context in contexts
-            )
-        if not allowed:
-            raise access.AccessDenied()
+                if not may_act_in_context(request, permission, check, [context])
+            ]
+            if refused:
+                raise access.AccessDenied(
+                    reasons=refusal_reasons_in_context(
+                        request, permission, check, refused
+                    )
+                )
 
 
 def check_every_context_of_policy(
@@ -876,6 +917,7 @@ def _validated(
     return validated[0]
 
 
+@_in_write_scope
 def create(
     request,
     resource_type,
@@ -934,6 +976,7 @@ def create(
     )
 
 
+@_in_write_scope
 def update(
     request,
     resource_type,
@@ -1142,6 +1185,7 @@ def check_write_request(
     check_request(request, resource_type, requirement, list_route=list_route, body=body)
 
 
+@_in_write_scope
 def create_answer(
     request,
     resource_type,
@@ -1220,6 +1264,7 @@ def create_answer(
     )
 
 
+@_in_write_scope
 def item_write_answer(
     request,
     resource_type,
@@ -1264,14 +1309,16 @@ def item_write_answer(
             "request (its checks follow the request's method)."
         )
     if not request_checked:
-        check_write_request(
-            request,
-            resource_type,
-            body,
-            requirement=requirement,
-            list_route=False,
-            present=present,
-        )
+        # load_for_read asks the object check next.
+        with checking_item_request():
+            check_write_request(
+                request,
+                resource_type,
+                body,
+                requirement=requirement,
+                list_route=False,
+                present=present,
+            )
     obj = load_for_read(
         request,
         resource_type,
@@ -1294,6 +1341,7 @@ def item_write_answer(
     )
 
 
+@_in_write_scope
 def write_item(
     request,
     resource_type,

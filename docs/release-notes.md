@@ -1,5 +1,80 @@
 # Change Log
 
+## Unreleased
+
+Grant conditions can read the requester and the operation's facts, and a
+refusal says why (#60). Requires django-scoped-rbac 0.13.1.
+
+### Added
+
+* **Facts in grant conditions.** `requester`, `action`, `stored`, `proposed`,
+  `prior_states` and `transition`, supplied through scoped-rbac's
+  `SCOPED_RBAC["REQUEST_FIELDS"]` hook `scrud_django.core.facts.request_fields`,
+  and the CEL function `changed(stored, proposed, keys)`. scrud installs the
+  hook as scoped-rbac's default when the app is ready, so every install has
+  the facts without setting anything. A `when` always reads scrud's facts,
+  over whatever the configured hook answers.
+* **`scrud_django.E020`**, an Error: `SCOPED_RBAC["REQUEST_FIELDS"]` set to a
+  hook that is not scrud's and does not declare `extends = True` (a hook
+  extending scrud's calls it and sets that attribute). Conditions would read
+  none of the facts, and a body field named like one in its place.
+* **`when` on the `scrud_workflow` operator**: a CEL expression a listed
+  transition must satisfy.
+* **`reasons` on refusals**: 401 and 403 problems, and workflow 400s, carry
+  the messages of the conditions that refused, to a requester who may read
+  the item; the UI lists them.
+* **`scrud_django.W013`** warns of a code-registered type with a top-level
+  property named like a fact.
+
+### Changed
+
+* **A content field named like a fact is shadowed**: `requester`, `action`,
+  `stored`, `proposed`, `prior_states` and `transition` now read the fact in a
+  grant condition, never the field. A `TypeDefinition` whose schema declares
+  one is refused (400, `type-definition-invalid`).
+* **An item route's request check defers what it cannot decide, which
+  widens existing grants.** On scrud's item GET, HEAD, PUT, PATCH and DELETE
+  routes (resource, family and UI item routes, and an app's own models'
+  routes wrapped in `ModelWorkflow.covered` and writes through
+  `ModelWorkflow.write` and `.delete`), every condition the request check
+  cannot decide passes it and is decided by the object check (then a
+  write's workflow and post-save checks; on an own model's covered route,
+  scoped-rbac's request check asked again on the row, reading its
+  `to_cel()` fields): one
+  reading `stored` or `prior_states`, and one reading a content field the
+  request lacks. So a conditional-only `http.GET`, `http.HEAD` or
+  `http.DELETE` grant on a type's content fields, inert on its detail route
+  until now (the body-less request check refused it), takes effect there on
+  upgrade, decided on the stored content; so does a `http.PUT` grant on a
+  field the body leaves out. Review such grants before upgrading. A
+  requester whose grant is conditional on `stored` alone gets a 404 or the
+  item where the request check answered 403. A DRF view override that
+  skips `get_object()` under such a grant now raises `ImproperlyConfigured`
+  (its write rolls back). Inheriting
+  the default permissions gets `ItemRequestDefers`; explicit
+  `permission_classes` keep `IsAuthorized`. `core.resources.check_request`
+  stays strict. An own model's conditional-only grant on a field its
+  `to_cel()` gives (`title != "t"` on a `http.DELETE`) takes effect the
+  same way, where its request check refused it.
+* **A check of an own model's row reads it as `stored`**: a governed row as
+  its workflow state (`state_of`), any other as its `to_cel()`, else `{}`,
+  never `null`, so `stored == null` is false for a stored row. This closes
+  `stored == null || ...` on an own model's DELETE (and GET) and, through
+  `ModelWorkflow` and DRF's `GenericViewMixin` object check, on its PUT,
+  where every holder of such a grant could act on any row. scoped-rbac's
+  blocks used without `ModelWorkflow.covered` still read null facts in a
+  PUT's or PATCH's checks: never use that form there.
+* **DRF's `GenericViewMixin` PUT and PATCH read the body as `proposed`**,
+  in the request check (`stored` null there) and the object check (the
+  row as `stored`), as ninja's covered routes do: `proposed == null` no
+  longer passes such a write, and `proposed.text == "ok"` allows a write of
+  `"ok"` only. Only the write's own checks (its action, on its type, of its
+  row) read its facts: a check an app's permission class makes of another
+  type during it reads them as null. `ModelWorkflow.covered` raises
+  `ImproperlyConfigured` on an item route without its `lookup` path
+  parameter, or whose hook loads another row than that lookup's.
+* **The problem body gains a `reasons` member** on the refusals above.
+
 ## 0.19.0
 
 This release adds API versioning to the ninja front end: several versions

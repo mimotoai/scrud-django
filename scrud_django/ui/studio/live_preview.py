@@ -26,11 +26,13 @@ from django.shortcuts import render
 from django.templatetags.static import static
 from django.utils.safestring import mark_safe
 
+from scrud_django.core.facts import reading_unstored
 from scrud_django.exceptions import (
     UIStudioBranchReadOnlyError,
     UIStudioPreviewInvalidError,
 )
 from scrud_django.ui.branches.effective import (
+    DRAFT_ETAG_PREFIX,
     Draft,
     effective_rows,
     using_drafts,
@@ -231,7 +233,7 @@ def render_live_preview(
         using_selection(selection),
         using_drafts(target.name, drafts),
         rules_memo(),
-        using_mark(_mark(live.mark, readable)),
+        using_mark(_mark(request, live.mark, readable)),
     ):
         frame = render_preview(
             request,
@@ -296,20 +298,29 @@ def _accepted(request, target, drafts, errors) -> list[Draft]:
     return accepted
 
 
-def _mark(mark, readable) -> Mark | None:
+def _mark(request, mark, readable) -> Mark | None:
     """The `Mark` of a request's ``mark``, the stylesheet's branch as the
     selected branch (drafts included) resolves it: the branch of the row it
     shows for the stylesheet's name in that context, ``""`` for the default
     stylesheet. ``None`` (nothing marked) when it shows none, and alike when
     `readable` refuses that row's source, as the inspector hides its rules:
-    a mark tells nothing of a stylesheet its user may not read."""
+    a mark tells nothing of a stylesheet its user may not read. A draft's
+    row (`DRAFT_ETAG_PREFIX`) is not stored: its read check reads null facts
+    (`reading_unstored`, #60), so a grant conditioned on ``stored`` cannot
+    be met by what the draft says."""
     if mark is None:
         return None
     name, target = mark["stylesheet"], mark["applies_to"]
-    for pk, _etag, content in effective_rows(UI_STYLESHEET_TYPE_URI):
+    for pk, etag, content in effective_rows(UI_STYLESHEET_TYPE_URI):
         if _name_of(content) == name and target in _applies_to_contexts(content):
             branch = branch_of(content)
-            if not readable(RuleSource(pk, name, branch, target, content)):
+            source = RuleSource(pk, name, branch, target, content)
+            if str(etag).startswith(DRAFT_ETAG_PREFIX):
+                with reading_unstored(request):
+                    shown = readable(source)
+            else:
+                shown = readable(source)
+            if not shown:
                 return None
             return Mark(name, target, mark["index"], branch)
     if name == _name_of(_default_stylesheet()) and target == "":

@@ -398,7 +398,9 @@ def test_missing_item_read_parity(type_slug, user_name):
     """A GET of a key no resource has: the DRF route asks the request check
     before it looks the object up (``initial()``, then ``get_object()``), so
     a requester refused there gets a 403 (401 for the anonymous) and any
-    other a 404, whether the key exists or not; so does `load_for_read`."""
+    other a 404, whether the key exists or not; so does `load_for_read`. A
+    requester whose grant is conditioned on the object passes it (an item's
+    request check defers what it cannot decide, #60): a 404."""
     parity = TYPES[type_slug]
     user = users_for(parity.uri)[user_name]
     missing = store(parity, "a").pk + 1000
@@ -414,7 +416,7 @@ def test_missing_item_read_parity(type_slug, user_name):
         )
     )
     assert facade == drf, (facade, drf)
-    expected = 403 if user_name in ("anonymous", "conditioned") else 404
+    expected = 403 if user_name == "anonymous" else 404
     assert drf == expected, drf
 
 

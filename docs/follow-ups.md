@@ -489,28 +489,6 @@ without the row lock. Test: in `tests/test_generic_views.py`, a
 "stale"`, and expect 412 (or `ImproperlyConfigured`) with the note
 unchanged; it is a 200 today.
 
-<a id="conditional-only-detail-reads"></a>
-## conditional-only-detail-reads: a reader whose only grant is conditional lists resources but gets 403 on their detail route
-
-A user whose `http.GET` on a type is granted only under a condition (say
-`rbac_context != "x"`, in `"*"`) sees the resources the condition allows in
-the list, but every detail GET, HEAD and DELETE of the type is a 403 (a PUT
-is not: its request check evaluates the condition on the body):
-scoped-rbac's request check has no resource to evaluate the condition on,
-the decision is undetermined, and it lets an undetermined request through
-only where the view defers to its object checks
-(`AccessControlledAPIView.defers_to_object_checks`), which scoped-rbac's
-viewsets do for `list` alone. It fails closed, and it predates 0.13.0. It
-contradicts the README's "a list shows what the detail route shows". Found
-in the review of scrud-django#2; scrud-django#3.
-
-Fix: have the scrud viewsets defer `retrieve` (and the writes' object
-checks) to their object checks too, once it is shown that nothing produces a
-response before those checks run (validators, a 304 or 412, headers from the
-object), as `defers_to_object_checks` requires. Test: a reader granted `http.GET` on JSON-LD in `"*"` under
-`rbac_context != "x"` (and the list type outright) GETs a resource stored
-in `"y"`: expect 200 (and 404 for one in `"x"`); get 403 today.
-
 <a id="ui-name-uniqueness-race"></a>
 ## ui-name-uniqueness-race: concurrent creates can duplicate a UI component or stylesheet name
 
@@ -3161,6 +3139,319 @@ the process), so that concurrent runs share nothing on disk; or have that
 test ignore the `haystack` logger's records, which say nothing of the
 delete it checks.
 
+<a id="item-write-deferral-hook"></a>
+## item-write-deferral-hook: `ItemRequestDefers` copies scoped-rbac's request check
+
+scoped-rbac's `IsAuthorized.has_permission` lets an undetermined decision
+through only for a GET or HEAD whose view defers to its object checks
+(`AccessControlledAPIView.defers_to_object_checks`); it has no hook for an
+item's PUT, PATCH or DELETE. So `scrud_django.drf.permissions
+.ItemRequestDefers.has_permission` copies its body (the contexts a PUT's body
+writes, the reasons it records, `drf_error`) to check an item route's
+request with `list_request=True`, and `tests/test_upstream_drift.py`
+`::test_is_authorizeds_request_check_is_what_item_request_defers_re_implements`
+pins the names it uses. Fix: an upstream hook (say
+`defers_to_object_checks` asked for every method, or a
+`defers_item_request(request, view)` of the permission) that the subclass
+overrides instead; then delete the copy and its pin. Test: the pin fails
+when upstream changes the method; `ItemRequestDefers` should then override
+only the hook.
+
+<a id="validate-draft-post-save"></a>
+## validate-draft-post-save: the studio's draft check misses refusals only the post-save check makes
+
+`scrud_django.ui.studio.answers.validate_draft` asks a draft the write's
+checks in a transaction that rolls back, but not the re-check of the stored
+row (the post-save check). Since an item's request check defers a decision
+it cannot make (#60), an update draft whose grant condition only the saved
+content decides (`name == "ok"` with a draft that omits `name`, over a
+stored `"ok"`) reads as accepted (`None`), while the write answers 403. It
+fails closed (the write refuses); only the draft's answer is wrong. Fix:
+save the draft inside the rolled-back transaction and ask `check_post_save`
+of it, or ask the request check strictly there. Test: in
+`tests/test_studio_*`, `validate_draft` of such a draft should answer the
+403 problem; it answers `None` today.
+
+<a id="own-model-drf-request-check"></a>
+## own-model-drf-request-check: a DRF own-model view's item request check never defers
+
+On DRF, an app's own model served by a `GenericViewMixin` view
+(`tests.urls.NoteViewSet`) is checked by the `permission_classes` the view
+sets, scoped-rbac's `IsAuthorized` as the README advises, whose item request
+check is strict: before the lookup it reads `stored` as null, so a plain
+condition reading `stored` (`stored.text == requester.iri`) is refused there,
+the owner included, where ninja's own-model routes (`ModelWorkflow.covered`,
+`.write`, `.delete`) decide it on the row. It fails closed. Its object check
+reads the row as `stored` (`core.facts`: a governed model's workflow state,
+else its `to_cel()`, else `{}`; run under `reading_stored`, a PUT's or
+PATCH's under `writing_stored`, with `proposed` the body as sent), so the
+`stored == null || ...` form no longer
+opens its GET, PUT or DELETE (`tests/test_own_model_facts.py`
+`::test_a_drf_own_models_object_check_reads_its_row_as_stored`,
+`::test_a_drf_own_models_put_is_not_opened_by_the_unlooked_form`). A
+post-save check an adopter's view makes after the write (scoped-rbac's
+`recheck_saved`) reads null facts during the PUT, but runs only after this
+object check has allowed: it can refuse more, never allow what it refused.
+Test: give
+`Note` a `to_cel()` (its `text` and `rbac_context`) and grant `http.GET` and
+`http.DELETE` on `NOTE` in `""` with the DELETE conditioned on
+`stored.text == requester.iri`; the owner's DELETE of a note whose text is
+their IRI should answer 204, and answers 403. Fix: serve an `IsAuthorized`
+of a `GenericViewMixin` view as `ItemRequestDefers` (as
+`ItemRequestDefersMixin` does for scrud's viewsets; `GenericViewMixin`
+already has `LockedWriteMixin`'s owed-object-check guard), which widens
+what every adopter's view allows and needs the README's review note; or
+document naming `ItemRequestDefers` in `permission_classes` as the opt-in,
+with a test.
+
+<a id="own-model-blocks-unmarked-writes"></a>
+## own-model-blocks-unmarked-writes: scoped-rbac's blocks alone read `stored` as null in a write's checks
+
+An own model served by scoped-rbac's ninja blocks alone (`rbac_load`,
+`item_check`, `crud_router`), not wrapped in `ModelWorkflow.covered` and not
+written through `ModelWorkflow.write`, has its PUT's (and PATCH's) request
+and object checks made outside any of scrud's marks. During a request with
+a body, such a check reads `stored` and `proposed` null (`core.facts`: its
+resource may be the body), so `stored == null || stored.title ==
+requester.iri` on `http.PUT` is true for every holder of the grant, and any
+of them may write any row. The spec allows it ("with `stored` and
+`proposed` wherever the block supplies them"), and the README warns against
+the form there; a plain `stored.title == requester.iri` fails closed. A GET
+or DELETE is not open: a body-less request's check reads the row it is
+given as `stored`. Test: on `tests.own_model_urls`, grant `http.GET` on
+`ARTICLE` and its list and `http.PUT` on `ARTICLE` in "a" under that form,
+and call `rbac_load(Article, ARTICLE, post_save_checked=True)` (no
+`covered`) with a non-owner's PUT of an article titled with another
+user's IRI: it should raise `AccessDenied`, and returns the article. Fix:
+read a check whose resource is a model instance as a check of that stored
+row (`_as_read`) whatever the request carries, once scoped-rbac's
+post-save check, which is given the saved row, can be told apart (it
+would read the saved row as `stored`).
+
+<a id="facts-projections"></a>
+## facts-projections: scrud's own projections read as `stored` in GET checks
+
+Some projections scrud builds are read by `http.GET` checks as `stored`:
+`_readable_conflicts` and `push_changes` in `ui/branches/sync.py` (the
+`_onto` projections) and `may_preview_context` in `ui/studio/page.py` (a
+synthetic `{"rbac_context"}`). This is inconsistent with the after-push
+preview's `_mark`, which reads null through `reading_unstored`. It is not an
+escalation. Test: a `stored.x` GET condition and a push whose projection
+has `x` differently from the stored row; the conflict list and the preview
+should read the same facts, and read different ones.
+
+<a id="facts-body-as-stored-on-get-delete"></a>
+## facts-body-as-stored-on-get-delete: a request body passed as the resource to a GET or DELETE check reads as `stored`
+
+The rule is method-based: an app's own leaf or DRF permission that passes a
+DELETE or GET request body as the resource reads it as `stored`. Test: a
+leaf that checks `http.GET` on the body of a DELETE under a `stored.x`
+condition; it reads the body's `x` where it should read null.
+
+<a id="facts-record-first-request"></a>
+## facts-record-first-request: the write record lives on the first request that created it
+
+The record lives on the first request that created it, so copies made
+earlier do not share its marks. Test: copy the request before `record_write`
+and check on the copy inside the write; it reads null facts where the
+write's own checks read the record.
+
+<a id="refusal-reasons-to-non-readers"></a>
+## refusal-reasons-to-non-readers: routes outside scrud's own send a refusal's reasons to non-readers
+
+A refusal carries its `reasons` (the messages of the requester's conditions
+that refused it, #60) only to a requester who may read the item, on scrud's
+routes: the resource routes (`core.resources.item_refusal`, DRF's
+`refusal_shows_reasons`), the UI's item pages and the studio's answers,
+`GenericViewMixin` views and `ModelWorkflow`'s own-model writes
+(`covered(item=True)` hooks, `write`, `delete`). Routes scrud does not
+wrap still send them to anyone they refuse, a non-reader included, on both
+front ends alike (not a regression: they did so before #60):
+
+- an app's own ninja routes whose scoped-rbac `rbac_load` or `item_check`
+  hooks are not wrapped in `ModelWorkflow.covered`;
+- scoped-rbac's `crud_router`;
+- scoped-rbac's Role and RoleAssignment routes (`roles/`,
+  `role-assignments/`), on DRF and on ninja.
+
+A PUT refused at the request check, before the lookup, by a condition with
+a message tells a writer who may not read the row that message. Test:
+`tests/test_refusal_reasons.py::test_scoped_rbacs_role_routes_tell_non_readers_nothing`
+(strict xfail): a writer in context "a" without `http.GET` on roles PUTs a
+role there; both front ends answer 403 with the message in `reasons`, and
+should answer without it.
+
+<a id="refusal-record-accessor"></a>
+## refusal-record-accessor: scrud reads scoped-rbac's record of reasons through a private function
+
+`scrud_django.core.refusals.record_kept` (the list and readability filters'
+`core.requirements.meets_object_checks`) saves the record of reasons a
+request holds (`access.record_reasons`) and restores it once the filter's
+checks end. It needs the record as scoped-rbac holds it, deferred reasons
+(a function) not yet computed. scoped-rbac 0.13 has no public reader of
+that: `access.recorded_reasons` computes deferred reasons when it reads
+them. So scrud reads the private `access._recorded`, pinned by
+`tests/test_upstream_drift.py::test_scoped_rbacs_recorded_is_what_record_kept_saves_and_restores`.
+Should `_recorded` go, `record_kept` falls back to `recorded_reasons`,
+which computes the deferred reasons at the filter's start: outside the
+block of the facts their conditions read (`core.facts`), so they can name
+conditions that did not refuse, or miss one that did. Fix upstream: a
+public reader of the record as held (or `record_reasons` / a context
+manager that saves and restores it); then use it here and drop the pin.
+
+<a id="stored-definitions-with-reserved-names"></a>
+## stored-definitions-with-reserved-names: a `TypeDefinition` stored before the reserved fact names declares one
+
+Writes of a `TypeDefinition` whose schema has a top-level property named like
+a fact (`requester`, `action`, `stored`, `proposed`, `prior_states`,
+`transition`) are refused (400), and `scrud_django.W013` warns of code types
+that declare one, but a definition stored before that release is neither
+refused nor reported: grant conditions read the fact in place of its field.
+Suggested fix: a database check over the stored definitions' schemas (as
+`check_stored_workflow_policies` does for policies), warning per type and
+property. Test: store such a definition directly, run `manage.py check
+--database default`, and expect a warning naming it.
+
+<a id="deferral-keyed-on-method"></a>
+## deferral-keyed-on-method: a grants leaf built inside `checking_item_request` defers with no paired object check
+
+Whether a request check passes an undetermined decision is keyed on the
+request's method and a context variable
+(`core.requirements.defers_undetermined`: inside `checking_item_request`,
+for a GET, HEAD, PUT, PATCH or DELETE), not on the check being the route's
+own request check paired with an object check. A `GrantsLeaf` that an
+app's hook builds and asks while the block is open (a `TypeOptions` check,
+say, asking the grants of another type or of the body) passes undetermined
+decisions too, though nothing pairs an object check with it, so a grant
+conditioned on `stored` (or on a field the request lacks) allows there.
+Fix: mark the deferring leaf itself (the route's requirement, entered by
+`checking_item_request`) rather than every `GrantsLeaf` asked inside it, or
+reset the variable around app hooks. Test: register a type whose request
+hook builds a `GrantsLeaf` for another type and asks its `has_permission`
+during an item PUT, with that type's `http.PUT` grant conditioned on
+`stored.owner == requester.iri` for a non-owner; the hook's check should
+refuse, and allows today.
+
+<a id="item-request-defers-unguarded"></a>
+## item-request-defers-unguarded: `ItemRequestDefers` on a view outside scrud's mixins owes nothing
+
+`scrud_django.drf.permissions.ItemRequestDefers` marks the object check
+owed (`owe_object_check`) when it passes an undetermined decision, and only
+`LockedWriteMixin.dispatch` refuses a response with the check still owed
+(`refuse_owed_object_check`). A view that uses the permission class without
+scrud's mixins (an app's `GenericViewSet` naming
+`permission_classes = [ItemRequestDefers]` and defining
+`resource_type_iri_for`, its item actions named `retrieve`, `update`,
+`partial_update` or `destroy`) gets the deferral and no guard: a `retrieve`,
+`update` or `destroy` that answers without `get_object()` answers what the
+grants never allowed. Fix: refuse in `ItemRequestDefers.has_permission`
+unless the view is one of scrud's (`LockedWriteMixin`), or move the guard
+into the permission (a `finalize_response` check registered on the view).
+Test: a `GenericViewSet` with `ItemRequestDefers` and a `retrieve` that
+returns a fixed body without `get_object()`, under a `stored`-only GET grant
+for a non-owner; it should refuse (403 or `ImproperlyConfigured`) and
+answers 200 today.
+
+<a id="dispatch-clears-owed-object-check"></a>
+## dispatch-clears-owed-object-check: a nested dispatch on the same request erases the outer owed mark
+
+`LockedWriteMixin._dispatch` clears the owed-object-check flag on entry
+(`settle_object_check(request)`), and the flag lives on the underlying
+`HttpRequest`. A view that dispatches another scrud view in process on the
+same `HttpRequest` (its `as_view()(request._request, ...)`) after its own
+request check deferred erases the outer view's mark, so the outer view can
+answer without its object check and not be refused. Fix: keep the owed
+marks per dispatch (a stack, or a token the dispatch owns), saving the outer
+mark on entry and restoring it on exit. Test: a view whose `retrieve`,
+under a `stored`-only grant for a non-owner, dispatches a scrud viewset on
+`request._request` and then answers 200 without `get_object()`; it should
+raise `ImproperlyConfigured`, and answers 200 today.
+
+<a id="request-fields-default-hook"></a>
+## request-fields-default-hook: scrud installs its `REQUEST_FIELDS` hook by writing scoped-rbac's `conf.DEFAULTS`
+
+scoped-rbac has no public way for an app to supply a default for
+`SCOPED_RBAC["REQUEST_FIELDS"]`: a hook setting resolves to the last
+settings source naming it, else to `scoped_rbac.conf.DEFAULTS`. So that every
+install supplies the operation's facts without setting anything (a project
+leaving it out would otherwise let a body set a fact),
+`scrud_django.apps.install_request_fields_default` writes
+`conf.DEFAULTS["REQUEST_FIELDS"]` when the app is ready and drops the
+resolved settings (`conf.RESOLVED_SETTINGS = None`). Should scoped-rbac rename
+`DEFAULTS`, stop reading it for hooks, or cache the resolved default
+elsewhere, an unset setting would resolve to scoped-rbac's
+`default_request_fields` again: conditions would read none of the facts but
+`requester`, and a body's field named like one in its place, and
+`scrud_django.E020` would report that hook (it does not extend scrud's) on
+a project that configured nothing, with a hint to leave the setting unset
+that no longer helps. The pin
+`tests/test_upstream_drift.py::test_scoped_rbacs_defaults_are_where_scrud_installs_its_request_fields_hook`
+fails first. Fix: an upstream API to register a hook's default (say
+`conf.register_default("REQUEST_FIELDS", ...)`), then call it and delete the
+write and its pin. Test: the pin.
+
+<a id="own-model-drf-owed-object-check"></a>
+## own-model-drf-owed-object-check: a GenericViewMixin write that skips `get_object()` is decided by the request check alone
+
+DRF's `GenericViewMixin` views have no guard for a skipped object check, as
+scrud's own viewsets have (`ItemRequestDefers` marks the object check owed
+and `refuse_owed_object_check` raises `ImproperlyConfigured` when it never
+runs). An `update` or `destroy` override that looks its row up without
+`get_object()` (`Note.objects.get(pk=slug)`) runs no object check, so the
+request check decides alone, and it reads `stored` as null: under its
+`after_the_lookup` for a PUT or PATCH (`stored` null, `proposed` the body,
+since 9e7e6e8), and as a check outside any block for a DELETE (null facts,
+already so at e595985). A grant of `stored == null` (or
+`stored == null || ...`, `stored == null && proposed.text == "x"`) then
+lets every holder write or delete any row: a PUT answers 200 and the row is
+overwritten. The README's caveat on that form names `GenericViewMixin`
+views as safe only where their object check runs. Fix: extend the
+owed-object-check guard to `GenericViewMixin` (mark the object check owed
+when the request check passes a PUT, PATCH or DELETE, and refuse a response
+that settled none, as `LockedWriteMixin` does for `ItemRequestDefers`), or
+run the request check of a PUT or PATCH with `before_the_lookup` innermost
+for the checks it covers (`stored` unknown: a condition reading it refuses
+at the strict request check), and give a DELETE's request check the same.
+Test: a `GenericViewMixin` view (`tests.urls.PatchableNoteViewSet`) whose
+`update` does `Note.objects.get(pk=slug)`, sets `text` from the body and
+saves, under `IsAuthorized`; grant `http.GET` and `http.PUT` on `NOTE` in
+`""` conditioned on `stored == null`; a PUT of `{"text": "x"}` should
+answer 403 (or `ImproperlyConfigured`) with the row unchanged, and answers
+200 with the row overwritten (reviewer probe `test_zz_probe_r3.py`, round 3
+of `own-model-stored-in-object-check`).
+
+<a id="facts-same-type-other-row"></a>
+## facts-same-type-other-row: a write's body is `proposed` in a check of its type and action on another row that tells no pk
+
+A write's facts reach only the checks of its own action, type and item
+(`WriteFacts.covers`, since 9e7e6e8), but a mark that knows no item, or a
+check whose resource tells none, cannot tell the write's row from another
+of its type. In DRF `GenericViewMixin`'s request check (`after_the_lookup`
+with no pk: the row is not looked up yet), an app's permission class that
+checks the request's action on the view's type for another row (a model
+instance of another pk) reads that row as `stored` and the write's body as
+`proposed`; in the object check (`writing_stored` with the object's pk), a
+check of the same type and action on a mapping or `None` reads the object's
+facts likewise. So `proposed.text == "pwn" || ...` on another row passes
+there when the write's body says `"pwn"`. Ninja's covered routes have the
+same shape (`after_the_lookup` with no pk before the lookup, and with the
+row's pk after it, a check of a mapping counting as the item's). The
+object check of a model instance of another pk reads null facts and
+refuses. Fix: give the request check's mark the pk the URL names (the
+view's `lookup_url_kwarg`, the covered `lookup`) so a check of a model
+instance of another pk is not covered, and have checks of other rows name
+them (a model instance, not a mapping), or refuse to cover a mapping or
+`None` in a mark that knows its item. Test: `tests.urls
+.PatchableNoteViewSet` with `permission_classes = [IsAuthorized,
+SameTypeOtherRow]`, where `SameTypeOtherRow.has_permission` asks
+`access.may_act_in(request, Permission(<the request's action>, NOTE), "",
+<another Note>)`; grant `http.GET` and `http.PUT` on `NOTE` in `""`
+conditioned on `proposed.text == "pwn" || stored.text == "mine"`; a PUT of
+`{"text": "pwn"}` to the note "mine" should be refused by the app's check
+of the other note, and answers 200 (reviewer probe `test_zz_probe_r3b.py`,
+round 3 of `own-model-stored-in-object-check`; its object-check variant,
+of a model instance, answers 403).
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
@@ -3528,6 +3819,38 @@ scrudful's automatic OPTIONS. The collection documents
 
 Follow-ups fixed since they were recorded, each with the commit that fixed
 it.
+
+<a id="conditional-only-detail-reads"></a>
+## conditional-only-detail-reads: a reader whose only grant is conditional lists resources but gets 403 on their detail route
+
+A user whose `http.GET` on a type is granted only under a condition (say
+`rbac_context != "x"`, in `"*"`) sees the resources the condition allows in
+the list, but every detail GET, HEAD and DELETE of the type is a 403 (a PUT
+is not: its request check evaluates the condition on the body):
+scoped-rbac's request check has no resource to evaluate the condition on,
+the decision is undetermined, and it lets an undetermined request through
+only where the view defers to its object checks
+(`AccessControlledAPIView.defers_to_object_checks`), which scoped-rbac's
+viewsets do for `list` alone. It fails closed, and it predates 0.13.0. It
+contradicts the README's "a list shows what the detail route shows". Found
+in the review of scrud-django#2; scrud-django#3.
+
+Fix: have the scrud viewsets defer `retrieve` (and the writes' object
+checks) to their object checks too, once it is shown that nothing produces a
+response before those checks run (validators, a 304 or 412, headers from the
+object), as `defers_to_object_checks` requires. Test: a reader granted `http.GET` on JSON-LD in `"*"` under
+`rbac_context != "x"` (and the list type outright) GETs a resource stored
+in `"y"`: expect 200 (and 404 for one in `"x"`); get 403 today.
+
+Fixed in 604d999 ("feat: an item route's request check defers an
+undetermined condition to its object, workflow and post-save checks"), with
+the owed-object-check guard of #60's fix round 1: an item route's request
+check (GET, HEAD, PUT, PATCH, DELETE) passes an undetermined decision where
+its object check follows, on DRF (`drf.permissions.ItemRequestDefers`,
+which the scrud viewsets serve) and in the core's item routes
+(`core.requirements.checking_item_request`). Test:
+`tests/test_item_write_request_check.py`
+`::test_a_conditional_only_reader_reads_the_detail_route`.
 
 <a id="ui-ninja-routes"></a>
 ## ui-ninja-routes: the UI does not serve ninja-routed types
@@ -4106,3 +4429,97 @@ answered 404 and was not listed. Tests: `tests/test_versioned_ui.py`
 `::test_a_versions_type_catalog_leaves_out_an_unversioned_apis_type`,
 `::test_the_ui_versions_catalog_leaves_out_a_type_the_ui_refuses` and
 `::test_a_bound_studio_serves_and_lists_a_type_under_its_versions_slug`.
+
+<a id="own-model-stored-in-object-check"></a>
+## own-model-stored-in-object-check: an own-model route's object check never reads `stored`
+
+Own-model routes on scoped-rbac's blocks never get `stored` in their object
+check, so a plain `stored` condition cannot pass there, and an own-model GET
+condition on `stored` reads nothing (`_content()` is `None` for a model
+instance; see the `readable` lambda of `ModelWorkflow`). Test: grant
+`http.GET` on an own model with `stored.title == "t"` over a row titled
+`t`; the GET should be allowed and is refused.
+
+Their request check does not defer either: `ModelWorkflow._authorize_request`
+(a PUT's, through `write`) and `ModelWorkflow.delete` ask
+`access.authorize_request` strictly before the lookup, where `stored` is
+null, so the spec's headline condition refuses the owner of the row on PUT
+and DELETE (fails closed). Only scrud's resource, family and UI item routes
+defer (`core.requirements.checking_item_request`, DRF `ItemRequestDefers`);
+an own model's PUT needs `stored == null || stored.title == requester.iri`
+today (README, "Conditions that read the requester and the operation"). That
+form is unsafe on an own model's DELETE: its object check reads `stored` as
+null as well (no write record; `_content()` of a model instance is `None`), so
+the condition is true for every holder of the grant (the fix wave's re-review
+probe: a non-owner's DELETE answered 204). An own-model DELETE cannot be
+conditioned on `stored` until this is fixed. Fix: run
+an own model's item request check under `before_the_lookup` and pass what it
+cannot decide to `_stored_check` (which must then read `stored`), or give it
+`stored` by looking the row up first. Test (the final review's probe): on
+`tests.own_model_urls`, grant `http.GET` on `ARTICLE` and its list, and
+`http.PUT` and `http.DELETE` on `ARTICLE` conditioned on
+`stored.title == requester.iri`; as the owner of an article titled with
+their IRI, `PUT /api/articles/<pk>/` with the same title and
+`DELETE /api/articles/<pk>/` should answer 200 and 204, and answer 403 today.
+
+Fixed in d035acf ("fix: an own model's item routes, write and delete decide
+stored conditions on the row"): `ModelWorkflow.covered` asks an item
+route's request check before the lookup
+(`core.requirements.decided_before_the_lookup`, under `before_the_lookup`)
+and decides what it cannot there on the row the route names, running the
+hook under `core.facts.after_the_lookup` (`stored` the row, `proposed` a
+PUT's body; a refusal there is a 404 for a non-reader); `write` and
+`delete` leave it to their object check on the row as locked; and a
+governed model's row reads as its workflow state
+(`core.transitions.governed_state`), any other model instance as its
+`to_cel()` or `{}`, never null, so the `stored == null || ...` form no
+longer opens a DELETE (on DRF's `GenericViewMixin` views either, whose
+strict request check is follow-up `own-model-drf-request-check`; at d035acf
+its PUT's object check still read null facts, fixed in 7c3e090). Tests:
+`tests/test_own_model_facts.py` (the probe:
+`::test_the_unlooked_form_no_longer_lets_anyone_delete`; the owner's PUT
+and DELETE: `::test_the_owner_puts_and_deletes_under_a_plain_stored_condition`).
+
+Fix round 1, 7c3e090 ("fix: own models' covered routes decide on the row's
+fields; DRF GenericViewMixin's PUT reads its row"): DRF's
+`GenericViewMixin` object check runs under `reading_stored`, so its PUT
+reads the row as `stored` too (at d035acf a non-owner's PUT under the
+`stored == null || ...` form still answered 200); `ModelWorkflow.covered`
+decides on the row what it cannot decide before the lookup, a field the
+request lacks included (the row's `to_cel()` fields), as `write` and
+`delete` do; a check decided before the lookup looks nothing up. Writes
+served by scoped-rbac's blocks without `covered` remain follow-up
+`own-model-blocks-unmarked-writes`. Tests: `tests/test_own_model_facts.py`
+`::test_a_drf_own_models_put_is_not_opened_by_the_unlooked_form`,
+`::test_a_covered_get_decides_a_plain_field_on_the_row`,
+`::test_a_decided_request_check_looks_nothing_up_again`.
+
+Fix round 2, 969b27b ("fix: covered's missing-row hook reads its row; DRF
+GenericViewMixin PUT/PATCH read the body as proposed"): a deferred covered
+request whose row the covered lookup misses runs its hook under
+`after_the_lookup` too, so the load's object check reads the row it finds
+as `stored` (at 7c3e090 a mismatched lookup or a narrower covered queryset
+let the `stored == null || ...` form load a non-owner's row); an item
+route without the covered lookup's path parameter raises
+`ImproperlyConfigured`. DRF's `GenericViewMixin` PUT and PATCH read the
+body as sent as `proposed` (object check: `writing_stored`; request check:
+`stored` unknown), so `proposed == null` no longer passes them. Tests:
+`tests/test_own_model_facts.py`
+`::test_a_lookup_the_covered_layer_cannot_make_is_a_configuration_error`,
+`::test_a_row_outside_a_narrower_covered_queryset_is_not_loaded_unchecked`,
+`::test_a_drf_own_models_write_never_reads_proposed_as_null`,
+`::test_a_drf_own_models_write_reads_its_body_as_proposed`.
+
+Fix round 3, 9e7e6e8 ("fix: a write's facts are only its own checks';
+covered fails closed on a missed or mismatched row"): at 969b27b a DRF
+`GenericViewMixin` PUT's or PATCH's body was `proposed` in every check
+during it, an app's permission class's check of another type included;
+`checking_operation`, `writing_stored` and the request check's
+`after_the_lookup` now give a write's facts only to checks of its action,
+type and item (`WriteFacts.covers`), any other reading null facts. A
+covered hook that loads another row than the covered lookup's raises
+`ImproperlyConfigured`, and one whose row the covered lookup misses reads
+`stored` as unknown. Tests: `tests/test_own_model_facts.py`
+`::test_a_drf_writes_body_is_no_fact_of_another_types_check`,
+`::test_a_hook_loading_another_row_than_the_covered_lookup_is_refused`,
+`::test_a_covered_before_of_a_row_its_lookup_misses_reads_stored_as_unknown`.

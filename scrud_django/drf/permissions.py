@@ -20,7 +20,14 @@ stored (or the body as sent).
 from contextlib import contextmanager
 
 from rest_framework.permissions import AND, NOT, OR
-from scoped_rbac.permissions import IsAuthorized, custom_contexts_for
+from scoped_rbac import access
+from scoped_rbac.permissions import (
+    IsAuthorized,
+    custom_contexts_for,
+    drf_error,
+    view_permission,
+)
+from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from scrud_django.core.authz import (  # noqa: F401
     _MALFORMED_REPORTED,
@@ -50,7 +57,150 @@ from scrud_django.core.authz import (  # noqa: F401
     resource_contexts,
     with_context,
 )
+from scrud_django.core.facts import before_the_lookup
+from scrud_django.core.requirements import DEFERRING_ITEM_METHODS
 from scrud_django.mixins.resource_mixin import rbac_contexts_of  # noqa: F401
+
+#: The viewset actions of an item's route whose handler looks the item up
+#: with ``get_object()``, which asks its object check: those
+#: `ItemRequestDefers` defers for. An ``@action`` is not among them.
+ITEM_ACTIONS = frozenset({"retrieve", "update", "partial_update", "destroy"})
+
+
+def defers_item_request(request, view) -> bool:
+    """Whether `view`'s request check of `request` passes an undetermined
+    decision (`ItemRequestDefers`): a `DEFERRING_ITEM_METHODS` request of
+    one of `ITEM_ACTIONS` (DRF's ``view.action``, which scrudful also sets on
+    its copy of an OPTIONS checking a method for ``Allow``), on a view the
+    view serves the method on."""
+    return (
+        getattr(view, "action", None) in ITEM_ACTIONS
+        and request.method in DEFERRING_ITEM_METHODS
+        and request.method in getattr(view, "allowed_methods", ())
+    )
+
+
+# The attribute of the underlying request (an ``HttpRequest``, which DRF's
+# ``Request`` and scrudful's copies share) recording that `ItemRequestDefers`
+# passed an undetermined decision: an object check is owed.
+_OBJECT_CHECK_OWED = "_scrud_object_check_owed"
+
+
+def _underlying(request):
+    return getattr(request, "_request", request)
+
+
+def owe_object_check(request) -> None:
+    """Record that `request`'s request check passed a decision it could not
+    make (`ItemRequestDefers`): the object check owes it."""
+    setattr(_underlying(request), _OBJECT_CHECK_OWED, True)
+
+
+def settle_object_check(request) -> None:
+    """Record that `request`'s object check ran and allowed it
+    (``ListValidatorsMixin.check_object_permissions``), or that a new
+    dispatch of it starts: nothing is owed."""
+    vars(_underlying(request)).pop(_OBJECT_CHECK_OWED, None)
+
+
+def object_check_owed(request) -> bool:
+    """Whether `request`'s request check deferred a decision that no object
+    check has settled since (`owe_object_check`): a view answering it so
+    answers what the grants never allowed, and ``LockedWriteMixin``'s
+    ``dispatch`` refuses it (``ImproperlyConfigured``)."""
+    return bool(getattr(_underlying(request), _OBJECT_CHECK_OWED, False))
+
+
+class ItemRequestDefers(IsAuthorized):
+    """scoped-rbac's ``IsAuthorized``, whose request check of an item's
+    route (`defers_item_request`: a GET, HEAD, PUT, PATCH or DELETE of the
+    ``retrieve``, ``update``, ``partial_update`` or ``destroy`` action)
+    passes an undetermined decision, as ``IsAuthorized`` passes a list's: a
+    grant conditioned on ``stored`` (unknown before the lookup), or on a
+    field the request carries no body for, is decided by the checks that
+    follow, every one of which must allow: the object check
+    (``get_object()``, which reads ``stored``), and for a PUT the workflow
+    and post-save checks (spec ``2026-12-06-requester-grant-conditions-design``,
+    "Left to the builder"). The core's `GrantsLeaf` does the same on the
+    ninja and UI routes (`scrud_django.core.requirements
+    .checking_item_request`).
+
+    It overrides ``has_permission`` alone, so the core still trusts it to
+    ask the grants (`scrud_django.drf.requirements.ViewLeaf`). The scrud
+    resource views use it (`scrud_django.drf.views`).
+
+    A decision it passes undetermined is owed an object check
+    (`owe_object_check`): the view's ``check_object_permissions`` settles
+    it. A view whose ``retrieve``, ``update`` or ``destroy`` answers without
+    one (an override not calling ``get_object()``) is refused by
+    ``LockedWriteMixin``'s ``dispatch`` (``ImproperlyConfigured``, inside a
+    write's transaction, which rolls back), failing closed. A decision the
+    grants make (allowed outright) owes nothing.
+
+    Any other request is ``IsAuthorized``'s. An item's is checked as
+    ``IsAuthorized.has_permission`` checks it (its body's contexts for a PUT;
+    a copy, which `tests.test_upstream_drift` pins: follow-up
+    ``item-write-deferral-hook``), first deciding
+    (``list_request=False``), then, refused, with ``list_request=True``,
+    both before the lookup (`scrud_django.core.facts.before_the_lookup`:
+    ``stored`` and ``prior_states`` unknown, so a condition reading them is
+    undetermined)."""
+
+    def has_permission(self, request, view):
+        if not (
+            hasattr(view, "resource_type_iri_for")
+            and defers_item_request(request, view)
+        ):
+            return super().has_permission(request, view)
+        access.record_reasons(request, ())
+        if request.method == "PUT" and not access.checks_allow(request):
+            content = access.contexts_body(request.data)
+            rbac_contexts, resource, written = access.request_contexts(
+                request.method,
+                content,
+                access.call_contexts_from(
+                    lambda body: self.contexts_from(view, body),
+                    content,
+                    where=f"{type(self).__name__}.contexts_from of "
+                    f"{type(view).__name__}",
+                ),
+                put_keeps_context=getattr(view, "rbac_put_keeps_context", False)
+                is True,
+            )
+        else:
+            resource = None
+            rbac_contexts = [SOME_CONTEXT]
+            written = False
+        permission = view_permission(request, view)
+
+        def authorize(list_request):
+            access.authorize_request(
+                request,
+                permission,
+                rbac_contexts,
+                resource,
+                list_request=list_request,
+                written=written,
+            )
+
+        try:
+            # Before the lookup: a condition reading ``stored`` or
+            # ``prior_states`` is undetermined (`before_the_lookup`).
+            with before_the_lookup(request):
+                try:
+                    authorize(False)
+                except access.AccessDenied:
+                    # Refused or undetermined: passing now, it was
+                    # undetermined.
+                    authorize(True)
+                    owe_object_check(request)
+        except access.AccessDenied as exc:
+            refusal = exc  # `exc` is unbound when the except clause ends.
+            access.record_reasons(request, lambda: refusal.reasons)
+            return False
+        except access.AccessError as exc:
+            raise drf_error(exc, request) from exc
+        return True
 
 
 def reads_each_context(leaf):

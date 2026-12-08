@@ -27,7 +27,9 @@ from .fixtures import *  # noqa
 from .fixtures import (
     RESOURCE_ENDPOINT_DETAIL_NAME,
     TYPE_URI_TODO_LIST,
+    UI_TYPE_URIS,
     assign_role,
+    user_with,
 )
 from .steps import *  # noqa: F403, F401
 from .ui import UI_URLCONF, ui_url
@@ -393,7 +395,12 @@ def test_put_refused_shows_messages_html_only(todo_list):
     )
     Then.http.status_code_is(403)
     assert Http.response["Content-Type"] == "application/problem+json"
-    assert "At most 3 items" not in Http.response.content.decode()
+    problem = json.loads(Http.response.content)
+    assert problem["code"] == "permission_denied"
+    # A 403 carries the messages of the requester's conditions that refused
+    # it (spec 2026-12-06 §4), to a requester who may read the resource, as
+    # this one may: on DRF and on ninja (the API without DRF) alike.
+    assert problem["reasons"] == ["At most 3 items"]
 
 
 @pytest.mark.django_db
@@ -1026,3 +1033,43 @@ def test_ui_options_is_not_served_and_names_the_methods_it_serves(
     Then.http.status_code_is(405)
     allow = {m.strip() for m in Http.response["Allow"].split(",")}
     assert "GET" in allow and "OPTIONS" not in allow
+
+
+@pytest.mark.django_db
+@test_context
+def test_html_conditional_create_reads_the_rows_a_stored_condition_allows(todo_list):
+    """A UI create at the list's ETag (``If-Match``) compares the list as
+    its GET read it: each row's GET check reads the row as stored (#60's
+    facts), even during the POST, so the create is made (201), not refused
+    as if the list had changed (412)."""
+    readable = 'stored.title != "secret"'
+    user = user_with(
+        (
+            {
+                "http.GET": [
+                    collection_type_uri_for(TYPE_URI_TODO_LIST),
+                    *UI_TYPE_URIS,
+                ],
+                "http.POST": [
+                    TYPE_URI_TODO_LIST,
+                    collection_type_uri_for(TYPE_URI_TODO_LIST),
+                ],
+            },
+            "project-a",
+        ),
+        ({"http.GET": {TYPE_URI_TODO_LIST: {"condition": readable}}}, "project-a"),
+    )
+    make_list("secret")
+    Given.http.force_login(user)
+    listed = get_ui_html(ui_list_url(), HTTP_HX_REQUEST="true")
+    assert "Groceries" in listed and "secret" not in without_content(listed)
+    body = {"title": "Fresh list", "rbac_context": "project-a", "items": []}
+    When.http.post(
+        ui_list_url(),
+        data=json.dumps(body),
+        content_type="application/json",
+        HTTP_HX_REQUEST="true",
+        HTTP_IF_MATCH=Http.response["ETag"],
+    )
+    Then.http.status_code_is(201)
+    assert "Fresh list" in without_content(html())

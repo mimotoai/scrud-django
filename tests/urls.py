@@ -490,6 +490,25 @@ urlpatterns.extend(
 )
 
 
+@scrudful_viewset
+class PatchableNoteViewSet(NoteViewSet):
+    """The notes again, serving PATCH (``partial_update``) too."""
+
+    def partial_update(self, request, slug: str):
+        return self.update(request, slug)
+
+
+urlpatterns.append(
+    path(
+        "generic/patchable-notes/<slug>/",
+        PatchableNoteViewSet.as_view(
+            {"get": "retrieve", "put": "update", "patch": "partial_update"}
+        ),
+        name="generic-patchable-notes-detail",
+    )
+)
+
+
 class NoteImportViewSet(NoteViewSet):
     """The notes again, with a POST ``@action`` of the list whose
     preconditions scrudful does not evaluate (its ``@scrudful``, which

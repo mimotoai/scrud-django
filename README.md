@@ -405,13 +405,19 @@ def rows():
 # conditioned on scrud_workflow allows a POST to the list and a PUT to an item
 # (the workflow check then decides the transition), and refuses anything
 # else, as on scrud's resource routes. A list's GET is never covered.
+# Both item hooks read the row from QUERYSET too, as the load does, when a
+# condition (one reading `stored`) is decided on the row.
 load = ARTICLE_WORKFLOW.covered(
     rbac_load(Article, ARTICLE, queryset=QUERYSET, post_save_checked=True),
     item=True,
+    queryset=QUERYSET,
 )
 before = item_check(ARTICLE, load=load)["before"]
 create_check = {"before": ARTICLE_WORKFLOW.covered(before, item=False)}
-item_hooks = {"load": load, "before": ARTICLE_WORKFLOW.covered(before, item=True)}
+item_hooks = {
+    "load": load,
+    "before": ARTICLE_WORKFLOW.covered(before, item=True, queryset=QUERYSET),
+}
 listing = list_check(ARTICLE, lambda request, **path_params: rows())
 
 
@@ -711,6 +717,38 @@ def destroy_article(request, pk: str, obj):
   the list or a PUT to an item whose write goes through
   `ModelWorkflow.save_checked`. A covered route that saves any other way lets
   those grants write unchecked.
+* An item route's checks read the operation's facts (`stored`, `proposed`;
+  see "Conditions that read the requester and the operation") as scrud's
+  resource item routes do, though scoped-rbac's `before` and `rbac_load`
+  make a strict request check. `covered` asks the request check of a GET,
+  HEAD, PUT, PATCH or DELETE before the lookup first, where `stored` and
+  `prior_states` are unknown: a condition decided there decides (a refusal
+  is a 403, a missing row's too), and one it cannot decide (one reading
+  `stored`, or a field the request lacks: any field on a body-less GET,
+  HEAD or DELETE, one a PUT's body leaves out) is decided on the row the
+  route names (the row of `covered`'s `queryset`, whose `lookup` field is
+  the path parameter: pass the load's queryset and lookup, as above; by
+  default the model's base manager and `pk`, and a route without that path
+  parameter raises `ImproperlyConfigured`, as does a hook that loads
+  another row; when there is none, the hook's checks read `stored` as
+  unknown, so a condition reading it is a 404, whatever row the hook's
+  own lookup finds): the hook runs with that row as `stored` and its
+  fields (the model's `to_cel()`; none for a model
+  without one) in its request and object checks (a PUT's body as
+  `proposed`), and a refusal there is a 403 for a reader of the row and a
+  404 for anyone else, as the object check hides it. This widens a
+  conditional-only grant on fields the request lacks, as on scrud's item
+  routes (`title != "t"` on a DELETE of a model with `to_cel()` now takes
+  effect, decided on the row). The row is looked up in `item_check`'s
+  `before`, which runs before ninja's throttles: a deferred request for a
+  missing row is a 404 that no throttle counts. `stored` of a governed
+  model's row is the workflow's state of it (`state_of`, or `schema_out`'s
+  JSON), the content a PUT records for its later checks; it can differ
+  from the plain fields a condition reads through `to_cel()` (a `Post`'s
+  `stored` is `{"state", "title"}`, its fields also `body` and
+  `rbac_context`). The update's and the delete's checks on the row as
+  locked (`check_stored=`) read it too. `ModelWorkflow.write` and `.delete`
+  defer the same, to their object check on the row as locked.
 * The policies for a model are `WorkflowPolicy` resources whose `resource_type`
   is the model's IRI, or `SCRUD_WORKFLOW["DEFAULT_WORKFLOW_POLICIES"]`, as for
   a scrud type (see Workflow policies). The system checks E002, E003, E005 and
@@ -1630,7 +1668,10 @@ def legacy_posts(workflow):
   DELETE, then, in one transaction, reads the row again, locks it and
   checks the DELETE on it, then deletes it as `delete_checked` does (no
   workflow check: a delete runs none, as an own-model route's does not,
-  follow-up `delete-no-workflow-check`). These object checks are `write`'s
+  follow-up `delete-no-workflow-check`). An update's or a delete's
+  request check is asked before the lookup: what it cannot decide there
+  (a condition reading `stored`) is decided by the object check on the
+  row as locked, which always follows, reading that row as `stored`. These object checks are `write`'s
   and `delete`'s, not `save_checked`'s or `delete_checked`'s: a route that
   calls `save_checked` or `delete_checked` directly must still authorize
   the row itself (scoped-rbac's `rbac_load`, as the own-model router above
@@ -2032,6 +2073,215 @@ role that should read needs its own `http.GET` grant, and one that should
 call such an action its own grant for its method. `authorized_transitions` must be a list of transition names
 (`__INITIALIZE__` for a create, `__SAME_STATE__` for an update that keeps its
 state); anything else refuses everywhere.
+
+#### Conditions that read the requester and the operation
+
+A grant's condition reads the content's top-level fields and, over them, the
+operation's facts, which scrud supplies through scoped-rbac's
+`SCOPED_RBAC["REQUEST_FIELDS"]` hook (`scrud_django.core.facts.request_fields`,
+installed by default; see below):
+
+| Variable | Value |
+|---|---|
+| `requester` | `{"iri": ...}`, the requester's IRI, or `null` for an anonymous request. |
+| `action` | The permission's action IRI (`http.GET`, `http.PUT`, ...). |
+| `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, or a list's request check. Unknown in an item route's request check, which runs before the lookup (see the deferral below). |
+| `proposed` | What the operation writes, as it is in the context evaluated. `null` for a read, a list, a delete. |
+| `prior_states` | The names of the states `stored` is in under the context's workflow policy: a list, `[]` with no `stored` or no policy. Unknown where `stored` is. |
+| `transition` | The transition the workflow check is authorizing; `null` outside it. |
+
+These names are reserved: a fact wins over a content field of the same name,
+and a body cannot set one.
+
+A type should not declare a top-level property with one of these names: a
+condition would read the fact, never the field. `manage.py check --database
+default` warns (`scrud_django.W013`) for each type registered by code (through
+`api(types=...)`, `scrud_django.registration`, `ResourceTypeRegistration`, a
+computed type, the UI's and a family's code-declared types) whose JSON Schema
+does, naming the type and the property; a schema known by URI alone is not
+read. A `TypeDefinition` whose `schema` has one is refused (400,
+`type-definition-invalid`). Only top-level properties are reserved:
+`meta.stored` is fine.
+
+scrud registers its CEL functions with scoped-rbac when the app is ready, for
+every grant condition. `changed(stored, proposed, keys)` is true when any key
+in the list `keys` differs between the two mappings; a key present on one
+side only counts as changed, and when `stored` is `null` every key present in
+`proposed` counts. JSON values compare as JSON: `1` is `1.0`, `true` is not
+`1`. A call of another shape (a `null` `proposed`, a key that is not a
+string) is an evaluation error, which does not allow.
+
+A `scrud_workflow` condition may take a `when`, a CEL expression: a listed
+transition is then allowed only when `when` is `true`. Without one, the grant
+means what it always meant. `when` reads the body's top-level fields and
+the configured `REQUEST_FIELDS` hook's fields over them (an application's own
+fields when its hook extends scrud's), as a CEL condition does, and scrud's
+facts over those: the facts `when` reads are always scrud's, whatever the
+hook answers for them. It is compiled in scoped-rbac's configured
+environment. A hook that fails (it cannot be resolved, raises, or answers
+something other than a mapping) is logged at ERROR and the `when` does not
+allow. It is evaluated in the workflow check, where every fact is
+known; in a write's other checks (its request, object and post-save checks)
+the operator allows as without it, as the workflow check follows and decides.
+An evaluation error, or a result that is not a `bool`, refuses the
+transition (400, `workflow-transition-invalid`). A `when` that is not a
+string, or does not compile, makes the condition invalid: it refuses
+everywhere and is logged at ERROR once per value, as a malformed
+`authorized_transitions` is. A superuser's write is not asked.
+`__INITIALIZE__` and `__SAME_STATE__` are transitions like any other here.
+
+For example, on a checklist type whose states hold `assignees` (a mapping of
+a state's name to the IRI of the user who acts there), a Participant role in
+an organization's context:
+
+```json
+{
+  "http.GET": ["myapp://Checklist"],
+  "http.PUT": {
+    "myapp://Checklist": {
+      "condition": {
+        "operator": "scrud_workflow",
+        "authorized_transitions": ["__SAME_STATE__", "submit"],
+        "when": "prior_states.exists(s, s in stored.assignees && stored.assignees[s] == requester.iri)"
+      },
+      "message": "Only the assignee of the checklist's current step can change it."
+    }
+  }
+}
+```
+
+lets only the assignee of a state the stored checklist is in change it in
+place or submit it. An Assigner role holds `__INITIALIZE__` with no `when`,
+and `__SAME_STATE__` with
+`"when": "!changed(stored, proposed, ['answers', 'submitted', 'review'])"`: it
+may create checklists and reassign them, never answer them. A rule on another
+method is a plain CEL condition, for instance "only the assignee may delete
+while filling", `http.DELETE` conditioned on
+`"filling" in prior_states && stored.assignees.filling == requester.iri`.
+
+scrud installs its hook: when the app is ready it makes
+`scrud_django.core.facts.request_fields` scoped-rbac's default
+`REQUEST_FIELDS`, so a project that leaves the setting out gets the facts in
+every condition. A project may set `SCOPED_RBAC["REQUEST_FIELDS"]` to
+`"scrud_django.core.facts.request_fields"`, or to a hook of its own that
+calls it, extends what it returns and sets `extends = True` on itself (scrud
+trusts such a hook to call its own). Any other hook is a configuration error
+(`scrud_django.E020`, a system check that `manage.py check`, `runserver` and
+`migrate` run; a WSGI or ASGI server does not run system checks when it starts): conditions
+would read none of the facts, and a body's field named like one would be
+read in its place.
+
+The facts describe the operation, not the check: in every check of a write's
+own (the request, object, workflow and post-save checks, and the reasons of a
+refusal) they read the same `stored`, the content before the write, and `proposed`, what the
+write writes, so `stored.owner == requester.iri` on `http.PUT` lets an owner
+hand the resource over (the post-save check, which sees the row as saved,
+reads the stored content, not the saved one). A check of a stored resource
+that scrud marks as one (whether it is readable, the controls a page offers)
+reads it as `stored`, with `proposed` null (a POST's, as a hypothetical
+create: `stored` null and `proposed` the resource). During a request that carries a
+body (POST, PUT, PATCH), a check that is neither reads `stored` and
+`proposed` as null: a condition reading a field of either
+(`stored.owner == requester.iri`) fails closed there, but one testing for
+null (`stored == null`, `proposed == null`) is true, so never grant on that
+form for such a check. An app's own hook that checks something during a
+write is not told a fact it cannot know. A field the body sets is decided
+on the saved row by the write's post-save check, where it makes one (a
+plain condition, `owner == requester.iri`, reads the saved row's field).
+
+A check of `http.GET` or `http.HEAD` always reads its resource as `stored`,
+whatever the request's method. In app code: a hook's `http.GET` check during a
+write reads the resource it is given as `stored`, so never hand a GET check a
+request body (it would read the body as the stored content).
+
+On an item route (GET, HEAD, PUT, PATCH, DELETE) the request check runs before
+the item is looked up, so a condition that reads `stored` or `prior_states`
+is unknown there. The request check defers every decision it cannot make,
+not only those: a condition is decided at the request check when it can be
+decided there, and one that cannot (one reading `stored` or `prior_states`,
+or a content field the request lacks: any field on a body-less GET, HEAD or
+DELETE, a field a PUT's body leaves out) passes that check, and the object
+check (then a write's workflow and post-save checks) decides. A reader the
+grant conditions only on `stored` therefore gets a 404 or the item where it
+used to get a 403 from the request check. This widens existing grants: a
+conditional-only `http.GET`, `http.HEAD` or `http.DELETE` grant on a type's
+content fields, inert on its detail route until now (its request check
+refused it, unless another grant passed that check), now takes effect
+there, decided by the object check on the stored content; so does a
+`http.PUT` grant on a field the body leaves out.
+Review such grants before upgrading. The public
+`scrud_django.core.resources.check_request` stays strict. On DRF, a view
+override that skips `get_object()` under a deferred grant would never run the
+deciding check, so it fails with `ImproperlyConfigured` and its write rolls
+back. A view that sets its own `permission_classes` keeps `IsAuthorized`; one
+of scrud's own resource viewsets that inherits the default gets
+`ItemRequestDefers`.
+
+The resource routes (ninja's, and DRF's viewsets that inherit their
+permissions), the family routes and the UI's item pages defer. An app's own
+model's routes on ninja (`ModelWorkflow.covered`, `ModelWorkflow.write` and
+`.delete`) behave as they do: a plain `stored.title == requester.iri` on its
+GET, PUT or DELETE allows the owner and refuses anyone else (a 403 for a
+reader, a 404 for anyone else), its request check deferring what it cannot
+decide to the row (see
+[Your own models with workflow](#your-own-models-with-workflow-ninja)). There,
+an own model's `stored` is the row as its workflow reads it (`state_of`),
+never `null`. A check scrud makes of a model's row reads it as `stored`: a
+governed row as its workflow state, any other as a plain condition reads
+it, its `to_cel()`, else `{}`; so does the object check of DRF's
+`GenericViewMixin`, whose PUT or PATCH reads `proposed` as the body as sent
+(its request check too, with `stored` null there), as ninja's covered
+routes do: `proposed.text == "ok"` allows a write of `"ok"` and nothing
+else, and `proposed == null` allows no write. The write's facts are only
+its own checks' (its action, on its type, of its row): a check an app's
+permission class makes of another type during the write reads `stored` and
+`proposed` as null (one of the write's type and action on another row is
+told apart only when it names that row as a model instance and the check
+knows the write's row: follow-up `facts-same-type-other-row`). On DRF, an app's own
+`GenericViewMixin` view keeps the `permission_classes` it sets: with
+`IsAuthorized`, its request check is strict, so a condition reading
+`stored` refuses at it, the owner included (follow-up
+`own-model-drf-request-check`).
+
+**Never write `stored == null || ...` for a write served outside those
+routes.** A PUT or PATCH of an own model served by scoped-rbac's blocks
+alone (`rbac_load`, `item_check`, `crud_router`, not wrapped in
+`ModelWorkflow.covered`) checks the row with `stored` and `proposed` null
+(scrud cannot tell such a check from one of the body, so it reads neither),
+so that form is true there for every holder of the grant, and any of them
+may write any row (follow-up `own-model-blocks-unmarked-writes`). It is
+safe only where an object check reads the row: on `ModelWorkflow.covered`
+routes, `ModelWorkflow.write` and `.delete`, scrud's resource, family and
+UI routes, and DRF's `GenericViewMixin` views whose `update` and `destroy`
+look the row up with `get_object()`. An override that looks it up any
+other way runs no object check, so the request check decides alone, with
+`stored` null, and that form lets every holder write or delete any row
+(follow-up `own-model-drf-owed-object-check`). A plain
+`stored.x == requester.iri` fails closed everywhere.
+
+Cost: `prior_states` matches the stored content against the workflow policy's
+state expressions in each check that reads the facts (each row of a
+conditional list). It is computed whenever the text of the requester's
+policy, all of their roles' grants, mentions `prior_states` anywhere, not
+only for the conditions that read it: one grant reading it makes every check
+of that requester's requests compute it. Each type's workflow policy in a
+context is looked up once per request.
+
+A 401 or 403 problem, and a workflow 400, carries `reasons`: the messages of
+the conditions that refused (a grant's `"message"`). A 404, and a workflow
+refusal answered as a 404 to hide the item, never carry it, nor does a refusal
+of a requester who may not read the object; the UI lists the reasons in its
+notice and its refused form. A refusal with no messages answers as before. A
+settings-default policy needs the list form for a condition with a message:
+`{ctx: {action: [{type: {"condition": ..., "message": ...}}]}}`.
+
+Deferred work on all this is in
+[Follow-ups](docs/follow-ups.md) (`own-model-drf-request-check`,
+`own-model-blocks-unmarked-writes`, `own-model-drf-owed-object-check`,
+`facts-same-type-other-row`,
+`deferral-keyed-on-method`, `item-request-defers-unguarded`,
+`dispatch-clears-owed-object-check`, `facts-projections`, `refusal-reasons-to-non-readers`,
+`stored-definitions-with-reserved-names`, `request-fields-default-hook`).
 
 A list shows what the detail route shows, as far as the view's
 `IsAuthorized` permissions (and subclasses of it) decide: an object such a

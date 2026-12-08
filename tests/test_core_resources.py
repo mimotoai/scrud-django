@@ -18,7 +18,7 @@ from scoped_rbac import access
 
 from scrud_django import collection_type_uri_for
 from scrud_django.core.authz import content_of
-from scrud_django.core.requirements import GrantsLeaf
+from scrud_django.core.requirements import GrantsLeaf, checking_item_request
 from scrud_django.models import Resource
 from scrud_django.registration import ResourceRegistration, get_resource_type_for
 
@@ -159,10 +159,22 @@ def test_load_404_vs_403():
     for method in ("GET", "PUT"):
         with pytest.raises(access.AccessDenied):
             load("anonymous", method)
-    # A reader whose grant is conditioned on the object is refused by the
-    # request check of an item (scoped-rbac's authorize_request).
-    with pytest.raises(access.AccessDenied):
+    # A reader whose grant is conditioned on the object: the item's request
+    # check cannot decide it before the lookup and defers it (#60), and the
+    # object check decides: the note in "a" is not readable (a 404), one in
+    # "b" is.
+    with pytest.raises(Http404):
         load("conditioned", "GET")
+    assert (
+        load_for_read(
+            request_of("GET", matrix["conditioned"]),
+            resource_type,
+            other.pk,
+            requirement=requirement,
+            method="GET",
+        )
+        == other
+    )
     assert load("writer-a", "PUT") == note
     assert load("superuser", "DELETE") == note
 
@@ -598,10 +610,12 @@ def test_load_for_read_asks_the_request_check():
 @test_context
 def test_load_for_read_refuses_at_request_level_before_the_lookup():
     """A requester the method's request check refuses (anonymous, a reader
-    whose grant is conditioned on the object, a reader asking for a
-    DELETE) gets a 403 for an existing and a missing key alike, as on the
-    DRF route (``initial()`` asks the permissions before ``get_object()``):
-    nothing tells whether the key exists."""
+    asking for a DELETE) gets a 403 for an existing and a missing key alike,
+    as on the DRF route (``initial()`` asks the permissions before
+    ``get_object()``): nothing tells whether the key exists. A reader whose
+    grant is conditioned on the object is not refused there: the item's
+    request check defers what it cannot decide (#60), and the object check
+    answers a 404 for an unreadable and a missing key alike."""
     from scrud_django.core.resources import load_for_read
 
     resource_type = json_ld()
@@ -611,7 +625,6 @@ def test_load_for_read_refuses_at_request_level_before_the_lookup():
     for name, method in (
         ("anonymous", "GET"),
         ("anonymous", "DELETE"),
-        ("conditioned", "GET"),
         ("reader-a", "DELETE"),
         ("lister-a", "PUT"),
     ):
@@ -635,6 +648,24 @@ def test_load_for_read_refuses_at_request_level_before_the_lookup():
                 response = client.delete(url)
             expected = 401 if name == "anonymous" else 403
             assert response.status_code == expected, (name, method, pk)
+    # The conditioned reader ("rbac_context == 'b'"): the note in "b" is
+    # read, the one in "a" and a missing key are alike a 404.
+    conditioned = matrix["conditioned"]
+    for pk, expected in ((stored[0].pk, 404), (stored[1].pk, 200), (missing, 404)):
+        try:
+            load_for_read(
+                request_of("GET", conditioned),
+                resource_type,
+                pk,
+                requirement=[GrantsLeaf(JSON_LD)],
+                method="GET",
+            )
+            facade = 200
+        except Http404:
+            facade = 404
+        url = reverse("json-ld-detail", args=[pk])
+        response = client_of(conditioned).get(url, HTTP_ACCEPT="application/json")
+        assert (facade, response.status_code) == (expected, expected), pk
 
 
 @pytest.mark.django_db
@@ -724,6 +755,11 @@ def test_check_request():
         assert not allows("conditioned", method, list_route=True)
         assert allows("reader-a", method, list_route=False)
         assert not allows("conditioned", method, list_route=False)
+        # Only where an object check follows (`checking_item_request`, which
+        # load_for_read and the item routes enter) does an item's request
+        # check defer what it cannot decide before the lookup (#60).
+        with checking_item_request():
+            assert allows("conditioned", method, list_route=False)
         assert not allows(
             "superuser",
             method,

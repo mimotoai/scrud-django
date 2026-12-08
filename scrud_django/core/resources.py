@@ -12,7 +12,9 @@ requester refused every method). The list's and the writes' functions are re-exp
 A refusal of an object the requester cannot read is a 404 (``Http404``),
 for every method: another answer would reveal that it exists. A refusal of
 one they can read is ``access.AccessDenied`` (403), for the front end to
-answer as it answers access errors.
+answer as it answers access errors. The reasons a refusal of an item
+carries (the messages of the requester's conditions) are told only to one
+who may read it (`item_refusal_shows_reasons`).
 
 The request check of a route (`check_request`: the list grant for a list's
 GET, else ``has_permission`` of each entry of the requirement, a
@@ -33,10 +35,17 @@ readability ask an option's object checks alone.
 """
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import (
+    FieldError,
+    MultipleObjectsReturned,
+    ObjectDoesNotExist,
+    PermissionDenied,
+    ValidationError,
+)
 from django.http import Http404
 from scoped_rbac import access
 from scoped_rbac.policy import Permission
@@ -49,8 +58,15 @@ from scrudful.conditional import (
 )
 
 from scrud_django import collection_type_uri_for
-from scrud_django.core.authz import _not_checking_write, content_of
+from scrud_django.core import refusals
+from scrud_django.core.authz import (
+    _not_checking_write,
+    content_of,
+    refusal_reasons_in_context,
+    resource_contexts,
+)
 from scrud_django.core.errors import precondition_answer
+from scrud_django.core.facts import reading_stored, record_write
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     content_filtered,
     evaluate_list_preconditions,
@@ -67,6 +83,7 @@ from scrud_django.core.requirements import (
     _trusted,
     as_get,
     asks_grants_itself,
+    checking_item_request,
     grants_allow,
     is_hook,
     option_allows_request,
@@ -192,13 +209,16 @@ def readable_content(
     grants (empty, or hooks only) is ``ImproperlyConfigured``: it would read
     as readable by anyone."""
     requirement = Requirement.of(requirement, caller="readable_content")
-    return _readable_content(
-        read,
-        content,
-        requirement,
-        permission=permission,
-        request_checks=True,
-    )
+    # A GET of the detail route: an option's request check passes what it
+    # cannot decide to its object checks, which follow (`check_request`).
+    with checking_item_request():
+        return _readable_content(
+            read,
+            content,
+            requirement,
+            permission=permission,
+            request_checks=True,
+        )
 
 
 def _readable_content(
@@ -209,8 +229,10 @@ def _readable_content(
     hooks only for a view with no ``IsAuthorized``, which then reads as
     readable, as scoped-rbac's ``is_readable`` has it (a refusal by its
     other permissions stays a 403). Their object checks ask no request
-    check (`request_checks`, the facade's)."""
-    with _not_checking_write():
+    check (`request_checks`, the facade's). `content` is stored: a condition
+    reads it as stored (`reading_stored`), whatever write the request
+    makes."""
+    with _not_checking_write(), reading_stored(read):
         if grants:
             if permission is None:
                 allowed = readable_by_grants(requirement, read, content)
@@ -231,6 +253,79 @@ def object_readable(
     request's method (`as_get`): `readable_content` of its content. Tells a
     404 from a 403 (`load_for_read`)."""
     return readable_content(as_get(request), content_of(obj), requirement)
+
+
+def item_refusal_shows_reasons(
+    resource_type, pk, readable: Callable[[Resource], bool]
+) -> bool:
+    """Whether a refusal (401 or 403) of a request to the item `pk` of
+    `resource_type` may carry its ``reasons``, the messages of the
+    requester's conditions that refused it: only when the item exists (a
+    `pk` that is no key does not), is not stored in a reserved context, and
+    `readable` holds of it, the front end's readability of the item for the
+    requester as a GET of its detail route has it (`object_readable`, or the
+    DRF view's). Whoever may not read it must not learn what the conditions
+    ask of it (spec 2026-12-06 §4: a reason would reveal content the
+    requester may not read), as the UI shows them no condition's message
+    (``scrud_django.ui.authz.refusal_messages``).
+
+    The row is read as the router reads it, unlocked: a refused request
+    never waits for the lock or holds it. Call it before the answer marks
+    the request's transaction for rollback (DRF's exception handler does),
+    after which no query can run."""
+    queryset = Resource.objects.filter(resource_type=resource_type)
+    return refusal_shows_reasons_of(queryset, {"pk": pk}, readable)
+
+
+def refusal_shows_reasons_of(queryset, lookup: Mapping, readable) -> bool:
+    """`item_refusal_shows_reasons` of the object of `queryset` that
+    `lookup` (``{field: value}``) names, any model's (an own model's,
+    ``scrud_django.drf.mixins.GenericViewMixin``): ``False`` when there is
+    none (a value the field cannot take, or a lookup the queryset cannot
+    filter by, included: told nothing), or it is stored in a reserved
+    context; else whether `readable` holds of it."""
+    try:
+        obj = queryset.get(**lookup)
+    except (
+        ObjectDoesNotExist,
+        MultipleObjectsReturned,
+        FieldError,
+        TypeError,
+        ValueError,
+        ValidationError,
+    ):
+        return False
+    if access.stored_in_reserved_context(obj):
+        return False
+    return bool(readable(obj))
+
+
+@contextmanager
+def item_refusal(request, resource_type, pk, requirement: Requirement | Sequence):
+    """The block in which `request` to the item `pk` of `resource_type` is
+    checked (and written): a refusal (``access.AccessDenied``, 403 or 401)
+    leaving it carries its ``reasons`` only when the requester may read the
+    item (`item_refusal_shows_reasons`, with `object_readable` of
+    `requirement`); for anyone else it is raised again without them (its
+    class and message kept, `refusals.without_reasons`), as the DRF routes
+    withhold them (``scrud_django.drf.exceptions.reasons_withheld``). A
+    front end wraps an item route's checks and write in it (the ninja
+    routes, the UI's item pages and the studio's answers). A refusal
+    without reasons, any other error, and a refusal on the copy ``Allow``
+    checks a method on (``access.checks_allow``: never answered), pass as
+    they are."""
+    try:
+        yield
+    except access.AccessDenied as exc:
+        if access.checks_allow(request):
+            raise
+        if exc.reasons and not item_refusal_shows_reasons(
+            resource_type,
+            pk,
+            lambda obj: object_readable(request, resource_type, obj, requirement),
+        ):
+            raise refusals.without_reasons(exc) from exc
+        raise
 
 
 def found_item(resource_type, obj: Resource) -> Resource:
@@ -260,7 +355,12 @@ def check_grants_in_each_context(request, content, requirement, permission) -> N
     ):
         return
     if not grants_allow(requirement, request, content, permission):
-        raise access.AccessDenied()
+        # Its reasons, as `grants_allow` read the grants (deferred).
+        raise access.AccessDenied(
+            reasons=lambda: refusal_reasons_in_context(
+                request, permission, content, resource_contexts(content)
+            )
+        )
 
 
 def _object_permitted(request, resource_type, content, requirement, *, body=None):
@@ -297,10 +397,18 @@ def _object_permitted(request, resource_type, content, requirement, *, body=None
         return entry.has_object_permission(request, content)
 
     try:
-        if not all(meets(entry) for entry in requirement):
-            return False
+        # An item's object check: an option's request check passes what it
+        # cannot decide to the option's object checks, which follow, as on
+        # the route (`check_request`).
+        with checking_item_request():
+            if not all(meets(entry) for entry in requirement):
+                return False
         check_grants_in_each_context(request, content, requirement, permission)
-    except (PermissionDenied, access.AccessDenied):
+    except access.AccessDenied as exc:
+        refusal = exc  # `exc` is unbound when the except clause ends.
+        access.record_reasons(request, lambda: refusal.reasons)
+        return False
+    except PermissionDenied:
         return False
     return True
 
@@ -329,14 +437,17 @@ def check_object(
     `validate_write` do."""
     requirement = Requirement.of(requirement, caller="check_object")
     with authorizing_write(request, covered=covered):
-        permitted = _object_permitted(
-            request, resource_type, content_of(obj), requirement, body=body
+        permitted, reasons = _decided_with_reasons(
+            request,
+            lambda: _object_permitted(
+                request, resource_type, content_of(obj), requirement, body=body
+            ),
         )
     if permitted:
         return
     if not object_readable(request, resource_type, obj, requirement):
         raise Http404
-    raise access.AccessDenied()
+    raise access.AccessDenied(reasons=reasons)
 
 
 def load_for_read(
@@ -408,7 +519,12 @@ def load_for_read(
             checked = _options_copy(request, method)
         else:
             checked = _as_method(request, method)
-        check_request(checked, resource_type, requirement, list_route=False, body=body)
+        # The object check follows, below: what it cannot decide yet, it
+        # defers to it.
+        with checking_item_request():
+            check_request(
+                checked, resource_type, requirement, list_route=False, body=body
+            )
     # A HEAD is served where a GET is.
     refuse_unserved(resource_type, "GET" if method == "HEAD" else method, item=True)
     queryset = Resource.objects.filter(resource_type=resource_type)
@@ -421,6 +537,15 @@ def load_for_read(
         # DRF's get_object_or_404: a pk that is no key is missing too.
         raise Http404 from None
     found_item(resource_type, obj)
+    if body is not None and method == request.method and _writes_a_body(request):
+        # The content before the write, for its object check and every
+        # check after it (`core.facts`).
+        record_write(
+            request,
+            stored=content_of(obj),
+            type_iris=(resource_type.type_uri,),
+            pk=obj.pk,
+        )
     check_object(
         _as_method(request, method),
         resource_type,
@@ -587,6 +712,13 @@ def _as_list_requirement(requirement):
     )
 
 
+def _writes_a_body(request) -> bool:
+    """Whether `request` is a write whose body its checks read: a POST or
+    PUT, not scrudful's body-less copy of an OPTIONS
+    (``access.checks_allow``)."""
+    return request.method in ("POST", "PUT") and not access.checks_allow(request)
+
+
 def check_request(
     request,
     resource_type,
@@ -614,6 +746,17 @@ def check_request(
       that writes none, in the default context ``""``, unless `request` is
       the body-less copy ``Allow`` checks, ``access.checks_allow``).
 
+    It decides: an undetermined decision (a condition reading ``stored``,
+    ``null`` before the lookup) refuses, so a caller that looks the item up
+    itself without its object check lets nothing through. A caller whose
+    item's object check follows (`load_for_read`, `validate_write`,
+    `scrud_django.core.writes.item_write_answer`, the ninja and UI item
+    routes) asks it inside `checking_item_request`, where a `GrantsLeaf`
+    passes a GET's, HEAD's, PUT's, PATCH's or DELETE's undetermined decision
+    to that object check and, for a PUT, the workflow and post-save checks,
+    each of which must allow, as the DRF route's ``ItemRequestDefers`` does.
+    A create and a list defer nothing more than scoped-rbac does.
+
     The front end runs `scrud_django.core.bodies.check_body` on a write's
     body first: DRF answers a malformed body 400 before any 403.
 
@@ -634,13 +777,44 @@ def check_request(
     if list_route and request.method in ("GET", "HEAD"):
         read = as_get(request)
         with authorizing_write(read, covered=False):
-            allowed = _request_checks_pass(read, _as_list_requirement(requirement))
+            allowed, reasons = _decided_with_reasons(
+                read,
+                lambda: _request_checks_pass(read, _as_list_requirement(requirement)),
+            )
     else:
+        if body is not None and _writes_a_body(request):
+            # The write's facts, before its first check (`core.facts`), and
+            # the types its checks name.
+            record_write(
+                request,
+                proposed=body,
+                type_iris=(
+                    resource_type.type_uri,
+                    *(
+                        getattr(leaf, "type_iri", None)
+                        for leaf in requirement_leaves(requirement)
+                    ),
+                ),
+            )
         covered = COVERED_LIST_METHOD if list_route else COVERED_ITEM_METHOD
         with authorizing_write(request, covered=request.method == covered):
-            allowed = _request_checks_pass(request, requirement, body)
+            allowed, reasons = _decided_with_reasons(
+                request, lambda: _request_checks_pass(request, requirement, body)
+            )
     if not allowed:
-        raise access.AccessDenied()
+        raise access.AccessDenied(reasons=reasons)
+
+
+def _decided_with_reasons(request, decide) -> tuple[bool, tuple[str, ...]]:
+    """``(allowed, reasons)``: `decide`'s decision, and, when it refuses,
+    the reasons its checks recorded (``access.record_reasons``, cleared
+    first), read now: in the block the caller runs it in, whose facts the
+    checks read (`scrud_django.core.refusals`)."""
+    access.record_reasons(request, ())
+    allowed = decide()
+    reasons = () if allowed else access.recorded_reasons(request)
+    access.record_reasons(request, ())
+    return allowed, reasons
 
 
 def allowed_methods(
@@ -667,7 +841,9 @@ def allowed_methods(
        as the DRF route's do, but for the list's GET, whose are those of
        `list_requirement` (by default a `GrantsLeaf` of the type's list
        type, ``collection_type_uri_for``): the DRF route names the list's
-       type for its ``list`` action only.
+       type for its ``list`` action only. An item's pass an undetermined
+       decision, as its route's request check does (`check_request`): step
+       2 decides.
     2. Only when one passed, for an item: the object is as the first method
        that passed loads it (``Http404`` for one stored in a reserved
        context, `found_item`), and each method that passed is checked
@@ -776,7 +952,10 @@ def _request_allowed(
         requirements = {"GET": list_requirement}
     allowed = {}
     for method, copy_ in copies.items():
-        with authorizing_write(copy_, covered=method == covered):
+        with (
+            authorizing_write(copy_, covered=method == covered),
+            checking_item_request() if item else nullcontext(),
+        ):
             allowed[method] = _request_checks_pass(
                 copy_, requirements.get(method, requirement)
             )
