@@ -709,3 +709,130 @@ def test_a_row_outside_the_queryset_is_missing_under_a_deferred_grant():
     request = _request("delete", user, article)
     with pytest.raises(access.ObjectNotFound):
         load(request, pk=str(article.pk))
+
+
+# Fix round 2.
+
+# 1. A covered item hook whose lookup the covered layer cannot make, or
+# whose row lies outside the covered queryset, fails closed: its load's
+# object check reads the row it loads as `stored`, never null.
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_a_lookup_the_covered_layer_cannot_make_is_a_configuration_error():
+    from django.core.exceptions import ImproperlyConfigured
+    from scoped_rbac.ninja import rbac_load
+
+    owner, other, article = owners(OWNS_OR_UNLOOKED)
+    load = ARTICLE_WORKFLOW.covered(
+        rbac_load(Article, ARTICLE, lookup="id", post_save_checked=True), item=True
+    )
+    request = RequestFactory().put(
+        url(article), json.dumps(body_of(article)), content_type="application/json"
+    )
+    request.user = other
+    request._dont_enforce_csrf_checks = True
+    with pytest.raises(ImproperlyConfigured):
+        load(request, id=str(article.pk))
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_a_row_outside_a_narrower_covered_queryset_is_not_loaded_unchecked():
+    """The covered layer's queryset leaves out a row the load's finds: the
+    load's object check still reads that row as ``stored`` (the unlooked
+    form does not open it to a non-owner)."""
+    from scoped_rbac.ninja import rbac_load
+
+    owner, other, article = owners(OWNS_OR_UNLOOKED)
+    load = ARTICLE_WORKFLOW.covered(
+        rbac_load(Article, ARTICLE, post_save_checked=True),
+        item=True,
+        queryset=Article.objects.exclude(pk=article.pk),
+    )
+    request = RequestFactory().put(
+        url(article), json.dumps(body_of(article)), content_type="application/json"
+    )
+    request.user = other
+    request._dont_enforce_csrf_checks = True
+    with pytest.raises(access.AccessError):
+        load(request, pk=str(article.pk))
+
+
+# 2. DRF's GenericViewMixin PUT and PATCH: the write's object check reads
+# `stored` as the row and `proposed` as the body as sent, as ninja's
+# covered routes do.
+
+
+def _patchable_note(user, note, body, method):
+    from django.urls import reverse
+    from django.utils.http import quote_etag
+
+    return getattr(client_for(user), method)(
+        reverse("generic-patchable-notes-detail", args=[note.pk]),
+        json.dumps(body),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(note.etag),
+        HTTP_ACCEPT="application/json",
+    )
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize("method", ["put", "patch"])
+def test_a_drf_own_models_write_never_reads_proposed_as_null(method):
+    from tests.models import Note
+
+    user = user_with((_note_grants_for(method, "proposed == null"), ""))
+    note = _note("before")
+    response = _patchable_note(
+        user, note, {"text": "forbidden", "rbac_context": ""}, method
+    )
+    assert response.status_code == 403, response.content
+    assert Note.objects.get(pk=note.pk).text == "before"
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize("method", ["put", "patch"])
+def test_a_drf_own_models_write_reads_its_body_as_proposed(method):
+    from tests.models import Note
+
+    user = user_with((_note_grants_for(method, 'proposed.text == "ok"'), ""))
+    note = _note("before")
+    response = _patchable_note(
+        user, note, {"text": "forbidden", "rbac_context": ""}, method
+    )
+    assert response.status_code == 403, response.content
+    assert Note.objects.get(pk=note.pk).text == "before"
+    response = _patchable_note(user, note, {"text": "ok", "rbac_context": ""}, method)
+    assert response.status_code == 200, response.content
+    assert Note.objects.get(pk=note.pk).text == "ok"
+
+
+def _note_grants_for(method, condition):
+    from tests.urls import NOTE
+
+    action = f"http.{method.upper()}"
+    return {"http.GET": [NOTE], action: {NOTE: cel(condition)}}
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_ninja_own_models_put_reads_proposed_as_drf_does():
+    """Parity: ninja's covered PUT reads the body as ``proposed`` too."""
+    grants = {**READS, "http.PUT": {ARTICLE: cel("proposed == null")}}
+    user = user_with((grants, "a"))
+    article = stored("before")
+    response = put(user, article, {**body_of(article), "title": "forbidden"})
+    assert response.status_code == 403, response.content
+    assert row(article)["title"] == "before"
+    grants = {**READS, "http.PUT": {ARTICLE: cel('proposed.title == "ok"')}}
+    user = user_with((grants, "a"))
+    response = put(user, article, {**body_of(article), "title": "forbidden"})
+    assert response.status_code == 403, response.content
+    assert row(article)["title"] == "before"
+    response = put(user, article, {**body_of(article), "title": "ok"})
+    assert response.status_code == 200, response.content
+    assert row(article)["title"] == "ok"

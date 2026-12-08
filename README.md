@@ -727,9 +727,11 @@ def destroy_article(request, pk: str, obj):
   `stored`, or a field the request lacks: any field on a body-less GET,
   HEAD or DELETE, one a PUT's body leaves out) is decided on the row the
   route names (the row of `covered`'s `queryset`, whose `lookup` field is
-  the path parameter: pass the load's queryset, as above; by default the
-  model's base manager; a 404 when there is none): the hook runs with that
-  row as `stored` and its fields (the model's `to_cel()`; none for a model
+  the path parameter: pass the load's queryset and lookup, as above; by
+  default the model's base manager and `pk`, and a route without that path
+  parameter raises `ImproperlyConfigured`; a 404 when there is none, the
+  load's object check still reading a row it finds as `stored`): the
+  hook runs with that row as `stored` and its fields (the model's `to_cel()`; none for a model
   without one) in its request and object checks (a PUT's body as
   `proposed`), and a refusal there is a 403 for a reader of the row and a
   404 for anyone else, as the object check hides it. This widens a
@@ -2177,8 +2179,13 @@ that scrud marks as one (whether it is readable, the controls a page offers)
 reads it as `stored`, with `proposed` null (a POST's, as a hypothetical
 create: `stored` null and `proposed` the resource). During a request that carries a
 body (POST, PUT, PATCH), a check that is neither reads `stored` and
-`proposed` as null, so a condition on them fails closed: an app's own hook
-that checks something during a write is not told a fact it cannot know.
+`proposed` as null: a condition reading a field of either
+(`stored.owner == requester.iri`) fails closed there, but one testing for
+null (`stored == null`, `proposed == null`) is true, so never grant on that
+form for such a check. An app's own hook that checks something during a
+write is not told a fact it cannot know. A field the body sets is decided
+on the saved row by the write's post-save check, where it makes one (a
+plain condition, `owner == requester.iri`, reads the saved row's field).
 
 A check of `http.GET` or `http.HEAD` always reads its resource as `stored`,
 whatever the request's method. In app code: a hook's `http.GET` check during a
@@ -2220,7 +2227,10 @@ an own model's `stored` is the row as its workflow reads it (`state_of`),
 never `null`. A check scrud makes of a model's row reads it as `stored`: a
 governed row as its workflow state, any other as a plain condition reads
 it, its `to_cel()`, else `{}`; so does the object check of DRF's
-`GenericViewMixin` (`proposed` null). On DRF, an app's own
+`GenericViewMixin`, whose PUT or PATCH reads `proposed` as the body as sent
+(its request check too, with `stored` unknown there), as ninja's covered
+routes do: `proposed.text == "ok"` allows a write of `"ok"` and nothing
+else, and `proposed == null` allows no write. On DRF, an app's own
 `GenericViewMixin` view keeps the `permission_classes` it sets: with
 `IsAuthorized`, its request check is strict, so a condition reading
 `stored` refuses at it, the owner included (follow-up

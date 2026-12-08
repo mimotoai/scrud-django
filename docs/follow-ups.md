@@ -3178,13 +3178,15 @@ of it, or ask the request check strictly there. Test: in
 On DRF, an app's own model served by a `GenericViewMixin` view
 (`tests.urls.NoteViewSet`) is checked by the `permission_classes` the view
 sets, scoped-rbac's `IsAuthorized` as the README advises, whose item request
-check is strict: before the lookup it reads `stored` as null, so a plain
+check is strict: before the lookup it reads `stored` as null (a PUT's or
+PATCH's as unknown, since fix round 2 of `own-model-stored-in-object-check`), so a plain
 condition reading `stored` (`stored.text == requester.iri`) is refused there,
 the owner included, where ninja's own-model routes (`ModelWorkflow.covered`,
 `.write`, `.delete`) decide it on the row. It fails closed. Its object check
 reads the row as `stored` (`core.facts`: a governed model's workflow state,
-else its `to_cel()`, else `{}`; run under `reading_stored`, so a PUT's
-too, with `proposed` null), so the `stored == null || ...` form no longer
+else its `to_cel()`, else `{}`; run under `reading_stored`, a PUT's or
+PATCH's under `writing_stored`, with `proposed` the body as sent), so the
+`stored == null || ...` form no longer
 opens its GET, PUT or DELETE (`tests/test_own_model_facts.py`
 `::test_a_drf_own_models_object_check_reads_its_row_as_stored`,
 `::test_a_drf_own_models_put_is_not_opened_by_the_unlooked_form`). A

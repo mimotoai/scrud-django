@@ -258,9 +258,14 @@ running the hook under `after_the_lookup` (`stored` the row, and its
 leave it to their object check under the lock. A row read as `stored`
 (`_as_read`, `after_the_lookup`) is a governed row's workflow state
 (`core.transitions.governed_state`), any other model instance's
-`to_cel()` or `{}`, never null. DRF's `GenericViewMixin` object check runs
-under `reading_stored`, but its request check stays strict (follow-up
-`own-model-drf-request-check`); scoped-rbac's blocks without `covered`
+`to_cel()` or `{}`, never null. A covered item hook's `lookup` must be a
+path parameter of its route (else `ImproperlyConfigured`), and a row the
+covered lookup misses still runs the hook under `after_the_lookup` (its
+load's object check reads the row it finds). DRF's `GenericViewMixin`
+object check runs under `reading_stored`, a PUT's or PATCH's under
+`writing_stored` (the row as `stored`, the body as sent as `proposed`), and
+its request check reads that body as `proposed` (`stored` `UNKNOWN`) but
+stays strict (follow-up `own-model-drf-request-check`); scoped-rbac's blocks without `covered`
 still read null facts in a PUT's checks (follow-up
 `own-model-blocks-unmarked-writes`).
 

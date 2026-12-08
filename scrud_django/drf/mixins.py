@@ -39,7 +39,14 @@ from scrud_django.core.bodies import (
     max_body_depth,  # noqa: F401
 )
 from scrud_django.core.bodies import check_body as core_check_body
-from scrud_django.core.facts import reading_stored, record_write, write_scope
+from scrud_django.core.facts import (
+    before_the_lookup,
+    checking_operation,
+    reading_stored,
+    record_write,
+    write_scope,
+    writing_stored,
+)
 from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     LIST_PRECONDITIONS,
     evaluate_list_preconditions,
@@ -815,11 +822,7 @@ class ListValidatorsMixin:
         write_checks = getattr(self, "write_checks", None)
         with checks_read_content(self):
             try:
-                with (
-                    write_checks(request)
-                    if callable(write_checks)
-                    else reading_stored(request)
-                ):
+                with self._object_checks_facts(request, write_checks):
                     super().check_object_permissions(request, obj)
                     self.check_grants_in_each_context(request, obj)
                     self.check_object_hooks(request, obj)
@@ -830,6 +833,17 @@ class ListValidatorsMixin:
         # What the request check deferred, this one decided
         # (`scrud_django.drf.permissions.ItemRequestDefers`).
         settle_object_check(request)
+
+    def _object_checks_facts(self, request, write_checks):
+        """The block of `check_object_permissions`'s checks: `write_checks`
+        (`ResourceViewMixin`'s); else, for a PUT or PATCH,
+        `writing_stored` (the object as ``stored``, the body as sent as
+        ``proposed``); else `reading_stored`."""
+        if callable(write_checks):
+            return write_checks(request)
+        if request.method in ("PUT", "PATCH") and not access.checks_allow(request):
+            return writing_stored(request, proposed=access.body_mapping(request.data))
+        return reading_stored(request)
 
     def type_hooks(self):
         """The `scrud_django.core.types.HookLeaf` of the hooks registered for
@@ -1887,6 +1901,30 @@ class GenericViewMixin(
                 f"locked_write_database() to return {selected!r} (and create "
                 "there too)."
             )
+
+    def check_permissions(self, request):
+        """DRF's request check, whose PUT or PATCH reads ``proposed`` as the
+        body as sent (``stored`` unknown before the lookup,
+        `before_the_lookup`), as scrud's resource routes and ninja's
+        covered routes read it: a grant on what the write writes
+        (``proposed.text == "ok"``) is decided there, and the object check
+        reads it again with the row as ``stored``
+        (`ListValidatorsMixin.check_object_permissions`). Without it, a
+        request that carries a body reads ``proposed`` null. A method the
+        view does not serve, and scrudful's body-less copy of an OPTIONS,
+        are checked as DRF checks them."""
+        if (
+            request.method in ("PUT", "PATCH")
+            and request.method in self.allowed_methods
+            and not access.checks_allow(request)
+        ):
+            proposed = access.body_mapping(request.data)
+            with (
+                checking_operation(request, stored=None, proposed=proposed),
+                before_the_lookup(request),
+            ):
+                return super().check_permissions(request)
+        return super().check_permissions(request)
 
     def filter_queryset(self, queryset):
         """DRF's, inside a locked write (`dispatch`) read on its database (the

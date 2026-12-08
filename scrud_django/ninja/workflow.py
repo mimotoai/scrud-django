@@ -32,7 +32,7 @@ from typing import Any
 
 import ninja
 import pydantic
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connections, router, transaction
 from django.db.models import IntegerField, Model, QuerySet
@@ -298,7 +298,8 @@ class ModelWorkflow:
         or a field the request lacks: any field on a body-less request, one
         a PUT's body leaves out) is decided on the row the route names,
         read as above (pass the load's `queryset`): with none, `hook`
-        answers (a refusal it makes is a 404); else `hook` runs with that
+        answers, its object check reading a row it finds as ``stored``
+        all the same (a refusal it makes is a 404); else `hook` runs with that
         row as ``stored`` and its fields (``to_cel()``; ``{}`` for a model
         that gives none) over the request check's resource, as scrud's
         object check reads them (``core.facts.after_the_lookup``; a PUT's
@@ -311,7 +312,10 @@ class ModelWorkflow:
         A hook's PUT is checked in the contexts its body writes, read by the
         hook's ``contexts_from`` (``rbac_load``'s), else scoped-rbac's
         ``default_contexts_from``, keeping the row's when it writes none
-        (``post_save_checked``)."""
+        (``post_save_checked``).
+
+        `lookup` must be a path parameter of the route, as the hook's own:
+        an item route without one raises ``ImproperlyConfigured``."""
 
         def shows(request, params):
             if lookup not in params:
@@ -322,6 +326,11 @@ class ModelWorkflow:
 
         @functools.wraps(hook)
         def run(request, *args, **kwargs):
+            if item and lookup not in kwargs:
+                raise ImproperlyConfigured(
+                    f"{self.iri}'s covered item hook {hook!r} has no {lookup!r}"
+                    " path parameter: pass covered() the lookup its hook makes"
+                )
             told = (
                 self.told_to_readers(request, lambda: shows(request, kwargs))
                 if item
@@ -382,13 +391,19 @@ class ModelWorkflow:
                 return hook(request, *args, **kwargs)
         row = self._looked_up(queryset, lookup, kwargs)
         if row is None:
-            # Missing: the hook answers what it would (its load's 404; a
-            # write scrudful loads again once saved, ``None``), and a
-            # refusal it makes without the row is a 404.
-            try:
-                return hook(request, *args, **kwargs)
-            except access.AccessDenied:
-                raise access.ObjectNotFound() from None
+            # Missing here: the hook answers what it would (its load's 404;
+            # a write scrudful loads again once saved, ``None``), and a
+            # refusal it makes without the row is a 404. Still inside the
+            # item's facts: a row its load finds that this lookup did not
+            # (a narrower `queryset`) is read as `stored` by its object
+            # check, never null.
+            with after_the_lookup(
+                request, stored=None, proposed=proposed, type_iri=self.iri
+            ):
+                try:
+                    return hook(request, *args, **kwargs)
+                except access.AccessDenied:
+                    raise access.ObjectNotFound() from None
         state_of, contexts_for = self._governing()
         with after_the_lookup(
             request,

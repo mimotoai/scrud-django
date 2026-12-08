@@ -58,8 +58,14 @@ another request's write is never masked):
   page offers; a push's check of its source branch): that
   resource as a read reads it, ``stored`` it and ``proposed`` null; a
   POST's as a create of it, ``stored`` null and ``proposed`` it.
+- `writing_stored`, the object check of a write of a stored resource (a
+  PUT or PATCH of DRF's ``GenericViewMixin``, an app's own model): a check
+  of the write's action reads that resource as ``stored`` and the body as
+  sent as ``proposed``; any other check as `reading_stored`.
 - `checking_operation`, a check of an operation scrud makes on the
-  request's behalf (a push's write of each item): that operation's facts.
+  request's behalf (a push's write of each item; with `before_the_lookup`
+  inside it, the request check of DRF's ``GenericViewMixin`` PUT or PATCH,
+  ``proposed`` its body): that operation's facts.
 
 An item route's request check that defers what it cannot decide
 (`before_the_lookup`: inside ``core.requirements.checking_item_request``,
@@ -334,6 +340,33 @@ def reading_stored(request):
     return _marked(request, _STORED)
 
 
+class _StoredWrite:
+    """The mark of `writing_stored`: what the write writes (`proposed`) and
+    its action."""
+
+    __slots__ = ("proposed", "action")
+
+    def __init__(self, proposed: Mapping | None, action: str):
+        self.proposed = proposed
+        self.action = action
+
+
+def writing_stored(request, *, proposed: Mapping | None):
+    """The block in which `request`'s write of a stored resource it checks
+    (a PUT's or PATCH's object check of an app's own model on DRF,
+    ``GenericViewMixin``) runs: a check of the write's action reads the
+    resource it checks as ``stored`` (as `reading_stored`) and `proposed`,
+    the body as sent, as ``proposed``, each as it is in the context
+    evaluated. Any other check reads as in `reading_stored`."""
+    return _marked(
+        request,
+        _StoredWrite(
+            None if proposed is None else snapshot_content(proposed),
+            access.action_iri_for(request.method),
+        ),
+    )
+
+
 def reading_unstored(request):
     """The block in which `request`'s checks are of content that is not
     stored (a draft from its body): each reads ``stored`` and ``proposed``
@@ -566,6 +599,16 @@ def _stored_and_proposed(request, permission, context, resource):
         return _facts_in(mark, context, named)
     if mark is _STORED:
         return _as_read(permission, resource, context, named)
+    if isinstance(mark, _StoredWrite):
+        if permission.action != mark.action:
+            return _as_read(permission, resource, context, named)
+        content = _content(resource, permission)
+        proposed = mark.proposed
+        if named:
+            content = in_context(content, context)
+            if proposed is not None:
+                proposed = with_context(proposed, context)
+        return content, proposed
     if mark is _THE_WRITES:
         facts = record.facts
         if facts is not None and facts.covers(permission, resource):
