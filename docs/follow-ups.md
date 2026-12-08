@@ -4432,3 +4432,19 @@ served by scoped-rbac's blocks without `covered` remain follow-up
 `::test_a_drf_own_models_put_is_not_opened_by_the_unlooked_form`,
 `::test_a_covered_get_decides_a_plain_field_on_the_row`,
 `::test_a_decided_request_check_looks_nothing_up_again`.
+
+Fix round 2, 969b27b ("fix: covered's missing-row hook reads its row; DRF
+GenericViewMixin PUT/PATCH read the body as proposed"): a deferred covered
+request whose row the covered lookup misses runs its hook under
+`after_the_lookup` too, so the load's object check reads the row it finds
+as `stored` (at 7c3e090 a mismatched lookup or a narrower covered queryset
+let the `stored == null || ...` form load a non-owner's row); an item
+route without the covered lookup's path parameter raises
+`ImproperlyConfigured`. DRF's `GenericViewMixin` PUT and PATCH read the
+body as sent as `proposed` (object check: `writing_stored`; request check:
+`stored` unknown), so `proposed == null` no longer passes them. Tests:
+`tests/test_own_model_facts.py`
+`::test_a_lookup_the_covered_layer_cannot_make_is_a_configuration_error`,
+`::test_a_row_outside_a_narrower_covered_queryset_is_not_loaded_unchecked`,
+`::test_a_drf_own_models_write_never_reads_proposed_as_null`,
+`::test_a_drf_own_models_write_reads_its_body_as_proposed`.
