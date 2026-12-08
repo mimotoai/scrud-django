@@ -4447,3 +4447,17 @@ body as sent as `proposed` (object check: `writing_stored`; request check:
 `::test_a_row_outside_a_narrower_covered_queryset_is_not_loaded_unchecked`,
 `::test_a_drf_own_models_write_never_reads_proposed_as_null`,
 `::test_a_drf_own_models_write_reads_its_body_as_proposed`.
+
+Fix round 3, 9e7e6e8 ("fix: a write's facts are only its own checks';
+covered fails closed on a missed or mismatched row"): at 969b27b a DRF
+`GenericViewMixin` PUT's or PATCH's body was `proposed` in every check
+during it, an app's permission class's check of another type included;
+`checking_operation`, `writing_stored` and the request check's
+`after_the_lookup` now give a write's facts only to checks of its action,
+type and item (`WriteFacts.covers`), any other reading null facts. A
+covered hook that loads another row than the covered lookup's raises
+`ImproperlyConfigured`, and one whose row the covered lookup misses reads
+`stored` as unknown. Tests: `tests/test_own_model_facts.py`
+`::test_a_drf_writes_body_is_no_fact_of_another_types_check`,
+`::test_a_hook_loading_another_row_than_the_covered_lookup_is_refused`,
+`::test_a_covered_before_of_a_row_its_lookup_misses_reads_stored_as_unknown`.
