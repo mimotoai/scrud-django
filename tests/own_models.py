@@ -67,13 +67,19 @@ def rows():
 # conditioned on scrud_workflow allows a POST to the list and a PUT to an item
 # (the workflow check then decides the transition), and refuses anything
 # else, as on scrud's resource routes. A list's GET is never covered.
+# Both item hooks read the row from QUERYSET too, as the load does, when a
+# condition (one reading `stored`) is decided on the row.
 load = ARTICLE_WORKFLOW.covered(
     rbac_load(Article, ARTICLE, queryset=QUERYSET, post_save_checked=True),
     item=True,
+    queryset=QUERYSET,
 )
 before = item_check(ARTICLE, load=load)["before"]
 create_check = {"before": ARTICLE_WORKFLOW.covered(before, item=False)}
-item_hooks = {"load": load, "before": ARTICLE_WORKFLOW.covered(before, item=True)}
+item_hooks = {
+    "load": load,
+    "before": ARTICLE_WORKFLOW.covered(before, item=True, queryset=QUERYSET),
+}
 listing = list_check(ARTICLE, lambda request, **path_params: rows())
 
 

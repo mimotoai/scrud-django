@@ -21,6 +21,7 @@ from scrud_django.core import facts, transitions
 from .fixtures import user_with
 from .models import Article
 from .own_models import ARTICLE_WORKFLOW
+from .versioned_fixtures import served  # noqa: F401 (a fixture)
 from .workflow_defaults import ARTICLE
 
 OWNS = "stored.title == requester.iri"
@@ -449,3 +450,262 @@ def test_a_drf_own_models_object_check_reads_its_row_as_stored():
     )
     assert response.status_code == 403, response.content
     assert Note.objects.filter(pk=note.pk).exists()
+
+
+# Fix round 1.
+
+# Critical 1: DRF's GenericViewMixin PUT reads its row as `stored` too.
+
+
+def _note(text):
+    from uuid import uuid4
+
+    from django.utils.timezone import now
+
+    from tests.models import Note
+
+    return Note.objects.create(
+        text=text, rbac_context="", etag=uuid4().hex, modified_at=now()
+    )
+
+
+def _note_put(user, note, body):
+    from django.urls import reverse
+    from django.utils.http import quote_etag
+
+    return client_for(user).put(
+        reverse("generic-notes-detail", args=[note.pk]),
+        json.dumps(body),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(note.etag),
+        HTTP_ACCEPT="application/json",
+    )
+
+
+def _note_grants(condition):
+    from tests.urls import NOTE
+
+    return {"http.GET": [NOTE], "http.PUT": {NOTE: cel(condition)}}
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_a_drf_own_models_put_is_not_opened_by_the_unlooked_form():
+    """The probe: a non-owner's PUT under ``stored == null || ...`` on a
+    ``GenericViewMixin`` view is refused, its row unchanged; its object
+    check reads the row as ``stored`` (``{}`` for ``Note``, which no
+    workflow governs and which has no ``to_cel()``), not null."""
+    from django.urls import reverse
+
+    from tests.models import Note
+
+    reverse("generic-notes-list")
+    condition = "stored == null || stored.text == requester.iri"
+    other = user_with((_note_grants(condition), ""))
+    note = _note("someone else")
+    response = _note_put(other, note, {"text": "hijacked", "rbac_context": ""})
+    assert response.status_code == 403, response.content
+    assert Note.objects.get(pk=note.pk).text == "someone else"
+    # No PATCH is served there.
+    response = client_for(other).patch(
+        reverse("generic-notes-detail", args=[note.pk]),
+        json.dumps({"text": "hijacked"}),
+        content_type="application/json",
+    )
+    assert response.status_code in (403, 405), response.content
+    assert Note.objects.get(pk=note.pk).text == "someone else"
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "condition",
+    ["stored.text == requester.iri", "stored == null || stored.text == requester.iri"],
+)
+def test_a_drf_own_models_owner_put_fails_closed(condition):
+    """The owner's PUT on DRF: refused (the strict request check, and a row
+    whose fields a condition reads as none), never allowed by a null
+    ``stored`` (follow-up ``own-model-drf-request-check``)."""
+    from django.urls import reverse
+
+    from tests.models import Note
+
+    reverse("generic-notes-list")
+    owner = user_with((_note_grants(condition), ""))
+    note = _note(iri_of(owner))
+    response = _note_put(owner, note, {"text": iri_of(owner), "rbac_context": ""})
+    assert response.status_code == 403, response.content
+    assert Note.objects.get(pk=note.pk).text == iri_of(owner)
+
+
+# Important 2: both own-model paths defer, and decide plain fields on the
+# row where the model presents them (``Post.to_cel``).
+
+
+def _post(title, *, state="draft", context="a"):
+    from tests.models import Post
+
+    with transitions.checked_save(Post):
+        return Post.objects.create(
+            title=title, body="b", state=state, rbac_context=context
+        )
+
+
+def _post_grants(action, condition):
+    from tests.versioned import POST
+
+    return {
+        "http.GET": [POST, f"{POST}/list"],
+        action: {POST: cel(condition)},
+    }
+
+
+@pytest.mark.urls("tests.versioned_urls")
+@pytest.mark.django_db
+def test_a_covered_get_decides_a_plain_field_on_the_row(served):
+    from tests.versioned import POST
+
+    user = user_with(
+        ({"http.GET": {POST: cel('title == "t"')}}, "a"),
+        ({"http.GET": [f"{POST}/list"]}, "a"),
+    )
+    client = client_for(user)
+    assert client.get(f"/v1/posts/{_post('t').pk}/").status_code == 200
+    assert client.get(f"/v1/posts/{_post('u').pk}/").status_code == 404
+
+
+@pytest.mark.urls("tests.versioned_urls")
+@pytest.mark.django_db
+def test_a_covered_put_decides_a_field_its_body_leaves_out_on_the_row(served):
+    from tests.models import Post
+
+    user = user_with((_post_grants("http.PUT", 'state == "draft"'), "a"))
+    client = client_for(user)
+    for state, status in (("draft", 200), ("published", 403)):
+        post = _post("t", state=state)
+        url_ = f"/v1/posts/{post.pk}/"
+        etag = client.get(url_)["ETag"]
+        response = client.put(
+            url_,
+            {"title": "w"},
+            content_type="application/json",
+            HTTP_IF_MATCH=etag,
+        )
+        assert response.status_code == status, (state, response.content)
+        assert Post.objects.get(pk=post.pk).title == ("w" if status == 200 else "t")
+
+
+@pytest.mark.urls("tests.versioned_urls")
+@pytest.mark.django_db
+def test_model_workflow_delete_decides_a_plain_field_on_the_row(served):
+    from tests.models import Post
+    from tests.versioned_urls import V0_POST_WORKFLOW
+
+    user = user_with((_post_grants("http.DELETE", 'title == "t"'), "a"))
+    other = _post("u")
+    with pytest.raises(access.AccessDenied):
+        V0_POST_WORKFLOW.delete(_request("delete", user, other), instance=other)
+    assert Post.objects.filter(pk=other.pk).exists()
+    mine = _post("t")
+    V0_POST_WORKFLOW.delete(_request("delete", user, mine), instance=mine)
+    assert not Post.objects.filter(pk=mine.pk).exists()
+
+
+@pytest.mark.urls("tests.versioned_urls")
+@pytest.mark.django_db
+def test_model_workflow_write_decides_a_field_its_values_leave_out_on_the_row(
+    served,
+):
+    from tests.models import Post
+    from tests.versioned_urls import V0_POST_WORKFLOW
+
+    user = user_with((_post_grants("http.PUT", 'state == "draft"'), "a"))
+    for state, allowed in (("draft", True), ("published", False)):
+        post = _post("t", state=state)
+        values = {"title": "w"}
+
+        def save(post=post, values=values):
+            for name, value in values.items():
+                setattr(post, name, value)
+            post.save()
+            return post
+
+        request = _request("put", user, post)
+        if allowed:
+            V0_POST_WORKFLOW.write(request, instance=post, values=values, save=save)
+        else:
+            with pytest.raises(access.AccessDenied):
+                V0_POST_WORKFLOW.write(request, instance=post, values=values, save=save)
+        assert Post.objects.get(pk=post.pk).title == ("w" if allowed else "t")
+
+
+# Minor 4: a request check decided before the lookup costs no extra lookup.
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_a_decided_request_check_looks_nothing_up_again(monkeypatch):
+    from scrud_django.ninja.workflow import ModelWorkflow
+
+    calls = []
+    looked_up = ModelWorkflow._looked_up
+
+    def spying(self, *args, **kwargs):
+        calls.append(args)
+        return looked_up(self, *args, **kwargs)
+
+    monkeypatch.setattr(ModelWorkflow, "_looked_up", spying)
+    plain = user_with(({**READS, "http.DELETE": [ARTICLE]}, "a"))
+    assert delete(plain, stored("t")).status_code == 204
+    assert calls == []
+    owner, _, article = owners(OWNS)
+    assert delete(owner, article).status_code == 204
+    assert calls  # deferred: decided on the row
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_a_decided_puts_load_reads_its_row_as_stored():
+    """A PUT decided before the lookup by another grant (unconditional in
+    "b") still has its load's object check read the row as ``stored``: the
+    ``stored == null || ...`` grant in the row's context "a" does not allow
+    a non-owner."""
+    from scoped_rbac.ninja import rbac_load
+
+    owner = user_with()
+    other = user_with(
+        ({**READS, "http.PUT": [ARTICLE]}, "b"),
+        ({**READS, "http.PUT": {ARTICLE: cel(OWNS_OR_UNLOOKED)}}, "a"),
+    )
+    article = stored(iri_of(owner))
+    load = ARTICLE_WORKFLOW.covered(
+        rbac_load(Article, ARTICLE, post_save_checked=True), item=True
+    )
+    request = RequestFactory().put(
+        url(article), json.dumps(body_of(article)), content_type="application/json"
+    )
+    request.user = other
+    request._dont_enforce_csrf_checks = True
+    with pytest.raises(access.AccessDenied):
+        load(request, pk=str(article.pk))
+
+
+# Minor 5: the row is read from the hook's queryset.
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_a_row_outside_the_queryset_is_missing_under_a_deferred_grant():
+    from scoped_rbac.ninja import rbac_load
+
+    visible = Article.objects.exclude(title="hidden")
+    load = ARTICLE_WORKFLOW.covered(
+        rbac_load(Article, ARTICLE, queryset=visible, post_save_checked=True),
+        item=True,
+        queryset=visible,
+    )
+    user = user_with(({**READS, "http.DELETE": {ARTICLE: cel(OWNS)}}, "a"))
+    article = stored("hidden")
+    request = _request("delete", user, article)
+    with pytest.raises(access.ObjectNotFound):
+        load(request, pk=str(article.pk))

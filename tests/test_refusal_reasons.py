@@ -740,10 +740,13 @@ def test_an_own_model_delete_tells_its_readers_alone(reads, condition):
     the article, and none to one who may not. Neither condition can be
     decided before the lookup (a body-less DELETE has no ``title``, and
     ``stored`` is unknown there), so the row's object check decides, as on
-    scrud's resource routes (follow-up ``own-model-stored-in-object-check``):
-    ``AccessDenied`` for a reader, ``ObjectNotFound`` (the hiding rule, a
-    404, which carries no reasons) for anyone else, where the strict
-    request check refused them both with ``AccessDenied``."""
+    scrud's resource routes (follow-up ``own-model-stored-in-object-check``).
+    ``Article`` gives a condition no fields (no ``to_cel()``), so
+    ``title != "t"`` is undetermined there too, and ``stored.title`` reads
+    its workflow state, titled "t": both refuse, with ``AccessDenied`` for
+    a reader and ``ObjectNotFound`` (the hiding rule, a 404 with no
+    reasons) for anyone else, where the strict request check refused them
+    both with ``AccessDenied``."""
     article = an_article()
     message = "Not that article."
     definition = {
@@ -758,8 +761,8 @@ def test_an_own_model_delete_tells_its_readers_alone(reads, condition):
     with pytest.raises(access.AccessError) as refused:
         ARTICLE_WORKFLOW.delete(request, instance=article)
     assert type(refused.value) is refusal
-    if reads:
-        assert tuple(refused.value.reasons) == (message,)
+    reasons = tuple(getattr(refused.value, "reasons", None) or ())
+    assert reasons == ((message,) if reads else ())
     assert Article.objects.filter(pk=article.pk).exists()
 
 

@@ -253,12 +253,16 @@ owed, so a view that never runs it raises `ImproperlyConfigured`
 (`refuse_owed_object_check`) rather than allowing. An own model's routes
 (`ModelWorkflow.covered`) ask scoped-rbac's strict request check before the
 lookup (`decided_before_the_lookup`) and decide what it cannot on the row,
-running the hook under `after_the_lookup` (`stored` the row); `write` and
-`delete` leave it to their object check under the lock. A governed row's
-`stored` is its workflow state (`core.transitions.governed_state`), any
-other model instance's its `to_cel()` or `{}`, never null. DRF's
-`GenericViewMixin` views keep a strict request check (follow-up
-`own-model-drf-request-check`).
+running the hook under `after_the_lookup` (`stored` the row, and its
+`to_cel()` fields over the request check's resource); `write` and `delete`
+leave it to their object check under the lock. A row read as `stored`
+(`_as_read`, `after_the_lookup`) is a governed row's workflow state
+(`core.transitions.governed_state`), any other model instance's
+`to_cel()` or `{}`, never null. DRF's `GenericViewMixin` object check runs
+under `reading_stored`, but its request check stays strict (follow-up
+`own-model-drf-request-check`); scoped-rbac's blocks without `covered`
+still read null facts in a PUT's checks (follow-up
+`own-model-blocks-unmarked-writes`).
 
 ## Commands
 

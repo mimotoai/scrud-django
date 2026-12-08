@@ -374,54 +374,82 @@ def before_the_lookup(request):
 
 
 class _Item:
-    """The mark of `after_the_lookup`: the facts of the item looked up."""
+    """The mark of `after_the_lookup`: the facts of the item looked up, and
+    the fields a plain condition reads of it (``None``: not looked up)."""
 
-    __slots__ = ("facts",)
+    __slots__ = ("facts", "fields")
 
-    def __init__(self, facts: WriteFacts):
+    def __init__(self, facts: WriteFacts, fields: Mapping | None):
         self.facts = facts
+        self.fields = fields
 
 
 def after_the_lookup(
     request,
     *,
-    stored: Mapping,
+    stored: Mapping | None,
+    fields: Mapping | None = None,
     stored_contexts: Sequence[str] | None = None,
     proposed: Mapping | None = None,
     pk=None,
     type_iri: str,
 ):
     """The block in which an item route's checks of `request` run once its
-    item is looked up, when its request check could not decide before the
-    lookup (`before_the_lookup`) and is asked again on the item: an app's
-    own model's route (``ModelWorkflow.covered``), whose request check is
-    scoped-rbac's and never defers. `stored` is the item's content (in
-    `stored_contexts`, when its ``rbac_context`` does not tell them), `pk`
-    its key, `type_iri` its type; `proposed` what the request writes (a
-    PUT's body), ``None`` for a GET, HEAD or DELETE.
+    item is known, for a route whose request check is scoped-rbac's, which
+    never defers (an app's own model's, ``ModelWorkflow.covered``): its
+    request check, asked first before the lookup (`before_the_lookup`), is
+    asked again here with the route's object check. `stored` is the item's
+    content (in `stored_contexts`, when its ``rbac_context`` does not tell
+    them), `fields` what a plain condition reads of it (its ``to_cel()``,
+    ``{}`` for a row that gives none), `pk` its key, `type_iri` its type;
+    `proposed` what the request writes (a PUT's body), ``None`` for a GET,
+    HEAD or DELETE. `stored` and `fields` ``None``: the request check
+    decided before the lookup, and the route looks the item up itself.
 
     A check of the request's action on `type_iri`, of the item or of no item
     (a request check: no resource, or the body), reads ``stored`` the item
-    (a check of the item's row reads the row as it is given, `_content`) and
-    ``proposed`` `proposed`, whatever its action (a GET's request check
-    included). Any other check reads its facts as without the block."""
+    (a check of a row of the item reads that row as it is given,
+    `_content`) and ``proposed`` `proposed`, whatever its action (a GET's
+    request check included). A request check also reads the item's
+    `fields` over its own resource's (a body's): what it could not decide
+    before the lookup is decided on the item, as scrud's item routes decide
+    it in the object check (``core.requirements.checking_item_request``).
+    Any other check reads its facts as without the block."""
     facts = WriteFacts(
-        stored=snapshot_content(stored),
+        stored=None if stored is None else snapshot_content(stored),
         proposed=None if proposed is None else snapshot_content(proposed),
         action=access.action_iri_for(request.method),
         stored_contexts=None if stored_contexts is None else tuple(stored_contexts),
         type_iris=frozenset({type_iri}),
         pk=pk,
     )
-    return _marked(request, _Item(facts))
+    return _marked(
+        request,
+        _Item(facts, None if fields is None else snapshot_content(fields)),
+    )
 
 
 def _item_facts(facts: WriteFacts, permission, context, resource, named: bool):
     """``(stored, proposed)`` of a check `after_the_lookup`'s `facts`
-    cover: of the item's row (`resource`), the row as it is given."""
+    cover: of a row of the item (`resource`), the row as it is given."""
     if _pk_of(resource) is not None:
         facts = replace(facts, stored=_content(resource, permission))
     return _facts_in(facts, context, named)
+
+
+def _item_fields(request, permission, context, resource) -> Mapping:
+    """The item's fields a request check reads inside `after_the_lookup`
+    (as they are in `context`), over its resource's; ``{}`` for any other
+    check."""
+    record = _record_of(request, create=False)
+    mark = record.marks[-1] if record is not None and record.marks else None
+    if not isinstance(mark, _Item) or mark.fields is None:
+        return {}
+    if _pk_of(resource) is not None or not mark.facts.covers(permission, resource):
+        return {}
+    if _is_context_name(context):
+        return in_context(mark.fields, context)
+    return mark.fields
 
 
 @contextmanager
@@ -633,6 +661,10 @@ def request_fields(request, *, permission, context, resource) -> dict:
         fields["stored"] = stored
         fields["prior_states"] = _prior_states(request, permission, context, stored)
     fields["transition"] = current_transition()
+    item = _item_fields(request, permission, context, resource)
+    if item:
+        # The item's own fields, under the facts (which win).
+        fields = {**item, **fields}
     return fields
 
 

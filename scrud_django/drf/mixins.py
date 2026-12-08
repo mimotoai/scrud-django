@@ -2,7 +2,7 @@ import functools
 import inspect
 import logging
 from collections.abc import Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 
 from django.core.exceptions import FieldError, ImproperlyConfigured, ValidationError
 from django.db import DEFAULT_DB_ALIAS, router
@@ -805,13 +805,21 @@ class ListValidatorsMixin:
         ``authorizing_write``: during a PUT, the per-context check and the
         type's object hooks (and the reasons of their refusal) read the
         write's facts, not the null facts of a check outside it, whatever
-        the order of the view's bases."""
+        the order of the view's bases. A view without it (`GenericViewMixin`,
+        an app's own model) checks a stored object: its checks read it as
+        ``stored`` (`reading_stored`, ``proposed`` null), never the null
+        facts of a check outside any block, which a ``stored == null`` grant
+        would pass."""
         if isinstance(obj, Resource):
             obj = self.object_for_checks(obj)
         write_checks = getattr(self, "write_checks", None)
         with checks_read_content(self):
             try:
-                with write_checks(request) if callable(write_checks) else nullcontext():
+                with (
+                    write_checks(request)
+                    if callable(write_checks)
+                    else reading_stored(request)
+                ):
                     super().check_object_permissions(request, obj)
                     self.check_grants_in_each_context(request, obj)
                     self.check_object_hooks(request, obj)

@@ -35,9 +35,13 @@ released on PyPI; until it is, the project builds against a source entry).
   one is refused (400, `type-definition-invalid`).
 * **An item route's request check defers what it cannot decide, which
   widens existing grants.** On scrud's item GET, HEAD, PUT, PATCH and DELETE
-  routes (resource, family and UI item routes; not an app's own models'),
-  every condition the request check cannot decide passes it and is decided
-  by the object check (then a write's workflow and post-save checks): one
+  routes (resource, family and UI item routes, and an app's own models'
+  routes wrapped in `ModelWorkflow.covered` and writes through
+  `ModelWorkflow.write` and `.delete`), every condition the request check
+  cannot decide passes it and is decided by the object check (then a
+  write's workflow and post-save checks; on an own model's covered route,
+  scoped-rbac's request check asked again on the row, reading its
+  `to_cel()` fields): one
   reading `stored` or `prior_states`, and one reading a content field the
   request lacks. So a conditional-only `http.GET`, `http.HEAD` or
   `http.DELETE` grant on a type's content fields, inert on its detail route
@@ -50,7 +54,17 @@ released on PyPI; until it is, the project builds against a source entry).
   (its write rolls back). Inheriting
   the default permissions gets `ItemRequestDefers`; explicit
   `permission_classes` keep `IsAuthorized`. `core.resources.check_request`
-  stays strict.
+  stays strict. An own model's conditional-only grant on a field its
+  `to_cel()` gives (`title != "t"` on a `http.DELETE`) takes effect the
+  same way, where its request check refused it.
+* **A check of an own model's row reads it as `stored`**: a governed row as
+  its workflow state (`state_of`), any other as its `to_cel()`, else `{}`,
+  never `null`, so `stored == null` is false for a stored row. This closes
+  `stored == null || ...` on an own model's DELETE (and GET) and, through
+  `ModelWorkflow` and DRF's `GenericViewMixin` object check, on its PUT,
+  where every holder of such a grant could act on any row. scoped-rbac's
+  blocks used without `ModelWorkflow.covered` still read null facts in a
+  PUT's or PATCH's checks: never use that form there.
 * **The problem body gains a `reasons` member** on the refusals above.
 
 ## 0.19.0

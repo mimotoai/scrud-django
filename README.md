@@ -405,13 +405,19 @@ def rows():
 # conditioned on scrud_workflow allows a POST to the list and a PUT to an item
 # (the workflow check then decides the transition), and refuses anything
 # else, as on scrud's resource routes. A list's GET is never covered.
+# Both item hooks read the row from QUERYSET too, as the load does, when a
+# condition (one reading `stored`) is decided on the row.
 load = ARTICLE_WORKFLOW.covered(
     rbac_load(Article, ARTICLE, queryset=QUERYSET, post_save_checked=True),
     item=True,
+    queryset=QUERYSET,
 )
 before = item_check(ARTICLE, load=load)["before"]
 create_check = {"before": ARTICLE_WORKFLOW.covered(before, item=False)}
-item_hooks = {"load": load, "before": ARTICLE_WORKFLOW.covered(before, item=True)}
+item_hooks = {
+    "load": load,
+    "before": ARTICLE_WORKFLOW.covered(before, item=True, queryset=QUERYSET),
+}
 listing = list_check(ARTICLE, lambda request, **path_params: rows())
 
 
@@ -718,16 +724,27 @@ def destroy_article(request, pk: str, obj):
   HEAD, PUT, PATCH or DELETE before the lookup first, where `stored` and
   `prior_states` are unknown: a condition decided there decides (a refusal
   is a 403, a missing row's too), and one it cannot decide (one reading
-  `stored`) is decided on the row the route names (the row of `covered`'s
-  `queryset`, by default the model's base manager, whose `lookup` field is
-  the path parameter; a 404 when there is none): the hook runs with that
-  row as `stored` in its request and object checks (a PUT's body as
+  `stored`, or a field the request lacks: any field on a body-less GET,
+  HEAD or DELETE, one a PUT's body leaves out) is decided on the row the
+  route names (the row of `covered`'s `queryset`, whose `lookup` field is
+  the path parameter: pass the load's queryset, as above; by default the
+  model's base manager; a 404 when there is none): the hook runs with that
+  row as `stored` and its fields (the model's `to_cel()`; none for a model
+  without one) in its request and object checks (a PUT's body as
   `proposed`), and a refusal there is a 403 for a reader of the row and a
-  404 for anyone else, as the object check hides it. `stored` of a
-  governed model's row is the workflow's state of it (`state_of`, or
-  `schema_out`'s JSON), the content a PUT records for its later checks.
-  The update's and the delete's checks on the row as locked
-  (`check_stored=`) read it too.
+  404 for anyone else, as the object check hides it. This widens a
+  conditional-only grant on fields the request lacks, as on scrud's item
+  routes (`title != "t"` on a DELETE of a model with `to_cel()` now takes
+  effect, decided on the row). The row is looked up in `item_check`'s
+  `before`, which runs before ninja's throttles: a deferred request for a
+  missing row is a 404 that no throttle counts. `stored` of a governed
+  model's row is the workflow's state of it (`state_of`, or `schema_out`'s
+  JSON), the content a PUT records for its later checks; it can differ
+  from the plain fields a condition reads through `to_cel()` (a `Post`'s
+  `stored` is `{"state", "title"}`, its fields also `body` and
+  `rbac_context`). The update's and the delete's checks on the row as
+  locked (`check_stored=`) read it too. `ModelWorkflow.write` and `.delete`
+  defer the same, to their object check on the row as locked.
 * The policies for a model are `WorkflowPolicy` resources whose `resource_type`
   is the model's IRI, or `SCRUD_WORKFLOW["DEFAULT_WORKFLOW_POLICIES"]`, as for
   a scrud type (see Workflow policies). The system checks E002, E003, E005 and
@@ -2198,14 +2215,28 @@ model's routes on ninja (`ModelWorkflow.covered`, `ModelWorkflow.write` and
 GET, PUT or DELETE allows the owner and refuses anyone else (a 403 for a
 reader, a 404 for anyone else), its request check deferring what it cannot
 decide to the row (see
-[Your own models with workflow](#your-own-models-with-workflow-ninja)). An
-own model's `stored` is the row as its workflow reads it (`state_of`); a
-row of a model no workflow governs reads as a plain condition reads it, its
-`to_cel()`, else `{}`, never `null`, so `stored == null` is false for any
-stored row. On DRF, an app's own `GenericViewMixin` view keeps the
-`permission_classes` it sets: with `IsAuthorized`, its request check is
-strict, so a condition reading `stored` refuses at it, the owner included
-(follow-up `own-model-drf-request-check`).
+[Your own models with workflow](#your-own-models-with-workflow-ninja)). There,
+an own model's `stored` is the row as its workflow reads it (`state_of`),
+never `null`. A check scrud makes of a model's row reads it as `stored`: a
+governed row as its workflow state, any other as a plain condition reads
+it, its `to_cel()`, else `{}`; so does the object check of DRF's
+`GenericViewMixin` (`proposed` null). On DRF, an app's own
+`GenericViewMixin` view keeps the `permission_classes` it sets: with
+`IsAuthorized`, its request check is strict, so a condition reading
+`stored` refuses at it, the owner included (follow-up
+`own-model-drf-request-check`).
+
+**Never write `stored == null || ...` for a write served outside those
+routes.** A PUT or PATCH of an own model served by scoped-rbac's blocks
+alone (`rbac_load`, `item_check`, `crud_router`, not wrapped in
+`ModelWorkflow.covered`) checks the row with `stored` and `proposed` null
+(scrud cannot tell such a check from one of the body, so it reads neither),
+so that form is true there for every holder of the grant, and any of them
+may write any row (follow-up `own-model-blocks-unmarked-writes`). It is
+safe only on `ModelWorkflow.covered` routes, `ModelWorkflow.write` and
+`.delete`, scrud's resource, family and UI routes and DRF's
+`GenericViewMixin` views; a plain `stored.x == requester.iri` fails closed
+everywhere.
 
 Cost: `prior_states` matches the stored content against the workflow policy's
 state expressions in each check that reads the facts (each row of a
@@ -2225,6 +2256,7 @@ settings-default policy needs the list form for a condition with a message:
 
 Deferred work on all this is in
 [Follow-ups](docs/follow-ups.md) (`own-model-drf-request-check`,
+`own-model-blocks-unmarked-writes`,
 `deferral-keyed-on-method`, `item-request-defers-unguarded`,
 `dispatch-clears-owed-object-check`, `facts-projections`, `refusal-reasons-to-non-readers`,
 `stored-definitions-with-reserved-names`, `request-fields-default-hook`).

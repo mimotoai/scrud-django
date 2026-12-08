@@ -292,15 +292,24 @@ class ModelWorkflow:
         scrud's resource item routes, though scoped-rbac's hooks make a
         strict request check (`_on_the_row`): the request check is asked
         first before the lookup (``stored`` and ``prior_states`` unknown),
-        refusing outright there (403, a missing row's too); what it cannot
-        decide (a condition reading ``stored``) is decided on the row the
-        route names, read as above: a 404 when there is none, else `hook` is
-        run with that row as ``stored`` (``core.facts.after_the_lookup``:
-        its request check and its object check, and a PUT's body as
-        ``proposed``), and a refusal it makes then is a 404 for a requester
-        who may not read the row, as the object check hides it. A hook's
-        PUT is checked in the contexts its body writes, read by the hook's
-        ``contexts_from`` (``rbac_load``'s), else scoped-rbac's
+        refusing outright there (403, a missing row's too). Decided there,
+        `hook` runs as it is, its object check reading the row it loads as
+        ``stored``. What it cannot decide (a condition reading ``stored``,
+        or a field the request lacks: any field on a body-less request, one
+        a PUT's body leaves out) is decided on the row the route names,
+        read as above (pass the load's `queryset`): with none, `hook`
+        answers (a refusal it makes is a 404); else `hook` runs with that
+        row as ``stored`` and its fields (``to_cel()``; ``{}`` for a model
+        that gives none) over the request check's resource, as scrud's
+        object check reads them (``core.facts.after_the_lookup``; a PUT's
+        body is ``proposed``), and a refusal it makes then is a 404 for a
+        requester who may not read the row, as the object check hides it.
+        This widens a conditional-only grant on fields the request lacks,
+        as on scrud's item routes. The lookup is made in ``item_check``'s
+        ``before``, which scrudful runs before ninja's throttles: a deferred
+        request for a missing row is a 404 before any throttle counts it.
+        A hook's PUT is checked in the contexts its body writes, read by the
+        hook's ``contexts_from`` (``rbac_load``'s), else scoped-rbac's
         ``default_contexts_from``, keeping the row's when it writes none
         (``post_save_checked``)."""
 
@@ -361,27 +370,42 @@ class ModelWorkflow:
         decided = decided_before_the_lookup(
             request, permission, contexts, resource, written=written
         )
+        proposed = None if content is None else access.body_mapping(content)
+        if decided:
+            # Decided without `stored`: the hook asks it again (alike) and
+            # looks the row up itself, its object check reading that row as
+            # `stored` (a PUT's too, `proposed` its body). Nothing is
+            # looked up here.
+            with after_the_lookup(
+                request, stored=None, proposed=proposed, type_iri=self.iri
+            ):
+                return hook(request, *args, **kwargs)
         row = self._looked_up(queryset, lookup, kwargs)
         if row is None:
-            if decided:
-                # The hook answers it: its load's 404.
+            # Missing: the hook answers what it would (its load's 404; a
+            # write scrudful loads again once saved, ``None``), and a
+            # refusal it makes without the row is a 404.
+            try:
                 return hook(request, *args, **kwargs)
-            raise access.ObjectNotFound()
+            except access.AccessDenied:
+                raise access.ObjectNotFound() from None
         state_of, contexts_for = self._governing()
         with after_the_lookup(
             request,
             stored=state_of(row),
+            fields=access.cel_mapping(request, row),
             stored_contexts=contexts_of(contexts_for, row),
-            proposed=None if content is None else access.body_mapping(content),
+            proposed=proposed,
             pk=row.pk,
             type_iri=self.iri,
         ):
             try:
                 return hook(request, *args, **kwargs)
             except access.AccessDenied:
-                # Refused by the request check on the row, which a reader
-                # gets as the object check answers it: 403, else 404.
-                if decided or self.readable(request, row):
+                # Refused on the row (its request check reads the row's
+                # fields, as the object check does): 403 for a reader of
+                # the row, else 404, as the object check hides it.
+                if self.readable(request, row):
                     raise
                 raise access.ObjectNotFound() from None
 

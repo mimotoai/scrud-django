@@ -3183,9 +3183,15 @@ condition reading `stored` (`stored.text == requester.iri`) is refused there,
 the owner included, where ninja's own-model routes (`ModelWorkflow.covered`,
 `.write`, `.delete`) decide it on the row. It fails closed. Its object check
 reads the row as `stored` (`core.facts`: a governed model's workflow state,
-else its `to_cel()`, else `{}`), so the `stored == null || ...` form no
-longer opens it (`tests/test_own_model_facts.py`
-`::test_a_drf_own_models_object_check_reads_its_row_as_stored`). Test: give
+else its `to_cel()`, else `{}`; run under `reading_stored`, so a PUT's
+too, with `proposed` null), so the `stored == null || ...` form no longer
+opens its GET, PUT or DELETE (`tests/test_own_model_facts.py`
+`::test_a_drf_own_models_object_check_reads_its_row_as_stored`,
+`::test_a_drf_own_models_put_is_not_opened_by_the_unlooked_form`). A
+post-save check an adopter's view makes after the write (scoped-rbac's
+`recheck_saved`) reads null facts during the PUT, but runs only after this
+object check has allowed: it can refuse more, never allow what it refused.
+Test: give
 `Note` a `to_cel()` (its `text` and `rbac_context`) and grant `http.GET` and
 `http.DELETE` on `NOTE` in `""` with the DELETE conditioned on
 `stored.text == requester.iri`; the owner's DELETE of a note whose text is
@@ -3196,6 +3202,30 @@ already has `LockedWriteMixin`'s owed-object-check guard), which widens
 what every adopter's view allows and needs the README's review note; or
 document naming `ItemRequestDefers` in `permission_classes` as the opt-in,
 with a test.
+
+<a id="own-model-blocks-unmarked-writes"></a>
+## own-model-blocks-unmarked-writes: scoped-rbac's blocks alone read `stored` as null in a write's checks
+
+An own model served by scoped-rbac's ninja blocks alone (`rbac_load`,
+`item_check`, `crud_router`), not wrapped in `ModelWorkflow.covered` and not
+written through `ModelWorkflow.write`, has its PUT's (and PATCH's) request
+and object checks made outside any of scrud's marks. During a request with
+a body, such a check reads `stored` and `proposed` null (`core.facts`: its
+resource may be the body), so `stored == null || stored.title ==
+requester.iri` on `http.PUT` is true for every holder of the grant, and any
+of them may write any row. The spec allows it ("with `stored` and
+`proposed` wherever the block supplies them"), and the README warns against
+the form there; a plain `stored.title == requester.iri` fails closed. A GET
+or DELETE is not open: a body-less request's check reads the row it is
+given as `stored`. Test: on `tests.own_model_urls`, grant `http.GET` on
+`ARTICLE` and its list and `http.PUT` on `ARTICLE` in "a" under that form,
+and call `rbac_load(Article, ARTICLE, post_save_checked=True)` (no
+`covered`) with a non-owner's PUT of an article titled with another
+user's IRI: it should raise `AccessDenied`, and returns the article. Fix:
+read a check whose resource is a model instance as a check of that stored
+row (`_as_read`) whatever the request carries, once scoped-rbac's
+post-save check, which is given the saved row, can be told apart (it
+would read the saved row as `stored`).
 
 <a id="facts-projections"></a>
 ## facts-projections: scrud's own projections read as `stored` in GET checks
@@ -4381,7 +4411,9 @@ governed model's row reads as its workflow state
 (`core.transitions.governed_state`), any other model instance as its
 `to_cel()` or `{}`, never null, so the `stored == null || ...` form no
 longer opens a DELETE (on DRF's `GenericViewMixin` views either, whose
-strict request check is follow-up `own-model-drf-request-check`). Tests:
+strict request check is follow-up `own-model-drf-request-check`; at d035acf
+its PUT's object check still read null facts, fixed in fix round 1's
+commit, below). Tests:
 `tests/test_own_model_facts.py` (the probe:
 `::test_the_unlooked_form_no_longer_lets_anyone_delete`; the owner's PUT
 and DELETE: `::test_the_owner_puts_and_deletes_under_a_plain_stored_condition`).
