@@ -3,8 +3,7 @@
 ## Unreleased
 
 Grant conditions can read the requester and the operation's facts, and a
-refusal says why (#60). Requires django-scoped-rbac 0.13.1 (pending: not yet
-released on PyPI; until it is, the project builds against a source entry).
+refusal says why (#60). Requires django-scoped-rbac 0.13.1.
 
 ### Added
 

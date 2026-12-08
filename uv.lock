@@ -463,12 +463,16 @@ wheels = [
 
 [[package]]
 name = "django-scoped-rbac"
-version = "0.13.0"
-source = { editable = "../django-scoped-rbac-requester-fields" }
+version = "0.13.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cel-expr-python" },
     { name = "django" },
     { name = "scrudful" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/93/6e/5c54819c577ad1c7d6db1094b11006b7512f4b48e2cfbe87396b793a87e4/django_scoped_rbac-0.13.1.tar.gz", hash = "sha256:15a9d254df26cec9c05f3980b18fec93a6ef678a72884b838962c8318cac370f", size = 126241, upload-time = "2026-12-08T02:10:20.354Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/66/45/b0462db5144ef019a41a6dc7775f9bb698335d13a6b34ef420febdcff3f8/django_scoped_rbac-0.13.1-py3-none-any.whl", hash = "sha256:a81b8f9d4e0235e037e258ee19983134573d2d2827be129022a2bec617d30eb5", size = 146413, upload-time = "2026-12-08T02:10:19.289Z" },
 ]
 
 [package.optional-dependencies]
@@ -479,42 +483,6 @@ drf = [
 ninja = [
     { name = "django-ninja" },
     { name = "scrudful", extra = ["ninja"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "cel-expr-python", specifier = ">=0.1.3" },
-    { name = "django", specifier = ">=5.2" },
-    { name = "django-ninja", marker = "extra == 'ninja'", specifier = ">=1.7,<1.7.4" },
-    { name = "djangorestframework", marker = "extra == 'drf'", specifier = ">=3.15" },
-    { name = "scrudful", specifier = ">=0.10.1,<0.11" },
-    { name = "scrudful", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.10.1,<0.11" },
-    { name = "scrudful", extras = ["ninja"], marker = "extra == 'ninja'", specifier = ">=0.10.1,<0.11" },
-]
-provides-extras = ["drf", "ninja"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "django-extensions", specifier = ">=4.1" },
-    { name = "django-rest-framework-condition", specifier = ">=0.1.1" },
-    { name = "django-scoped-rbac", extras = ["drf", "ninja"] },
-    { name = "drf-extensions", specifier = ">=0.8.0" },
-    { name = "factory-boy", specifier = ">=3.3" },
-    { name = "faker", specifier = ">=30" },
-    { name = "jsonschema", specifier = ">=4" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "pytest-cov", specifier = ">=6" },
-    { name = "pytest-django", specifier = ">=4.9" },
-    { name = "ruff", specifier = ">=0.15" },
-    { name = "safetydance", specifier = ">=0.5,<0.6" },
-    { name = "safetydance-django", specifier = ">=0.1,<0.2" },
-]
-docs = [
-    { name = "sphinx", specifier = ">=8" },
-    { name = "sphinx-autobuild", specifier = ">=2024.10.3" },
-    { name = "sphinx-rtd-theme", specifier = ">=3" },
-    { name = "sphinxcontrib-django", specifier = ">=2.5" },
 ]
 
 [[package]]
@@ -1370,8 +1338,8 @@ requires-dist = [
     { name = "django-haystack", marker = "extra == 'search'", specifier = ">=3.3" },
     { name = "django-ninja", specifier = ">=1.7.0,<1.7.4" },
     { name = "django-reversion", specifier = ">=5.1" },
-    { name = "django-scoped-rbac", extras = ["drf"], marker = "extra == 'drf'", editable = "../django-scoped-rbac-requester-fields" },
-    { name = "django-scoped-rbac", extras = ["ninja"], editable = "../django-scoped-rbac-requester-fields" },
+    { name = "django-scoped-rbac", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.13.1,<0.14" },
+    { name = "django-scoped-rbac", extras = ["ninja"], specifier = ">=0.13.1,<0.14" },
     { name = "djangorestframework", marker = "extra == 'drf'", specifier = ">=3.15" },
     { name = "fastjsonschema", specifier = ">=2.19" },
     { name = "jinja2", marker = "extra == 'ui'", specifier = ">=3.1,<4" },
