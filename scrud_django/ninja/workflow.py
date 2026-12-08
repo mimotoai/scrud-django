@@ -58,6 +58,7 @@ from scrud_django.core.authz import (
 from scrud_django.core.decisions import same_transitions
 from scrud_django.core.facts import (
     after_the_lookup,
+    before_the_lookup,
     reading_stored,
     record_write,
     write_scope,
@@ -298,8 +299,10 @@ class ModelWorkflow:
         or a field the request lacks: any field on a body-less request, one
         a PUT's body leaves out) is decided on the row the route names,
         read as above (pass the load's `queryset`): with none, `hook`
-        answers, its object check reading a row it finds as ``stored``
-        all the same (a refusal it makes is a 404); else `hook` runs with that
+        answers with ``stored`` unknown in its checks
+        (``core.facts.before_the_lookup``: a condition reading it refuses,
+        and a refusal it makes is a 404, whatever row its own lookup
+        finds); else `hook` runs with that
         row as ``stored`` and its fields (``to_cel()``; ``{}`` for a model
         that gives none) over the request check's resource, as scrud's
         object check reads them (``core.facts.after_the_lookup``; a PUT's
@@ -315,7 +318,8 @@ class ModelWorkflow:
         (``post_save_checked``).
 
         `lookup` must be a path parameter of the route, as the hook's own:
-        an item route without one raises ``ImproperlyConfigured``."""
+        an item route without one raises ``ImproperlyConfigured``, as does
+        a hook that loads another row than the one `lookup` names."""
 
         def shows(request, params):
             if lookup not in params:
@@ -393,12 +397,16 @@ class ModelWorkflow:
         if row is None:
             # Missing here: the hook answers what it would (its load's 404;
             # a write scrudful loads again once saved, ``None``), and a
-            # refusal it makes without the row is a 404. Still inside the
-            # item's facts: a row its load finds that this lookup did not
-            # (a narrower `queryset`) is read as `stored` by its object
-            # check, never null.
-            with after_the_lookup(
-                request, stored=None, proposed=proposed, type_iri=self.iri
+            # refusal it makes without the row is a 404. Its checks read
+            # `proposed` (the item's facts) and `stored` unknown
+            # (`before_the_lookup`, innermost): a condition reading `stored`
+            # is undetermined, so refused, whatever row its load finds
+            # that this lookup did not (a narrower `queryset`).
+            with (
+                after_the_lookup(
+                    request, stored=None, proposed=proposed, type_iri=self.iri
+                ),
+                before_the_lookup(request),
             ):
                 try:
                     return hook(request, *args, **kwargs)
@@ -415,7 +423,7 @@ class ModelWorkflow:
             type_iri=self.iri,
         ):
             try:
-                return hook(request, *args, **kwargs)
+                loaded = hook(request, *args, **kwargs)
             except access.AccessDenied:
                 # Refused on the row (its request check reads the row's
                 # fields, as the object check does): 403 for a reader of
@@ -423,6 +431,15 @@ class ModelWorkflow:
                 if self.readable(request, row):
                     raise
                 raise access.ObjectNotFound() from None
+        if isinstance(loaded, Model) and loaded.pk != row.pk:
+            # Its checks were decided on `row`, not on what it loaded (one
+            # of another pk reads none of the item's facts): never served.
+            raise ImproperlyConfigured(
+                f"{self.iri}'s covered item hook {hook!r} loaded the row "
+                f"{loaded.pk!r}, not the row {row.pk!r} its {lookup!r} lookup "
+                "names: pass covered() the lookup and queryset its hook uses"
+            )
+        return loaded
 
     def _looked_up(self, queryset, lookup: str, params) -> Model | None:
         """The row of `queryset` (``None``: the model's base manager) whose

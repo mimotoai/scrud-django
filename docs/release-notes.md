@@ -66,11 +66,14 @@ released on PyPI; until it is, the project builds against a source entry).
   blocks used without `ModelWorkflow.covered` still read null facts in a
   PUT's or PATCH's checks: never use that form there.
 * **DRF's `GenericViewMixin` PUT and PATCH read the body as `proposed`**,
-  in the request check (`stored` unknown there) and the object check (the
+  in the request check (`stored` null there) and the object check (the
   row as `stored`), as ninja's covered routes do: `proposed == null` no
   longer passes such a write, and `proposed.text == "ok"` allows a write of
-  `"ok"` only. `ModelWorkflow.covered` raises `ImproperlyConfigured` on an
-  item route without its `lookup` path parameter.
+  `"ok"` only. Only the write's own checks (its action, on its type, of its
+  row) read its facts: a check an app's permission class makes of another
+  type during it reads them as null. `ModelWorkflow.covered` raises
+  `ImproperlyConfigured` on an item route without its `lookup` path
+  parameter, or whose hook loads another row than that lookup's.
 * **The problem body gains a `reasons` member** on the refusals above.
 
 ## 0.19.0

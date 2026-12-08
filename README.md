@@ -729,9 +729,11 @@ def destroy_article(request, pk: str, obj):
   route names (the row of `covered`'s `queryset`, whose `lookup` field is
   the path parameter: pass the load's queryset and lookup, as above; by
   default the model's base manager and `pk`, and a route without that path
-  parameter raises `ImproperlyConfigured`; a 404 when there is none, the
-  load's object check still reading a row it finds as `stored`): the
-  hook runs with that row as `stored` and its fields (the model's `to_cel()`; none for a model
+  parameter raises `ImproperlyConfigured`, as does a hook that loads
+  another row; when there is none, the hook's checks read `stored` as
+  unknown, so a condition reading it is a 404, whatever row the hook's
+  own lookup finds): the hook runs with that row as `stored` and its
+  fields (the model's `to_cel()`; none for a model
   without one) in its request and object checks (a PUT's body as
   `proposed`), and a refusal there is a 403 for a reader of the row and a
   404 for anyone else, as the object check hides it. This widens a
@@ -2228,9 +2230,12 @@ never `null`. A check scrud makes of a model's row reads it as `stored`: a
 governed row as its workflow state, any other as a plain condition reads
 it, its `to_cel()`, else `{}`; so does the object check of DRF's
 `GenericViewMixin`, whose PUT or PATCH reads `proposed` as the body as sent
-(its request check too, with `stored` unknown there), as ninja's covered
+(its request check too, with `stored` null there), as ninja's covered
 routes do: `proposed.text == "ok"` allows a write of `"ok"` and nothing
-else, and `proposed == null` allows no write. On DRF, an app's own
+else, and `proposed == null` allows no write. The write's facts are only
+its own checks' (its action, on its type, of its row): a check an app's
+permission class makes of another type during the write reads `stored` and
+`proposed` as null. On DRF, an app's own
 `GenericViewMixin` view keeps the `permission_classes` it sets: with
 `IsAuthorized`, its request check is strict, so a condition reading
 `stored` refuses at it, the owner included (follow-up

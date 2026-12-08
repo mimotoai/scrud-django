@@ -60,12 +60,17 @@ another request's write is never masked):
   POST's as a create of it, ``stored`` null and ``proposed`` it.
 - `writing_stored`, the object check of a write of a stored resource (a
   PUT or PATCH of DRF's ``GenericViewMixin``, an app's own model): a check
-  of the write's action reads that resource as ``stored`` and the body as
-  sent as ``proposed``; any other check as `reading_stored`.
+  of the write's action on its type and item reads that resource as
+  ``stored`` and the body as sent as ``proposed``; any other check of a
+  write action null facts.
 - `checking_operation`, a check of an operation scrud makes on the
-  request's behalf (a push's write of each item; with `before_the_lookup`
-  inside it, the request check of DRF's ``GenericViewMixin`` PUT or PATCH,
-  ``proposed`` its body): that operation's facts.
+  request's behalf (a push's write of each item): a check of that
+  operation's action on its type reads its facts; any other, null facts.
+
+Each mark that gives a write's facts (these two, `after_the_lookup` and
+the write's record) gives them only to the checks of its own action, type
+and item (`WriteFacts.covers`): a check an app makes of another type during
+the write (a permission class's) reads null facts, as outside any block.
 
 An item route's request check that defers what it cannot decide
 (`before_the_lookup`: inside ``core.requirements.checking_item_request``,
@@ -341,28 +346,36 @@ def reading_stored(request):
 
 
 class _StoredWrite:
-    """The mark of `writing_stored`: what the write writes (`proposed`) and
-    its action."""
+    """The mark of `writing_stored`: the write's facts (its action, type and
+    item, and `proposed`, what it writes), which tell the checks that are
+    its own (`WriteFacts.covers`)."""
 
-    __slots__ = ("proposed", "action")
+    __slots__ = ("facts",)
 
-    def __init__(self, proposed: Mapping | None, action: str):
-        self.proposed = proposed
-        self.action = action
+    def __init__(self, facts: WriteFacts):
+        self.facts = facts
 
 
-def writing_stored(request, *, proposed: Mapping | None):
+def writing_stored(request, *, proposed: Mapping | None, type_iri: str, pk=None):
     """The block in which `request`'s write of a stored resource it checks
     (a PUT's or PATCH's object check of an app's own model on DRF,
-    ``GenericViewMixin``) runs: a check of the write's action reads the
-    resource it checks as ``stored`` (as `reading_stored`) and `proposed`,
-    the body as sent, as ``proposed``, each as it is in the context
-    evaluated. Any other check reads as in `reading_stored`."""
+    ``GenericViewMixin``) runs. A check of the write's own (its action, on
+    `type_iri`, of the item `pk` or of a resource that tells no item:
+    `WriteFacts.covers`) reads the resource it checks as ``stored`` (as
+    `reading_stored`) and `proposed`, the body as sent, as ``proposed``,
+    each as it is in the context evaluated. Any other check of a write
+    action (another type's, an app's own permission class's) reads null
+    facts, as outside any block; a ``http.GET`` or ``http.HEAD`` check
+    reads its resource as ``stored``, as everywhere."""
     return _marked(
         request,
         _StoredWrite(
-            None if proposed is None else snapshot_content(proposed),
-            access.action_iri_for(request.method),
+            WriteFacts(
+                proposed=None if proposed is None else snapshot_content(proposed),
+                action=access.action_iri_for(request.method),
+                type_iris=frozenset({type_iri}),
+                pk=pk,
+            )
         ),
     )
 
@@ -381,17 +394,23 @@ def checking_operation(
     *,
     stored: Mapping | None,
     proposed: Mapping | None,
+    action: str,
+    type_iri: str,
     stored_contexts: Sequence[str] | None = None,
 ):
     """The block in which `request`'s checks are of an operation scrud makes
-    on its behalf (a push's write of an item): each reads `stored`, the
-    content before it (``None`` for a create; in `stored_contexts`, when its
-    ``rbac_context`` does not tell them), and `proposed`, what it writes
-    (``None`` for a delete), as a write's checks read its record."""
+    on its behalf (a push's write of an item): a check of the operation's
+    `action` on `type_iri` reads `stored`, the content before it (``None``
+    for a create; in `stored_contexts`, when its ``rbac_context`` does not
+    tell them), and `proposed`, what it writes (``None`` for a delete), as
+    a write's checks read its record. Any other check reads null facts
+    (a ``http.GET`` or ``http.HEAD`` check, its resource as ``stored``)."""
     facts = WriteFacts(
         stored=None if stored is None else snapshot_content(stored),
         proposed=None if proposed is None else snapshot_content(proposed),
+        action=action,
         stored_contexts=None if stored_contexts is None else tuple(stored_contexts),
+        type_iris=frozenset({type_iri}),
     )
     return _marked(request, facts)
 
@@ -596,14 +615,18 @@ def _stored_and_proposed(request, permission, context, resource):
         # Of a stored resource, whatever the request writes.
         return _as_read(permission, resource, context, named)
     if isinstance(mark, WriteFacts):
+        if not mark.covers(permission, resource):
+            # Not the operation's: its facts are not this check's.
+            return None, None
         return _facts_in(mark, context, named)
     if mark is _STORED:
         return _as_read(permission, resource, context, named)
     if isinstance(mark, _StoredWrite):
-        if permission.action != mark.action:
-            return _as_read(permission, resource, context, named)
+        if not mark.facts.covers(permission, resource):
+            # Another type's, item's or action's check: not the write's.
+            return None, None
         content = _content(resource, permission)
-        proposed = mark.proposed
+        proposed = mark.facts.proposed
         if named:
             content = in_context(content, context)
             if proposed is not None:

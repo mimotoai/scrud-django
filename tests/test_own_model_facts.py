@@ -836,3 +836,227 @@ def test_ninja_own_models_put_reads_proposed_as_drf_does():
     response = put(user, article, {**body_of(article), "title": "ok"})
     assert response.status_code == 200, response.content
     assert row(article)["title"] == "ok"
+
+
+# Fix round 3.
+
+# Critical: a write's body is `proposed` (and its row `stored`) only in the
+# checks of the write's own action, type and item; any other check during
+# it (an app's permission class asking of another type) reads null facts.
+
+OTHER = "tests://OtherType"
+
+
+class _OtherTypeRequestCheck:
+    """An app's permission class: the requester must also be allowed the
+    request's method on `OTHER` (no resource)."""
+
+    def has_permission(self, request, view):
+        permission = Permission(access.action_iri_for(request.method), OTHER)
+        return access.may_act_in(request, permission, "", None)
+
+    def has_object_permission(self, request, view, obj):
+        return True
+
+
+class _OtherTypeObjectCheck:
+    """An app's permission class: in the object check, the requester must be
+    allowed the request's method on a related `OTHER` resource."""
+
+    resource = {"text": "related"}
+
+    def has_permission(self, request, view):
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        permission = Permission(access.action_iri_for(request.method), OTHER)
+        return access.may_act_in(request, permission, "", self.resource)
+
+
+class _OtherTypeObjectCheckOfNone(_OtherTypeObjectCheck):
+    resource = None
+
+
+def _note_view_with(app_check):
+    from scoped_rbac.permissions import IsAuthorized
+
+    from tests.urls import PatchableNoteViewSet
+
+    view = type(
+        "AppCheckedNoteViewSet",
+        (PatchableNoteViewSet,),
+        {"permission_classes": [IsAuthorized, app_check]},
+    )
+    return view.as_view({"put": "update", "patch": "partial_update"})
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+@pytest.mark.parametrize("method", ["put", "patch"])
+@pytest.mark.parametrize(
+    "app_check,condition",
+    [
+        (_OtherTypeRequestCheck, 'proposed.text == "pwn"'),
+        (_OtherTypeObjectCheck, 'proposed.text == "pwn"'),
+        (_OtherTypeObjectCheck, 'stored.text == "pwn"'),
+        (_OtherTypeObjectCheckOfNone, 'proposed.text == "pwn"'),
+    ],
+)
+def test_a_drf_writes_body_is_no_fact_of_another_types_check(
+    method, app_check, condition
+):
+    from django.utils.http import quote_etag
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    from tests.models import Note
+    from tests.urls import NOTE
+
+    action = f"http.{method.upper()}"
+    user = user_with(
+        ({"http.GET": [NOTE], action: [NOTE]}, ""),
+        ({action: {OTHER: cel(condition)}}, ""),
+    )
+    note = _note("pwn")
+    request = getattr(APIRequestFactory(), method)(
+        f"/notes/{note.pk}/",
+        json.dumps({"text": "pwn", "rbac_context": ""}),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(note.etag),
+        HTTP_ACCEPT="application/json",
+    )
+    force_authenticate(request, user=user)
+    note.text = "before"
+    note.save()
+    response = _note_view_with(app_check)(request, slug=str(note.pk))
+    assert response.status_code == 403, response.data
+    assert Note.objects.get(pk=note.pk).text == "before"
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+@pytest.mark.parametrize("decided", [True, False])
+def test_a_covered_puts_body_is_no_fact_of_another_types_check(decided):
+    """Ninja's covered item route: an app's check of another type inside
+    the hook reads null facts, whether the request check was decided before
+    the lookup or on the row."""
+    from scoped_rbac.ninja import rbac_load
+
+    condition = "true" if decided else OWNS_OR_UNLOOKED
+    user = user_with(
+        ({**READS, "http.PUT": {ARTICLE: cel(condition)}}, "a"),
+        ({"http.PUT": {OTHER: cel('proposed.title == "pwn"')}}, "a"),
+    )
+    article = stored(iri_of(user))
+    load = rbac_load(Article, ARTICLE, post_save_checked=True)
+    asked = []
+
+    def checked_load(request, **params):
+        obj = load(request, **params)
+        permission = Permission("http.PUT", OTHER)
+        asked.append(access.may_act_in(request, permission, "a", None))
+        asked.append(access.may_act_in(request, permission, "a", {"title": "x"}))
+        return obj
+
+    checked_load.contexts_from = load.contexts_from
+    hook = ARTICLE_WORKFLOW.covered(checked_load, item=True)
+    request = RequestFactory().put(
+        url(article),
+        json.dumps({**body_of(article), "title": "pwn"}),
+        content_type="application/json",
+    )
+    request.user = user
+    request._dont_enforce_csrf_checks = True
+    assert hook(request, pk=str(article.pk)).pk == article.pk
+    assert asked == [False, False]
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_model_workflow_writes_values_are_no_fact_of_another_types_check():
+    user = user_with(
+        ({**READS, "http.PUT": [ARTICLE]}, "a"),
+        ({"http.PUT": {OTHER: cel('proposed.title == "pwn"')}}, "a"),
+    )
+    article = stored("before")
+    values = {"title": "pwn", "state": "draft", "rbac_context": "a"}
+    asked = []
+    instance = Article.objects.get(pk=article.pk)
+
+    def save():
+        request_ = request
+        permission = Permission("http.PUT", OTHER)
+        asked.append(access.may_act_in(request_, permission, "a", None))
+        for name, value in values.items():
+            setattr(instance, name, value)
+        instance.save()
+        return instance
+
+    request = RequestFactory().put(
+        url(article), json.dumps(values), content_type="application/json"
+    )
+    request.user = user
+    request._dont_enforce_csrf_checks = True
+    ARTICLE_WORKFLOW.write(request, instance=instance, values=values, save=save)
+    assert asked == [False]
+
+
+# Minor: the covered lookup and the hook's must name one row.
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+@pytest.mark.parametrize("method", ["put", "get", "delete"])
+def test_a_hook_loading_another_row_than_the_covered_lookup_is_refused(method):
+    from django.core.exceptions import ImproperlyConfigured
+    from scoped_rbac.ninja import rbac_load
+
+    grants = {
+        "http.GET": {ARTICLE: cel(OWNS_OR_UNLOOKED)},
+        "http.PUT": {ARTICLE: cel(OWNS_OR_UNLOOKED)},
+        "http.DELETE": {ARTICLE: cel(OWNS_OR_UNLOOKED)},
+    }
+    owner = user_with((grants, "a"), ({"http.GET": [f"{ARTICLE}/list"]}, "a"))
+    mine = stored(iri_of(owner))
+    victim = stored("someone else")
+    load = ARTICLE_WORKFLOW.covered(
+        rbac_load(Article, ARTICLE, post_save_checked=True),
+        item=True,
+        lookup="title",
+    )
+    if method == "put":
+        request = RequestFactory().put(
+            url(victim),
+            json.dumps(body_of(victim)),
+            content_type="application/json",
+        )
+        request.user = owner
+        request._dont_enforce_csrf_checks = True
+    else:
+        request = _request(method, owner, victim)
+    with pytest.raises((ImproperlyConfigured, access.AccessError)):
+        load(request, pk=str(victim.pk), title=mine.title)
+    assert row(victim) == {"title": "someone else", "state": "draft"}
+
+
+# Minor: a covered `before` whose row the covered lookup misses reads
+# `stored` as unknown, never null.
+
+
+@pytest.mark.urls("tests.own_model_urls")
+@pytest.mark.django_db
+def test_a_covered_before_of_a_row_its_lookup_misses_reads_stored_as_unknown():
+    from scoped_rbac.ninja import item_check, rbac_load
+
+    owner, other, article = owners(OWNS_OR_UNLOOKED)
+    narrow = Article.objects.exclude(pk=article.pk)
+    load = rbac_load(Article, ARTICLE, post_save_checked=True)
+    before = ARTICLE_WORKFLOW.covered(
+        item_check(ARTICLE, load=load)["before"], item=True, queryset=narrow
+    )
+    request = RequestFactory().put(
+        url(article), json.dumps(body_of(article)), content_type="application/json"
+    )
+    request.user = other
+    request._dont_enforce_csrf_checks = True
+    with pytest.raises(access.AccessError):
+        before(request, pk=str(article.pk))

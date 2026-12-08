@@ -182,6 +182,8 @@ class _Write:
             request,
             stored=None if self.row is None else self.row.content,
             proposed=None if self.method == "http.DELETE" else item,
+            action=self.method,
+            type_iri=self.type_uri,
         ):
             allowed = may_act_in_context(request, permission, item, [context])
             if allowed and self.row is not None:

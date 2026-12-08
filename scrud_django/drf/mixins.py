@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 
 from django.core.exceptions import FieldError, ImproperlyConfigured, ValidationError
 from django.db import DEFAULT_DB_ALIAS, router
-from django.db.models import Max
+from django.db.models import Max, Model
 from django.http import Http404
 from rest_framework import status
 from rest_framework.exceptions import NotAuthenticated, PermissionDenied
@@ -40,8 +40,7 @@ from scrud_django.core.bodies import (
 )
 from scrud_django.core.bodies import check_body as core_check_body
 from scrud_django.core.facts import (
-    before_the_lookup,
-    checking_operation,
+    after_the_lookup,
     reading_stored,
     record_write,
     write_scope,
@@ -702,6 +701,14 @@ class LockedWriteMixin:
         return queryset
 
 
+def _view_type_iri(view, request) -> str | None:
+    """The type IRI `view`'s checks name (scoped-rbac's
+    ``view_permission``: ``resource_type_iri_for``), ``None`` for a view
+    that names none (scoped-rbac then refuses it)."""
+    type_iri_for = getattr(view, "resource_type_iri_for", None)
+    return type_iri_for(request) if callable(type_iri_for) else None
+
+
 class ListValidatorsMixin:
     """A list's ``ETag`` and ``Last-Modified`` computed from what the requester
     may list (`list_queryset`, the RBAC-filtered queryset) and the page they
@@ -822,7 +829,7 @@ class ListValidatorsMixin:
         write_checks = getattr(self, "write_checks", None)
         with checks_read_content(self):
             try:
-                with self._object_checks_facts(request, write_checks):
+                with self._object_checks_facts(request, write_checks, obj):
                     super().check_object_permissions(request, obj)
                     self.check_grants_in_each_context(request, obj)
                     self.check_object_hooks(request, obj)
@@ -834,15 +841,27 @@ class ListValidatorsMixin:
         # (`scrud_django.drf.permissions.ItemRequestDefers`).
         settle_object_check(request)
 
-    def _object_checks_facts(self, request, write_checks):
-        """The block of `check_object_permissions`'s checks: `write_checks`
-        (`ResourceViewMixin`'s); else, for a PUT or PATCH,
-        `writing_stored` (the object as ``stored``, the body as sent as
-        ``proposed``); else `reading_stored`."""
+    def _object_checks_facts(self, request, write_checks, obj):
+        """The block of `check_object_permissions`'s checks of `obj`:
+        `write_checks` (`ResourceViewMixin`'s); else, for a PUT or PATCH of
+        a view that names its type, `writing_stored` (a check of the
+        write's action on the view's type and of `obj` reads it as
+        ``stored`` and the body as sent as ``proposed``; any other write
+        check reads null facts); else `reading_stored`."""
         if callable(write_checks):
             return write_checks(request)
-        if request.method in ("PUT", "PATCH") and not access.checks_allow(request):
-            return writing_stored(request, proposed=access.body_mapping(request.data))
+        type_iri = _view_type_iri(self, request)
+        if (
+            type_iri is not None
+            and request.method in ("PUT", "PATCH")
+            and not access.checks_allow(request)
+        ):
+            return writing_stored(
+                request,
+                proposed=access.body_mapping(request.data),
+                type_iri=type_iri,
+                pk=getattr(obj, "pk", None) if isinstance(obj, Model) else None,
+            )
         return reading_stored(request)
 
     def type_hooks(self):
@@ -1904,24 +1923,28 @@ class GenericViewMixin(
 
     def check_permissions(self, request):
         """DRF's request check, whose PUT or PATCH reads ``proposed`` as the
-        body as sent (``stored`` unknown before the lookup,
-        `before_the_lookup`), as scrud's resource routes and ninja's
-        covered routes read it: a grant on what the write writes
-        (``proposed.text == "ok"``) is decided there, and the object check
-        reads it again with the row as ``stored``
-        (`ListValidatorsMixin.check_object_permissions`). Without it, a
-        request that carries a body reads ``proposed`` null. A method the
-        view does not serve, and scrudful's body-less copy of an OPTIONS,
-        are checked as DRF checks them."""
+        body as sent in a check of the write's own (its action on the
+        view's type, `after_the_lookup` with ``stored`` null: the row is not
+        looked up yet), as ninja's covered routes read it: a grant on what
+        the write writes (``proposed.text == "ok"``) is decided there, and
+        the object check decides again with the row as ``stored``
+        (`ListValidatorsMixin.check_object_permissions`). Any other check
+        during it (another type's, an app's own permission class's) reads
+        null facts, as a check outside any block does. A method the view
+        does not serve, scrudful's body-less copy of an OPTIONS, and a view
+        that names no type are checked as DRF checks them."""
+        type_iri = _view_type_iri(self, request)
         if (
-            request.method in ("PUT", "PATCH")
+            type_iri is not None
+            and request.method in ("PUT", "PATCH")
             and request.method in self.allowed_methods
             and not access.checks_allow(request)
         ):
-            proposed = access.body_mapping(request.data)
-            with (
-                checking_operation(request, stored=None, proposed=proposed),
-                before_the_lookup(request),
+            with after_the_lookup(
+                request,
+                stored=None,
+                proposed=access.body_mapping(request.data),
+                type_iri=type_iri,
             ):
                 return super().check_permissions(request)
         return super().check_permissions(request)

@@ -3178,8 +3178,7 @@ of it, or ask the request check strictly there. Test: in
 On DRF, an app's own model served by a `GenericViewMixin` view
 (`tests.urls.NoteViewSet`) is checked by the `permission_classes` the view
 sets, scoped-rbac's `IsAuthorized` as the README advises, whose item request
-check is strict: before the lookup it reads `stored` as null (a PUT's or
-PATCH's as unknown, since fix round 2 of `own-model-stored-in-object-check`), so a plain
+check is strict: before the lookup it reads `stored` as null, so a plain
 condition reading `stored` (`stored.text == requester.iri`) is refused there,
 the owner included, where ninja's own-model routes (`ModelWorkflow.covered`,
 `.write`, `.delete`) decide it on the row. It fails closed. Its object check
