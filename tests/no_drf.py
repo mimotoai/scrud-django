@@ -70,7 +70,7 @@ def block_drf():
 
 
 PRELUDE = """
-import importlib, sys, tempfile
+import importlib, sys
 
 from tests.no_drf import block_drf
 
@@ -84,13 +84,6 @@ config["ROOT_URLCONF"] = "tests.no_drf_project_urls"
 config["SCRUD_UI_STUDIO_LAYER"] = True  # its packaged stylesheet is served
 config["DATABASES"] = {
     "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
-}
-# Never the shared tests/whoosh_index.
-config["HAYSTACK_CONNECTIONS"] = {
-    "default": {
-        "ENGINE": "haystack.backends.whoosh_backend.WhooshEngine",
-        "PATH": tempfile.mkdtemp(),
-    },
 }
 settings.configure(**config)
 
