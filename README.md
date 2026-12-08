@@ -2235,7 +2235,9 @@ routes do: `proposed.text == "ok"` allows a write of `"ok"` and nothing
 else, and `proposed == null` allows no write. The write's facts are only
 its own checks' (its action, on its type, of its row): a check an app's
 permission class makes of another type during the write reads `stored` and
-`proposed` as null. On DRF, an app's own
+`proposed` as null (one of the write's type and action on another row is
+told apart only when it names that row as a model instance and the check
+knows the write's row: follow-up `facts-same-type-other-row`). On DRF, an app's own
 `GenericViewMixin` view keeps the `permission_classes` it sets: with
 `IsAuthorized`, its request check is strict, so a condition reading
 `stored` refuses at it, the owner included (follow-up
@@ -2248,10 +2250,14 @@ alone (`rbac_load`, `item_check`, `crud_router`, not wrapped in
 (scrud cannot tell such a check from one of the body, so it reads neither),
 so that form is true there for every holder of the grant, and any of them
 may write any row (follow-up `own-model-blocks-unmarked-writes`). It is
-safe only on `ModelWorkflow.covered` routes, `ModelWorkflow.write` and
-`.delete`, scrud's resource, family and UI routes and DRF's
-`GenericViewMixin` views; a plain `stored.x == requester.iri` fails closed
-everywhere.
+safe only where an object check reads the row: on `ModelWorkflow.covered`
+routes, `ModelWorkflow.write` and `.delete`, scrud's resource, family and
+UI routes, and DRF's `GenericViewMixin` views whose `update` and `destroy`
+look the row up with `get_object()`. An override that looks it up any
+other way runs no object check, so the request check decides alone, with
+`stored` null, and that form lets every holder write or delete any row
+(follow-up `own-model-drf-owed-object-check`). A plain
+`stored.x == requester.iri` fails closed everywhere.
 
 Cost: `prior_states` matches the stored content against the workflow policy's
 state expressions in each check that reads the facts (each row of a
@@ -2271,7 +2277,8 @@ settings-default policy needs the list form for a condition with a message:
 
 Deferred work on all this is in
 [Follow-ups](docs/follow-ups.md) (`own-model-drf-request-check`,
-`own-model-blocks-unmarked-writes`,
+`own-model-blocks-unmarked-writes`, `own-model-drf-owed-object-check`,
+`facts-same-type-other-row`,
 `deferral-keyed-on-method`, `item-request-defers-unguarded`,
 `dispatch-clears-owed-object-check`, `facts-projections`, `refusal-reasons-to-non-readers`,
 `stored-definitions-with-reserved-names`, `request-fields-default-hook`).

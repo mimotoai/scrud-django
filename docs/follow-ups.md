@@ -3390,6 +3390,68 @@ fails first. Fix: an upstream API to register a hook's default (say
 `conf.register_default("REQUEST_FIELDS", ...)`), then call it and delete the
 write and its pin. Test: the pin.
 
+<a id="own-model-drf-owed-object-check"></a>
+## own-model-drf-owed-object-check: a GenericViewMixin write that skips `get_object()` is decided by the request check alone
+
+DRF's `GenericViewMixin` views have no guard for a skipped object check, as
+scrud's own viewsets have (`ItemRequestDefers` marks the object check owed
+and `refuse_owed_object_check` raises `ImproperlyConfigured` when it never
+runs). An `update` or `destroy` override that looks its row up without
+`get_object()` (`Note.objects.get(pk=slug)`) runs no object check, so the
+request check decides alone, and it reads `stored` as null: under its
+`after_the_lookup` for a PUT or PATCH (`stored` null, `proposed` the body,
+since 9e7e6e8), and as a check outside any block for a DELETE (null facts,
+already so at e595985). A grant of `stored == null` (or
+`stored == null || ...`, `stored == null && proposed.text == "x"`) then
+lets every holder write or delete any row: a PUT answers 200 and the row is
+overwritten. The README's caveat on that form names `GenericViewMixin`
+views as safe only where their object check runs. Fix: extend the
+owed-object-check guard to `GenericViewMixin` (mark the object check owed
+when the request check passes a PUT, PATCH or DELETE, and refuse a response
+that settled none, as `LockedWriteMixin` does for `ItemRequestDefers`), or
+run the request check of a PUT or PATCH with `before_the_lookup` innermost
+for the checks it covers (`stored` unknown: a condition reading it refuses
+at the strict request check), and give a DELETE's request check the same.
+Test: a `GenericViewMixin` view (`tests.urls.PatchableNoteViewSet`) whose
+`update` does `Note.objects.get(pk=slug)`, sets `text` from the body and
+saves, under `IsAuthorized`; grant `http.GET` and `http.PUT` on `NOTE` in
+`""` conditioned on `stored == null`; a PUT of `{"text": "x"}` should
+answer 403 (or `ImproperlyConfigured`) with the row unchanged, and answers
+200 with the row overwritten (reviewer probe `test_zz_probe_r3.py`, round 3
+of `own-model-stored-in-object-check`).
+
+<a id="facts-same-type-other-row"></a>
+## facts-same-type-other-row: a write's body is `proposed` in a check of its type and action on another row that tells no pk
+
+A write's facts reach only the checks of its own action, type and item
+(`WriteFacts.covers`, since 9e7e6e8), but a mark that knows no item, or a
+check whose resource tells none, cannot tell the write's row from another
+of its type. In DRF `GenericViewMixin`'s request check (`after_the_lookup`
+with no pk: the row is not looked up yet), an app's permission class that
+checks the request's action on the view's type for another row (a model
+instance of another pk) reads that row as `stored` and the write's body as
+`proposed`; in the object check (`writing_stored` with the object's pk), a
+check of the same type and action on a mapping or `None` reads the object's
+facts likewise. So `proposed.text == "pwn" || ...` on another row passes
+there when the write's body says `"pwn"`. Ninja's covered routes have the
+same shape (`after_the_lookup` with no pk before the lookup, and with the
+row's pk after it, a check of a mapping counting as the item's). The
+object check of a model instance of another pk reads null facts and
+refuses. Fix: give the request check's mark the pk the URL names (the
+view's `lookup_url_kwarg`, the covered `lookup`) so a check of a model
+instance of another pk is not covered, and have checks of other rows name
+them (a model instance, not a mapping), or refuse to cover a mapping or
+`None` in a mark that knows its item. Test: `tests.urls
+.PatchableNoteViewSet` with `permission_classes = [IsAuthorized,
+SameTypeOtherRow]`, where `SameTypeOtherRow.has_permission` asks
+`access.may_act_in(request, Permission(<the request's action>, NOTE), "",
+<another Note>)`; grant `http.GET` and `http.PUT` on `NOTE` in `""`
+conditioned on `proposed.text == "pwn" || stored.text == "mine"`; a PUT of
+`{"text": "pwn"}` to the note "mine" should be refused by the app's check
+of the other note, and answers 200 (reviewer probe `test_zz_probe_r3b.py`,
+round 3 of `own-model-stored-in-object-check`; its object-check variant,
+of a model instance, answers 403).
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
