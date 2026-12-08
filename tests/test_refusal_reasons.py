@@ -522,7 +522,9 @@ def _owned_profile(client):
 def _refused_note(client):
     """A note in draft, and a writer whose ``scrud_workflow`` condition
     (with a message) does not authorize ``publish``."""
-    registration.ResourceRegistration.register(dict(NOTE_POLICY), "workflow-policies")
+    policy = registration.ResourceRegistration.register(
+        dict(NOTE_POLICY), "workflow-policies"
+    )
     note = registration.ResourceRegistration.register(dict(DRAFT), "workflow-notes")
     condition = {
         "condition": {
@@ -541,7 +543,9 @@ def _refused_note(client):
             "a",
         ),
     )
-    return {"item": note.pk}
+    # The refusal names the policy's URL: its key, which differs between the
+    # front ends' runs on a database server, is normalized as `{policy}`.
+    return {"item": note.pk, "policy": policy.pk}
 
 
 def _if_match(keys):
