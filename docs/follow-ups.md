@@ -4412,8 +4412,21 @@ governed model's row reads as its workflow state
 `to_cel()` or `{}`, never null, so the `stored == null || ...` form no
 longer opens a DELETE (on DRF's `GenericViewMixin` views either, whose
 strict request check is follow-up `own-model-drf-request-check`; at d035acf
-its PUT's object check still read null facts, fixed in fix round 1's
-commit, below). Tests:
+its PUT's object check still read null facts, fixed in 7c3e090). Tests:
 `tests/test_own_model_facts.py` (the probe:
 `::test_the_unlooked_form_no_longer_lets_anyone_delete`; the owner's PUT
 and DELETE: `::test_the_owner_puts_and_deletes_under_a_plain_stored_condition`).
+
+Fix round 1, 7c3e090 ("fix: own models' covered routes decide on the row's
+fields; DRF GenericViewMixin's PUT reads its row"): DRF's
+`GenericViewMixin` object check runs under `reading_stored`, so its PUT
+reads the row as `stored` too (at d035acf a non-owner's PUT under the
+`stored == null || ...` form still answered 200); `ModelWorkflow.covered`
+decides on the row what it cannot decide before the lookup, a field the
+request lacks included (the row's `to_cel()` fields), as `write` and
+`delete` do; a check decided before the lookup looks nothing up. Writes
+served by scoped-rbac's blocks without `covered` remain follow-up
+`own-model-blocks-unmarked-writes`. Tests: `tests/test_own_model_facts.py`
+`::test_a_drf_own_models_put_is_not_opened_by_the_unlooked_form`,
+`::test_a_covered_get_decides_a_plain_field_on_the_row`,
+`::test_a_decided_request_check_looks_nothing_up_again`.
