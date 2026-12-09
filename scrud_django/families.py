@@ -87,6 +87,9 @@ def family_type_specs() -> list[TypeSpec]:
     ]
 
 
+_CHUNK = 500
+
+
 def my_work(request, key: str) -> dict:
     """``my-work/mine/[?family=<prefix>]``: the instances of the family
     types the API serves (`served_family_types` for the serving label; of
@@ -136,17 +139,13 @@ def my_work(request, key: str) -> dict:
         .select_related("resource_type")
         .order_by("-modified_at", "-pk")
     )
-    # The cap counts every row read, readable or not: `_readable` counts
-    # them against `max_rows` itself, as `actionable` sees only the
-    # readable ones (its own count, against the same cap, is never ahead).
-    read = Examined()
+    # `_readable` counts every row read, readable or not, against the cap
+    # (`actionable` sees only the readable ones, and is not capped itself).
     examined = Examined()
     found = actionable(
         request.user,
-        _readable(request, rows, types, limit=max_rows, examined=read),
+        _readable(request, rows, types, limit=max_rows, examined=examined),
         grants_only=True,
-        limit=max_rows,
-        examined=examined,
         like=request,
     )
     items = []
@@ -171,7 +170,7 @@ def my_work(request, key: str) -> dict:
                     ],
                 }
             )
-    return {"items": items, "complete": not (read.capped or examined.capped)}
+    return {"items": items, "complete": not examined.capped}
 
 
 def _readable(request, rows, types, *, limit, examined):
@@ -198,9 +197,6 @@ def _readable(request, rows, types, *, limit, examined):
             )
         if object_readable(request, resource_type, row, requirement):
             yield row
-
-
-_CHUNK = 500
 
 
 def my_work_type_spec() -> TypeSpec:
