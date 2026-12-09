@@ -26,7 +26,9 @@ computed, and restores it; follow-up ``refusal-record-accessor``), and
 scoped-rbac's ``conf.DEFAULTS``, the mapping a hook setting falls back to,
 which ``scrud_django.apps.install_request_fields_default`` writes to make
 scrud's hook the default ``REQUEST_FIELDS`` (follow-up
-``request-fields-default-hook``). These
+``request-fields-default-hook``), and cel-expr-python answering an
+evaluation error as a result of type ``ERROR``, not a raise
+(``core.authz._when_result``). These
 tests fail when
 upstream drifts from what
 was re-implemented or relied on: the names the upstream code uses are
@@ -581,3 +583,29 @@ def test_scoped_rbacs_defaults_are_where_scrud_installs_its_request_fields_hook(
     rbac = {k: v for k, v in settings.SCOPED_RBAC.items() if k != "REQUEST_FIELDS"}
     with override_settings(SCOPED_RBAC=rbac):
         assert conf.request_fields_hook() is facts.request_fields
+
+
+@pytest.mark.parametrize(
+    "expression, data",
+    [
+        ("missing == 1", {}),
+        ("stored.x == 1", "unknown"),
+    ],
+    ids=["missing identifier", "field of UNKNOWN"],
+)
+def test_a_cel_evaluation_error_is_a_result_not_a_raise(expression, data):
+    """`scrud_django.core.authz._when_result` tells an evaluation error
+    (undetermined, `answering_undetermined`) from a failure (a refusal) by
+    the type of what a compiled expression's ``eval(data=...)`` returns:
+    ``cel.Type.ERROR``, not an exception, for a top-level identifier
+    missing and for a field of `scrud_django.core.facts.UNKNOWN` read.
+    Fails if cel-expr-python starts raising for either."""
+    from cel_expr_python import cel
+    from scoped_rbac.cel import compile_expression
+
+    from scrud_django.core import facts
+
+    if data == "unknown":
+        data = {"stored": facts.UNKNOWN}
+    result = compile_expression(expression).eval(data=data)
+    assert result.type() == cel.Type.ERROR

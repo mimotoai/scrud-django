@@ -76,14 +76,22 @@ def fields_of(request, permission, resource):
 
 @pytest.mark.django_db
 def test_asking_move_gives_stored_and_unknown_proposed():
-    request = asking_request(UserFactory())
-    item = Resource(pk=7, content=dict(STORED))
-    with facts.asking_move(request, stored=STORED, type_iri=TODO, pk=7):
+    """``prior_states`` are the stored content's states in the to-do's
+    workflow policy (the settings default for ToDo): computed, as for any
+    check, for a requester whose policy mentions them."""
+    reader = user_with(
+        ({"http.PUT": {TODO: {"condition": '"done" in prior_states'}}}, "org")
+    )
+    request = asking_request(reader)
+    stored = dict(STORED, status="done", priority="high", assignee="http://x.example/a")
+    item = Resource(pk=7, content=dict(stored))
+    with facts.asking_move(request, stored=stored, type_iri=TODO, pk=7):
         fields = fields_of(request, PUT, item)
     assert fields["stored"]["step"] == 1
     assert fields["stored"]["rbac_context"] == "org"
     assert fields["proposed"] is facts.UNKNOWN
     assert fields["action"] == "http.PUT"
+    assert fields["prior_states"] == ["done"]
 
 
 @pytest.mark.django_db
@@ -219,17 +227,25 @@ def listing_hook(request, **kwargs):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "hook",
-    [raising_hook, listing_hook, "tests.test_moves_asking.no_such_hook"],
+    "hook, logger",
+    [
+        (raising_hook, "scoped_rbac.access"),
+        (listing_hook, "scoped_rbac.access"),
+        ("tests.test_moves_asking.no_such_hook", "scrud_django.permissions"),
+    ],
 )
-def test_a_failing_hook_denies_under_the_flag(settings, caplog, hook):
+def test_a_failing_hook_denies_under_the_flag(settings, caplog, hook, logger):
     """A hook that raises, answers something other than a mapping, or cannot
     be resolved denies, not undetermined: the failure is not the unknown
-    ``proposed``'s."""
+    ``proposed``'s. It is logged at ERROR, as `authz._when_result` says:
+    by scoped-rbac where it computes the fields, by scrud where the hook
+    cannot be resolved."""
     user = submitter("!changed(stored, proposed, ['a'])")
     settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": hook}
     with caplog.at_level("ERROR"):
         assert ask(user) is Decision.DENIED
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert [r.name for r in errors] == [logger], caplog.records
 
 
 def test_answering_undetermined_is_reset():
