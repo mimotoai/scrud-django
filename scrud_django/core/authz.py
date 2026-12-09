@@ -333,11 +333,28 @@ def condition_resource(obj, context, *, every=False):
     return obj if fields is obj else policy.RequestResource(obj, fields)
 
 
+def decision_in_context(
+    request, permission, obj, context, *, every=False
+) -> policy.Decision:
+    """The decision of ``access.may_act_in`` (`permission` in `context`,
+    read as ``access.context_name`` reads it) with its conditions reading
+    `obj` as it is there (`condition_resource`, with `every`): what one
+    context of `decision_in_contexts` decides, and what a grants leaf's
+    object check asks of each context
+    (``core.requirements.GrantsLeaf.has_context_permission``), so that the
+    route and the asking path share it."""
+    return access.policy_for(request).evaluate(
+        permission,
+        access.context_name(context),
+        access.cel_resource(request, condition_resource(obj, context, every=every)),
+    )
+
+
 def decision_in_contexts(request, permission, obj, contexts) -> policy.Decision:
     """The decision of ``access.may_act_on`` (`permission` in any of
     `contexts`, the reserved ones left out: ``access.usable_contexts``),
     with each context's conditions reading `obj` as it is there
-    (`condition_resource`): ``ALLOWED`` if some context allows, else
+    (`decision_in_context`): ``ALLOWED`` if some context allows, else
     ``UNDETERMINED`` if some context is undetermined (a condition that could
     not be decided), else ``DENIED``. The contexts are asked in order until
     one allows, as ``may_act_on`` asks them. An object with no usable
@@ -351,11 +368,7 @@ def decision_in_contexts(request, permission, obj, contexts) -> policy.Decision:
         return policy.Decision.DENIED
     undetermined = False
     for context in usable:
-        decision = access.policy_for(request).evaluate(
-            permission,
-            access.context_name(context),
-            access.cel_resource(request, condition_resource(obj, context)),
-        )
+        decision = decision_in_context(request, permission, obj, context)
         if decision is policy.Decision.ALLOWED:
             return decision
         undetermined = undetermined or decision is policy.Decision.UNDETERMINED

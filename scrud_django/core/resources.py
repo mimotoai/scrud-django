@@ -471,6 +471,9 @@ def stored_write_decision(request, resource_type, content: Mapping) -> Decision:
 
     A type's requirement is its `GrantsLeaf` and, when it has hooks, its
     `HookLeaf`, with no ``AnyOf``: the two things `_object_permitted` asks.
+    Each context's grants are decided by `decision_in_context`, which the
+    grants leaf's object check (``GrantsLeaf.has_context_permission``) also
+    decides by: one decision, shared with the route.
     It sets no marks: the caller runs it under the facts and the write's
     marks the route's object check reads (as `check_object` runs it under
     `authorizing_write`)."""

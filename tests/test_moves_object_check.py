@@ -12,14 +12,21 @@ the stored content: the type's hooks, then the grants."""
 from uuid import uuid4
 
 import pytest
-from django.http import HttpRequest
+from django.core.exceptions import PermissionDenied
+from django.http import Http404, HttpRequest
 from scoped_rbac import access, iris
 from scoped_rbac.policy import Decision, Permission
 
+from scrud_django.core import authz, facts
 from scrud_django.core.authz import decision_in_contexts, may_act_in_context
-from scrud_django.core.resources import stored_write_decision
-from scrud_django.core.types import TypeOptions, register_type_options
-from scrud_django.models import ResourceType
+from scrud_django.core.resources import check_object, stored_write_decision
+from scrud_django.core.types import (
+    TypeOptions,
+    register_type_options,
+    requirement_for,
+)
+from scrud_django.core.workflow import authorizing_write
+from scrud_django.models import Resource, ResourceType
 
 from .factories import UserFactory
 from .fixtures import user_with
@@ -186,9 +193,6 @@ def test_stored_write_decision_refused_by_object_checks(hooked_type):
 @pytest.mark.parametrize("refusal", ["PermissionDenied", "Http404"])
 def test_stored_write_decision_refused_by_a_raising_hook(hooked_type, refusal):
     """A hook raising a refusal (`requirements.REFUSALS`) refuses."""
-    from django.core.exceptions import PermissionDenied
-    from django.http import Http404
-
     raised = {"PermissionDenied": PermissionDenied, "Http404": Http404}[refusal]
 
     def raising(request, resource_type, obj):
@@ -251,3 +255,110 @@ def test_stored_write_decision_no_context_is_superuser_only(hooked_type):
         stored_write_decision(put_request(superuser), resource_type, content)
         is Decision.ALLOWED
     )
+
+
+# The parity grid: what the route's object check of a PUT decides on the
+# stored row, and what `stored_write_decision` decides, agree.
+PARITY_GRANTS = {
+    "unconditional": lambda iri: [iri],
+    "none": None,
+    "owner": lambda iri: {iri: {"condition": "owner == requester.iri"}},
+    "stored": lambda iri: {iri: {"condition": "stored.owner == requester.iri"}},
+    "workflow": lambda iri: {
+        iri: {
+            "condition": {
+                "operator": "scrud_workflow",
+                "authorized_transitions": ["submit"],
+            }
+        }
+    },
+}
+
+PARITY_HOOKS = {
+    "none": {},
+    # Refuses a write of a resource stored in "other".
+    "checks": {"checks": (lambda request, t, body, context: context != "other",)},
+    # Refuses a resource with no owner.
+    "object_checks": {"object_checks": (lambda request, t, obj: "owner" in obj,)},
+}
+
+
+def route_allows(user, resource_type, content) -> bool:
+    """Whether the route's object check of a PUT (`check_object`, under the
+    write's marks, as `update` runs it) passes on the stored row `content`,
+    with the facts a PUT of it records before its object check (`stored`
+    the row; its body is not read by the grid's conditions)."""
+    request = put_request(user)
+    row = Resource(pk=7, content=content)
+    with facts.write_scope(request):
+        facts.record_write(
+            request, stored=content, type_iris=[resource_type.type_uri], pk=7
+        )
+        try:
+            check_object(
+                request,
+                resource_type,
+                row,
+                requirement_for(resource_type),
+                covered=True,
+            )
+        except (access.AccessDenied, Http404, PermissionDenied):
+            return False
+    return True
+
+
+def asked_under_the_routes_marks(user, resource_type, content) -> Decision:
+    """`stored_write_decision` under the very marks and record the route's
+    object check reads (`route_allows`)."""
+    request = put_request(user)
+    with facts.write_scope(request):
+        facts.record_write(
+            request, stored=content, type_iris=[resource_type.type_uri], pk=7
+        )
+        with authorizing_write(request, covered=True):
+            return stored_write_decision(request, resource_type, content)
+
+
+def asked_as_a_move(user, resource_type, content) -> Decision:
+    """`stored_write_decision` under the marks the asking path sets (Task 3):
+    the write's checks (``scrud_workflow`` allowing, as the workflow check
+    decides the move) and `facts.asking_move` (``stored`` the row, as the
+    route records it; ``proposed`` unknown, which the grid does not read)."""
+    request = put_request(user)
+    with (
+        authz._checking_write(),
+        facts.asking_move(
+            request, stored=content, type_iri=resource_type.type_uri, pk=7
+        ),
+    ):
+        return stored_write_decision(request, resource_type, content)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("asked", [asked_under_the_routes_marks, asked_as_a_move])
+@pytest.mark.parametrize("hooks", list(PARITY_HOOKS))
+@pytest.mark.parametrize("contexts", [["org"], ["org", "other"]])
+@pytest.mark.parametrize("owned", ["requester", "other", "absent"])
+@pytest.mark.parametrize("grant", list(PARITY_GRANTS))
+def test_stored_write_decision_agrees_with_the_routes_object_check(
+    hooked_type, grant, owned, contexts, hooks, asked
+):
+    """`stored_write_decision` allows exactly when the route's object check
+    of a PUT of the stored row passes; the route and it share one grants
+    decision per context (`authz.decision_in_context`)."""
+    resource_type = hooked_type(**PARITY_HOOKS[hooks])
+    granted = PARITY_GRANTS[grant]
+    if granted is None:
+        user = UserFactory()
+    else:
+        user = user_with(({"http.PUT": granted(resource_type.type_uri)}, "org"))
+    content = {"rbac_context": contexts[0] if len(contexts) == 1 else contexts}
+    if owned != "absent":
+        content["owner"] = iri_of(user) if owned == "requester" else "urn:other"
+    route = route_allows(user, resource_type, content)
+    asked_decision = asked(user, resource_type, content)
+    assert (asked_decision is Decision.ALLOWED) is route
+    if grant == "unconditional" and hooks == "none" and contexts == ["org"]:
+        assert route is True  # the grid reaches both answers
+    if grant == "none":
+        assert route is False
