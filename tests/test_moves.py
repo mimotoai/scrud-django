@@ -2,18 +2,20 @@
 each would be decided without its body: yes, no or depends (#61, spec
 ``2026-12-08-may-act-and-my-work-design`` §1, ``scrud_django.core.moves``).
 
-Content in one context with a policy: a two-state flow ``filling --submit-->
-awaiting`` stored for a type of its own in "org"."""
+A two-state flow ``filling --submit--> awaiting`` stored for a type of its
+own in "org" (or in the contexts a test names)."""
 
+import json
 from uuid import uuid4
 
 import pytest
-from django.test import RequestFactory
+from django.test import Client, RequestFactory
 from django.utils.timezone import now
-from scoped_rbac import iris
+from scoped_rbac import access, iris
 
+from scrud_django.core import authz, moves
 from scrud_django.core.moves import Answer, Move, Moves, may_act
-from scrud_django.core.types import TypeOptions, register_type_options
+from scrud_django.core.types import TypeOptions, register_type_options, type_options
 from scrud_django.models import ResourceType
 from scrud_django.registration import (
     ResourceRegistration,
@@ -22,6 +24,9 @@ from scrud_django.registration import (
 
 from .factories import UserFactory
 from .fixtures import user_with
+from .front_ends import api_url
+
+TODO = "tests://ToDo"
 
 ASSIGNEE_ACTS = (
     "prior_states.exists(s, s in stored.assignees"
@@ -39,14 +44,35 @@ def scrud_workflow(transitions, **extra):
     }
 
 
+def two_states(type_iri, extra=None):
+    """The two-state policy of `type_iri`, `extra` keys added to it."""
+    return {
+        "resource_type": type_iri,
+        "initial_states": {"filling": 'state == "filling"'},
+        "states": {"awaiting": 'state == "awaiting"'},
+        "transitions": {"submit": {"from": "filling", "to": "awaiting"}},
+        **(extra or {}),
+    }
+
+
+def store_policy(type_iri, context, extra=None):
+    """Store the two-state policy of `type_iri` (`extra` keys added to it)
+    in `context`."""
+    workflow_policy_resource_type()
+    ResourceRegistration.register(
+        {**two_states(type_iri, extra), "rbac_context": context},
+        "workflow-policies",
+    )
+
+
 @pytest.fixture
 def flow(db):
     """A type of a fresh IRI, stored, with the two-state policy stored in
-    "org" (`policy` extra keys added to it) and the given hooks; its hooks
-    are registered empty again afterwards."""
+    each of `contexts` ("org" by default; `policy` extra keys added to it)
+    and the given hooks; its hooks are registered empty again afterwards."""
     registered = []
 
-    def make(policy=None, **hooks):
+    def make(policy=None, contexts=("org",), **hooks):
         suffix = uuid4().hex
         resource_type = ResourceType.objects.create(
             type_uri=f"tests://Flow-{suffix}",
@@ -59,18 +85,8 @@ def flow(db):
             resource_type.type_uri, TypeOptions(**hooks), slug=resource_type.slug
         )
         registered.append(resource_type)
-        workflow_policy_resource_type()
-        ResourceRegistration.register(
-            {
-                "resource_type": resource_type.type_uri,
-                "rbac_context": "org",
-                "initial_states": {"filling": 'state == "filling"'},
-                "states": {"awaiting": 'state == "awaiting"'},
-                "transitions": {"submit": {"from": "filling", "to": "awaiting"}},
-                **(policy or {}),
-            },
-            "workflow-policies",
-        )
+        for context in contexts:
+            store_policy(resource_type.type_uri, context, policy)
         return resource_type.type_uri
 
     yield make
@@ -340,3 +356,409 @@ def test_like_gives_the_live_requests_host_and_scheme(flow, settings):
     m = may_act(owner, type_iri=type_iri, content=content, like=like)
     assert exits(m) == {"submit": Answer.YES}
     assert vars(like) == before
+
+
+# Contexts (spec §1, "States and moves, per context, as the write"): those an
+# update keeping the stored contexts asks, each answering as the write would
+# be decided there; a move's answer is the worst over them.
+
+
+def in_contexts(*contexts, **content):
+    return {"rbac_context": list(contexts), "state": "filling", **content}
+
+
+@pytest.mark.django_db
+def test_a_context_that_says_no_makes_no(flow):
+    type_iri = flow(contexts=("a", "b"))
+    user = user_with(({"http.PUT": [type_iri]}, "a"))
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert m.states == ("filling",)
+    assert exits(m) == {"submit": Answer.NO}
+    assert m.in_place is Answer.NO
+    both = user_with(({"http.PUT": [type_iri]}, "a"), ({"http.PUT": [type_iri]}, "b"))
+    m = may_act(both, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert exits(m) == {"submit": Answer.YES}
+    assert m.in_place is Answer.YES
+
+
+@pytest.mark.django_db
+def test_a_context_whose_policy_lacks_the_move_is_no(flow):
+    """The policy in "b" has no ``submit``: the write making it would be
+    refused there, unless a superuser's, which overrides it there."""
+    type_iri = flow(contexts=("a",))
+    store_policy(
+        type_iri,
+        "b",
+        {"transitions": {"reopen": {"from": "awaiting", "to": "filling"}}},
+    )
+    grant = {"http.PUT": [type_iri]}
+    user = user_with((grant, "a"), (grant, "b"))
+    content = in_contexts("a", "b")
+    m = may_act(user, type_iri=type_iri, content=content)
+    assert m.states == ("filling",)
+    assert m.exits == (Move("submit", "filling", "awaiting", Answer.NO),)
+    assert m.in_place is Answer.YES
+    superuser = UserFactory(is_superuser=True)
+    assert exits(may_act(superuser, type_iri=type_iri, content=content)) == {
+        "submit": Answer.YES
+    }
+
+
+@pytest.mark.django_db
+def test_exits_are_the_union_over_contexts(flow):
+    """One move per ``(from, to, name)``, in the order first seen. (Asked
+    by a superuser, whose write overrides the policy lacking each move.)"""
+    type_iri = flow(contexts=("a",))
+    store_policy(
+        type_iri,
+        "b",
+        {"transitions": {"park": {"from": "filling", "to": "awaiting"}}},
+    )
+    superuser = UserFactory(is_superuser=True)
+    m = may_act(superuser, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert m.exits == (
+        Move("submit", "filling", "awaiting", Answer.YES),
+        Move("park", "filling", "awaiting", Answer.YES),
+    )
+
+
+@pytest.mark.django_db
+def test_a_context_without_policy_and_a_scrud_workflow_grant_is_no(flow):
+    """In "b" no policy applies: a grant conditioned on ``scrud_workflow``
+    allows nothing there (`authorize_without_policy`)."""
+    type_iri = flow(contexts=("a",))
+    grant = {"http.PUT": {type_iri: scrud_workflow(["__SAME_STATE__", "submit"])}}
+    user = user_with((grant, "a"), (grant, "b"))
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert m.states == ("filling",)
+    assert exits(m) == {"submit": Answer.NO}
+    assert m.in_place is Answer.NO
+
+
+@pytest.mark.django_db
+def test_a_context_without_policy_and_an_unconditional_grant_is_yes(flow):
+    type_iri = flow(contexts=("a",))
+    user = user_with(
+        ({"http.PUT": {type_iri: scrud_workflow(["__SAME_STATE__", "submit"])}}, "a"),
+        ({"http.PUT": [type_iri]}, "b"),
+    )
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert exits(m) == {"submit": Answer.YES}
+    assert m.in_place is Answer.YES
+
+
+@pytest.mark.django_db
+def test_a_context_without_policy_and_no_grant_there_is_no(flow):
+    """Without a grant in "b" the write's request check refuses there."""
+    type_iri = flow(contexts=("a",))
+    user = user_with(({"http.PUT": [type_iri]}, "a"))
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert exits(m) == {"submit": Answer.NO}
+    assert m.in_place is Answer.NO
+
+
+@pytest.mark.django_db
+def test_a_context_without_policy_and_a_body_grant_depends(flow):
+    """A plain-field grant in "b" reads the body, unknown there."""
+    type_iri = flow(contexts=("a",))
+    user = user_with(
+        ({"http.PUT": [type_iri]}, "a"),
+        ({"http.PUT": {type_iri: {"condition": "x == 1"}}}, "b"),
+    )
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b", x=1))
+    assert exits(m) == {"submit": Answer.DEPENDS}
+    assert m.in_place is Answer.DEPENDS
+
+
+def overlapping(**extra):
+    """``filling`` content that is ``flagged`` is in "review" too."""
+    return {
+        "states": {
+            "awaiting": 'state == "awaiting"',
+            "review": "flagged == true",
+        },
+        "transitions": {
+            "submit": {"from": "filling", "to": "awaiting"},
+            "approve": {"from": "review", "to": "awaiting"},
+        },
+        **extra,
+    }
+
+
+@pytest.mark.django_db
+def test_overlapping_states_answer_no_and_list_states(flow):
+    """Today's write refuses an update of content in several states
+    (``WorkflowAmbiguousStateError``) for all but superusers."""
+    type_iri = flow(overlapping())
+    user = holding(type_iri, None)
+    m = may_act(user, type_iri=type_iri, content=filling(flagged=True))
+    assert set(m.states) == {"filling", "review"}
+    assert m.exits == (
+        Move("submit", "filling", "awaiting", Answer.NO),
+        Move("approve", "review", "awaiting", Answer.NO),
+    )
+    assert m.in_place is None
+
+
+@pytest.fixture
+def asked_transitions(monkeypatch):
+    """The transitions `may_act`'s workflow part asks, in order."""
+    asked = []
+    checking = moves._checking_transition
+
+    def recording(transition):
+        asked.append(transition)
+        return checking(transition)
+
+    monkeypatch.setattr(moves, "_checking_transition", recording)
+    return asked
+
+
+@pytest.mark.django_db
+def test_overlapping_states_superuser_override_is_yes(flow, asked_transitions):
+    """A superuser's write overrides the refusal: each move is asked as
+    ``__OVERRIDE__``."""
+    type_iri = flow(overlapping())
+    superuser = UserFactory(is_superuser=True)
+    m = may_act(superuser, type_iri=type_iri, content=filling(flagged=True))
+    assert set(m.states) == {"filling", "review"}
+    assert exits(m) == {"submit": Answer.YES, "approve": Answer.YES}
+    assert m.in_place is Answer.YES
+    assert set(asked_transitions) == {"__OVERRIDE__"}
+
+
+@pytest.mark.django_db
+def test_overlapping_states_superuser_answers_as_the_hooks(flow):
+    """The type's hooks still apply to a superuser's override."""
+    content = filling(flagged=True)
+    superuser = UserFactory(is_superuser=True)
+    refused = may_act(
+        superuser, type_iri=flow(overlapping(), checks=(refuse,)), content=content
+    )
+    capped = may_act(
+        superuser, type_iri=flow(overlapping(), checks=(allow,)), content=content
+    )
+    assert set(exits(refused).values()) == {Answer.NO}
+    assert refused.in_place is Answer.NO
+    assert set(exits(capped).values()) == {Answer.DEPENDS}
+    assert capped.in_place is Answer.DEPENDS
+
+
+@pytest.mark.django_db
+def test_overlapping_states_grants_only_superuser_is_no(flow):
+    type_iri = flow(overlapping())
+    superuser = UserFactory(is_superuser=True)
+    m = may_act(
+        superuser, type_iri=type_iri, content=filling(flagged=True), grants_only=True
+    )
+    assert set(exits(m).values()) == {Answer.NO}
+    assert m.in_place is None
+
+
+@pytest.mark.django_db
+def test_content_in_no_state_has_no_moves(flow):
+    type_iri = flow()
+    content = {"rbac_context": "org", "state": "nonsense"}
+    assert may_act(holding(type_iri, None), type_iri=type_iri, content=content) == (
+        Moves((), (), None)
+    )
+
+
+@pytest.mark.django_db
+def test_content_in_no_state_superuser_overrides_in_place(flow, asked_transitions):
+    type_iri = flow()
+    content = {"rbac_context": "org", "state": "nonsense"}
+    superuser = UserFactory(is_superuser=True)
+    assert may_act(superuser, type_iri=type_iri, content=content) == (
+        Moves((), (), Answer.YES)
+    )
+    assert asked_transitions == ["__OVERRIDE__"]
+
+
+@pytest.mark.django_db
+def test_restrict_update_superuser_overrides_in_place(flow, asked_transitions):
+    """A ``restrict_update`` state without an in-place transition: the
+    superuser's edit in place is an override."""
+    type_iri = flow({"restrict_update": ["filling"]})
+    superuser = UserFactory(is_superuser=True)
+    m = may_act(superuser, type_iri=type_iri, content=filling())
+    assert exits(m) == {"submit": Answer.YES}
+    assert m.in_place is Answer.YES
+    assert asked_transitions == ["submit", "__OVERRIDE__"]
+
+
+@pytest.mark.django_db
+def test_no_context_is_superuser_only(flow, settings):
+    """Content in no context (an empty ``rbac_context``; none at all is the
+    default context ``""``) is checked under the settings default, and only
+    a superuser may make its transitions."""
+    type_iri = flow(contexts=())
+    settings.SCRUD_WORKFLOW = {
+        "DEFAULT_WORKFLOW_POLICIES": {type_iri: two_states(type_iri)}
+    }
+    content = {"state": "filling", "rbac_context": []}
+    grant = {"http.PUT": [type_iri]}
+    user = user_with((grant, "org"), (grant, ""))
+    m = may_act(user, type_iri=type_iri, content=content)
+    assert m.states == ("filling",)
+    assert exits(m) == {"submit": Answer.NO}
+    assert m.in_place is Answer.NO
+    superuser = UserFactory(is_superuser=True)
+    m = may_act(superuser, type_iri=type_iri, content=content)
+    assert exits(m) == {"submit": Answer.YES}
+    assert m.in_place is Answer.YES
+    m = may_act(superuser, type_iri=type_iri, content=content, grants_only=True)
+    assert exits(m) == {"submit": Answer.NO}
+
+
+@pytest.mark.django_db
+def test_a_policy_for_a_type_not_stored_is_a_lookup_error(flow):
+    type_iri = flow()
+    ResourceType.objects.filter(type_uri=type_iri).delete()
+    with pytest.raises(LookupError, match=type_iri):
+        may_act(holding(type_iri, None), type_iri=type_iri, content=filling())
+
+
+@pytest.mark.django_db
+def test_an_object_refusal_asks_no_workflow(flow, asked_transitions, monkeypatch):
+    """A definite refusal of the object check answers every move no: the
+    workflow part is not asked."""
+    whens = []
+    when_result = authz._when_result
+    monkeypatch.setattr(
+        authz, "_when_result", lambda *a: whens.append(a) or when_result(*a)
+    )
+    type_iri = flow(contexts=("a",), checks=(refuse,))
+    grant = {"http.PUT": {type_iri: scrud_workflow(["submit"], when="true")}}
+    user = user_with((grant, "a"), (grant, "b"))
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert exits(m) == {"submit": Answer.NO}
+    assert m.in_place is Answer.NO
+    assert asked_transitions == []
+    assert whens == []
+
+
+@pytest.mark.django_db
+def test_like_gives_the_host_django_resolved(flow, settings):
+    """The asking request takes `like`'s host as Django resolves it
+    (``get_host``), a forwarded host included where the settings trust
+    it."""
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "USER_IRI": url_iri}
+    settings.ALLOWED_HOSTS = ["internal.example", "public.example"]
+    type_iri = flow()
+    owner = holding(type_iri, {"condition": "stored.owner == requester.iri"})
+    like = RequestFactory().get(
+        "/", HTTP_HOST="internal.example", HTTP_X_FORWARDED_HOST="public.example"
+    )
+    content = filling(owner=f"http://public.example/users/{owner.pk}")
+    settings.USE_X_FORWARDED_HOST = True
+    m = may_act(owner, type_iri=type_iri, content=content, like=like)
+    assert exits(m) == {"submit": Answer.YES}
+    settings.USE_X_FORWARDED_HOST = False
+    m = may_act(owner, type_iri=type_iri, content=content, like=like)
+    assert exits(m) == {"submit": Answer.NO}
+
+
+def assert_untouched(request, before):
+    """`request` holds what it held (`before`, its ``vars``), the same
+    objects, and nothing of scrud's."""
+    after = vars(request)
+    assert not [name for name in after if name.startswith("_scrud")]
+    assert after.keys() == before.keys()
+    assert all(after[name] is before[name] for name in before)
+
+
+@pytest.mark.django_db
+def test_may_act_leaves_nothing_on_like(flow):
+    type_iri = flow()
+    live_user = holding(type_iri, None)
+    like = RequestFactory().put("/")
+    like.user = live_user
+    cached = access.policy_for(like)
+    before = dict(vars(like))
+    other = holding(type_iri, scrud_workflow(["submit"], when=ASSIGNEE_ACTS))
+    content = filling(assignees={"filling": iri_of(other)})
+    m = may_act(other, type_iri=type_iri, content=content, like=like)
+    assert exits(m) == {"submit": Answer.YES}
+    assert_untouched(like, before)
+    assert like.user is live_user
+    assert access.policy_for(like) is cached
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_may_act_leaves_nothing_on_a_drf_like(flow):
+    from rest_framework.request import Request
+
+    type_iri = flow()
+    live_user = holding(type_iri, None)
+    like = Request(RequestFactory().put("/"))
+    like.user = live_user
+    cached = access.policy_for(like)
+    before, before_inner = dict(vars(like)), dict(vars(like._request))
+    other = holding(type_iri, scrud_workflow(["submit"]))
+    m = may_act(other, type_iri=type_iri, content=filling(), like=like)
+    assert exits(m) == {"submit": Answer.YES}
+    assert_untouched(like, before)
+    assert_untouched(like._request, before_inner)
+    assert like.user is live_user
+    assert access.policy_for(like) is cached
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("front_end", ["ninja"], indirect=True)
+def test_asking_inside_a_live_write_leaves_its_facts(flow, front_end):
+    """A type hook of a real PUT asks `may_act` for another user about
+    another resource: each check of the PUT gets the answer asked outside
+    it, and the PUT's own conditions read its own facts (``proposed.x``)."""
+    flow_iri = flow()
+    other = holding(
+        flow_iri, scrud_workflow(["__SAME_STATE__", "submit"], when=ASSIGNEE_ACTS)
+    )
+    flow_content = filling(assignees={"filling": iri_of(other)})
+    outside = may_act(other, type_iri=flow_iri, content=flow_content, pk=7)
+    assert exits(outside) == {"submit": Answer.YES}
+    assert outside.in_place is Answer.YES
+
+    inside = []
+
+    def asks_for_another(request, resource_type, body, context):
+        inside.append(may_act(other, type_iri=flow_iri, content=flow_content, pk=7))
+        return True
+
+    writer = user_with(
+        (
+            {"http.GET": [TODO], "http.PUT": {TODO: {"condition": "proposed.x == 1"}}},
+            "org",
+        )
+    )
+    todo = ResourceRegistration.register(
+        {"title": "t", "status": "not started", "x": 0, "rbac_context": "org"},
+        "todos",
+    )
+    client = Client()
+    client.force_login(writer)
+
+    def put(x):
+        return client.put(
+            api_url(front_end, "todos-detail", args=[todo.pk]),
+            json.dumps(
+                {"title": "t", "status": "not started", "x": x, "rbac_context": "org"}
+            ),
+            content_type="application/json",
+            HTTP_IF_MATCH="*",
+            HTTP_ACCEPT="application/json",
+        )
+
+    before = type_options(TODO)
+    register_type_options(TODO, TypeOptions(checks=(asks_for_another,)), slug="todos")
+    try:
+        refused = put(2)
+        assert refused.status_code == 403, refused.content
+        allowed = put(1)
+        assert allowed.status_code == 200, allowed.content
+    finally:
+        register_type_options(TODO, before, slug="todos")
+    assert len(inside) >= 4
+    assert all(answer == outside for answer in inside)
+    assert type(todo).objects.get(pk=todo.pk).content["x"] == 1

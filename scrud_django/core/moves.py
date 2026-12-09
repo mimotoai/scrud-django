@@ -14,13 +14,17 @@ itself uses:
   (`scrud_django.core.resources.stored_write_decision`: the type's hooks,
   then the grants), with ``scrud_workflow`` allowing, as in a write's other
   checks (`scrud_django.core.authz._checking_write`);
-- the workflow check of the move in the content's context: the user's
-  policy evaluated three-valued for ``http.PUT`` on the type
+- the workflow check of the move in each of the content's contexts, as
+  ``scrud_django.core.workflow.workflow_check`` decides it there: the
+  user's policy evaluated three-valued for ``http.PUT`` on the type
   (``RootPolicy.evaluate``), with the move as the transition
-  (`scrud_django.core.authz._checking_transition`), reading the facts of
-  the hypothetical move (``stored`` the content, ``proposed`` unknown) and
-  an unknown body: a condition reading what the PUT would write is
-  undetermined (`scrud_django.core.authz.answering_undetermined`).
+  (`scrud_django.core.authz._checking_transition`; ``__OVERRIDE__`` where
+  a superuser's write overrides the policy), reading the facts of the
+  hypothetical move (``stored`` the content, ``proposed`` unknown) and an
+  unknown body: a condition reading what the PUT would write is
+  undetermined (`scrud_django.core.authz.answering_undetermined`). Where no
+  policy applies, as ``authorize_without_policy`` and the request check
+  decide.
 
 A type with hooks caps every answer at depends: its ``checks`` narrow the
 transition by the body (``narrow``) and check the saved resource, neither
@@ -42,6 +46,7 @@ from scrud_django.core.authz import (
     answering_undetermined,
     asking_workflow,
     condition_resource,
+    is_workflow_superuser,
 )
 from scrud_django.core.decisions import normalized_contexts_after
 from scrud_django.core.facts import asking_move
@@ -52,6 +57,7 @@ from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import ResourceType
 from scrud_django.registration import latest_revision_first, type_db
 from scrud_django.workflow import (
+    OVERRIDE,
     SAME_STATE,
     default_workflow_policy_for,
     workflow_policies_for,
@@ -83,12 +89,15 @@ class Move:
 class Moves:
     """The moves a user may make on a resource's content.
 
-    `states` are the states the content is in; `exits` the moves to another
-    state, in the policy's order (``allowed_transitions``); `in_place` the
-    answer for an edit that stays in the state, ``None`` when the policy
-    has no in-place edit there (a ``restrict_update`` state without an
-    in-place transition). A type with no workflow policy where the content
-    is has no states, no exits and no in-place edit."""
+    `states` are the states the content is in, in each of its contexts in
+    turn (several where states overlap); `exits` the moves from them to
+    another state, in each policy's order (``allowed_transitions``), each
+    once; `in_place` the answer for an edit that stays in the state,
+    ``None`` when a policy refuses it for every body and the user does not
+    override it (a ``restrict_update`` state without an in-place
+    transition, content in several states or in none). A type with no
+    workflow policy where the content is has no states, no exits and no
+    in-place edit."""
 
     states: tuple[str, ...]
     exits: tuple[Move, ...]
@@ -117,26 +126,26 @@ def _worst(*answers: Answer) -> Answer:
     return max(answers, key=_ORDER.index)
 
 
-# The keys of a request's ``META`` that tell its host and scheme
-# (``HttpRequest.get_host``, ``scheme``), which an asking request copies
-# from the live request it is asked like.
-_HOST_AND_SCHEME = ("SERVER_NAME", "SERVER_PORT", "HTTP_HOST", "wsgi.url_scheme")
-
-
 class _AskingRequest(HttpRequest):
-    """A request that answers the scheme its ``META`` names, as Django's
-    ``WSGIRequest`` does, ``http`` by default."""
+    """A request answering the scheme it was given (``http`` by default)
+    rather than reading it from ``META``."""
+
+    def __init__(self, scheme: str = "http"):
+        super().__init__()
+        self._asking_scheme = scheme
 
     def _get_scheme(self):
-        return self.META.get("wsgi.url_scheme", "http")
+        return self._asking_scheme
 
 
 def _asking_request(user, *, grants_only: bool, like) -> HttpRequest:
     """A fresh PUT request carrying `user`, with no body or session, on
     which `may_act` asks (its policy is built and cached there, never on a
-    live request). Its host and scheme are `like`'s (a live request, read,
-    never written to), so a ``USER_IRI`` hook building URLs names the user
-    as there.
+    live request). Its host and scheme are those Django resolved for `like`
+    (a live request, read, never written to: ``get_host()`` and ``scheme``,
+    the proxy settings, ``USE_X_FORWARDED_HOST`` and
+    ``SECURE_PROXY_SSL_HEADER``, applied), so a ``USER_IRI`` hook building
+    URLs names the user as there.
 
     With `grants_only`, a superuser is asked as a copy of them with
     ``is_superuser`` false: ``access.policy_for`` then builds their policy
@@ -144,12 +153,12 @@ def _asking_request(user, *, grants_only: bool, like) -> HttpRequest:
     builder, without its superuser bypass), and the workflow check does not
     take them for a superuser (`is_workflow_superuser`). The copy is never
     saved, and never leaves the asking request."""
-    request = _AskingRequest()
+    if like is None:
+        request = _AskingRequest()
+    else:
+        request = _AskingRequest(like.scheme)
+        request.META["HTTP_HOST"] = like.get_host()
     request.method = "PUT"
-    if like is not None:
-        for key in _HOST_AND_SCHEME:
-            if key in like.META:
-                request.META[key] = like.META[key]
     if grants_only and getattr(user, "is_superuser", False):
         user = copy.copy(user)
         user.is_superuser = False
@@ -172,21 +181,45 @@ def may_act(
     item `pk` when it is stored, in `contexts` (by default its own,
     `rbac_contexts_of`), each answered as the PUT making it would be.
 
-    The content's states are those of the type's workflow policy in its
-    context (`workflow_policies_for`, as the workflow check looks it up).
-    Each move out of its state, and its in-place edit, is answered with the
-    worst of: the PUT's object check on the content (a refusal there is no
-    for every move); the workflow check of the move there; and, for a type
-    with hooks, depends. A superuser's moves are all yes (but where the
-    type's hooks refuse) unless `grants_only`, which asks their grants
-    alone (`_asking_request`). `like`, a live request, lends the asking
-    request its host and scheme.
+    The contexts are those the workflow check asks of an update keeping
+    them (``normalized_contexts_after``: none at all is context ``None``,
+    under the settings default), each with its policy as the check looks
+    it up (`workflow_policies_for`). `Moves.states` are the content's states
+    in each, in context order; `Moves.exits` the moves out of them, one per
+    ``(from, to, name)`` in the order first seen. Each move, and the
+    in-place edit, is answered with the worst of: the PUT's object check on
+    the content (a refusal there is no for every move, and the workflow is
+    not asked); for a type with hooks, depends; and the answer in each
+    context, as the workflow check decides there:
 
-    A hook raising anything but a refusal propagates, as on the route.
-    Content in several contexts, in a context without a policy beside one
-    with, in no context, or in no state or several is not answered yet
-    (``NotImplementedError``)."""
-    contexts = rbac_contexts_of(content) if contexts is None else list(contexts)
+    - with a policy, the move's transition evaluated by the user's policy;
+      no where the policy refuses the write itself (it lacks the move from
+      the content's state, the content is in several states or in none, a
+      ``restrict_update`` state edited in place without an in-place
+      transition), except for a superuser of the asking request, who
+      overrides it there: the transition ``__OVERRIDE__`` is evaluated;
+    - in context ``None``, yes for a superuser of the asking request, else
+      no;
+    - without a policy, as ``authorize_without_policy`` and the request
+      check decide: yes when the policy allows with no transition; no when
+      it refuses the write's other checks (``scrud_workflow`` allowing), or
+      refuses with no transition and allows them; else depends.
+
+    `Moves.in_place` is ``None`` when a context's policy refuses the edit in
+    place for every body and the user does not override it. A superuser's
+    moves are all yes (but where the type's hooks refuse, or cap them)
+    unless `grants_only`, which asks their grants alone
+    (`_asking_request`).
+
+    `like`, a live request, lends the asking request the host and scheme
+    Django resolved for it; it is needed when the ``USER_IRI`` hook builds
+    URLs from the request (``build_absolute_uri``), and is never written
+    to. A hook raising anything but a refusal propagates, as on the route.
+    ``LookupError`` when a policy applies and no `ResourceType` of
+    `type_iri` is stored."""
+    contexts = list(
+        dict.fromkeys(rbac_contexts_of(content) if contexts is None else contexts)
+    )
     in_contexts = normalized_contexts_after(contexts, contexts)
     if in_contexts == (None,):
         policies = [(None, default_workflow_policy_for(type_iri))]
@@ -194,63 +227,174 @@ def may_act(
         policies = list(workflow_policies_for(type_iri, in_contexts))
     if all(policy is None for _, policy in policies):
         return Moves((), (), None)
-    if len(policies) != 1 or policies[0][0] is None:
-        raise NotImplementedError(
-            "may_act answers content in one context with a workflow policy."
+
+    ruled = [
+        (
+            context,
+            policy,
+            tuple(policy.matching_states(content, policy.state_expressions)),
         )
-    ((context, policy),) = policies
-    states = tuple(policy.matching_states(content, policy.state_expressions))
-    if len(states) != 1:
-        raise NotImplementedError("may_act answers content in exactly one state.")
-    (state,) = states
+        for context, policy in policies
+        if policy is not None
+    ]
+    unruled = [context for context, policy in policies if policy is None]
+    states = tuple(dict.fromkeys(s for _, _, in_states in ruled for s in in_states))
+    moves = dict.fromkeys(
+        (state, to, name)
+        for _, policy, in_states in ruled
+        for state in in_states
+        for to, name in policy.allowed_transitions.get(state, {}).items()
+        if to != state
+    )
 
     asking = _asking_request(user, grants_only=grants_only, like=like)
     resource_type = _resource_type(type_iri)
-    permission = Permission("http.PUT", type_iri)
+    superuser = is_workflow_superuser(asking)
+    question = _Question(asking, type_iri, content, contexts, pk)
 
-    def asking_the_move():
-        return asking_move(
-            asking, stored=content, type_iri=type_iri, pk=pk, stored_contexts=contexts
-        )
-
-    def workflow(name):
-        with (
-            _checking_transition(name),
-            asking_the_move(),
-            asking_workflow(asking, permission, context),
-            answering_undetermined(),
-        ):
-            return _answer(
-                access.policy_for(asking).evaluate(
-                    permission,
-                    context,
-                    condition_resource({}, context, every=True),
-                )
-            )
-
-    with _checking_write(), asking_the_move():
+    with _checking_write(), question.asking_the_move():
         object_check = _answer(stored_write_decision(asking, resource_type, content))
     hooked = any(
         is_hook(leaf) for leaf in requirement_leaves(requirement_for(resource_type))
     )
     cap = Answer.DEPENDS if hooked else Answer.YES
 
-    targets = policy.allowed_transitions.get(state, {})
+    def answer(transitions) -> Answer | None:
+        """The answer of the PUT whose transition in each context with a
+        policy is `transitions` (``None``: the policy refuses the write
+        there), or ``None`` when a policy refuses it and the user does not
+        override it."""
+        if not superuser and None in transitions:
+            return None
+        if object_check is Answer.NO:
+            return Answer.NO
+        answers = [object_check, cap]
+        for (context, _, _), transition in zip(ruled, transitions, strict=True):
+            if context is None:
+                answers.append(Answer.YES if superuser else Answer.NO)
+            elif transition is None:
+                answers.append(question.transition(context, OVERRIDE))
+            else:
+                answers.append(question.transition(context, transition))
+            if answers[-1] is Answer.NO:
+                return Answer.NO
+        for context in unruled:
+            answers.append(question.without_policy(context))
+            if answers[-1] is Answer.NO:
+                return Answer.NO
+        return _worst(*answers)
+
+    def exit_answer(state, to, name) -> Answer:
+        found = answer(
+            [
+                _exit_transition(policy, in_states, state, to, name)
+                for _, policy, in_states in ruled
+            ]
+        )
+        return Answer.NO if found is None else found
+
     exits = tuple(
-        Move(name, state, to, _worst(object_check, workflow(name), cap))
-        for to, name in targets.items()
-        if to != state
+        Move(name, state, to, exit_answer(state, to, name)) for state, to, name in moves
     )
-    if state in policy.restrict_update:
-        in_place_name = policy.in_place_transitions.get(state)
-    else:
-        in_place_name = targets.get(state, SAME_STATE)
-    in_place = (
-        None
-        if in_place_name is None
-        else _worst(object_check, workflow(in_place_name), cap)
+    in_place = answer(
+        [_in_place_transition(policy, in_states) for _, policy, in_states in ruled]
     )
     return Moves(states, exits, in_place)
+
+
+def _exit_transition(policy, states, from_state, to_state, name) -> str | None:
+    """The transition named `name` from `from_state` to `to_state` under
+    `policy`, for content in `states`: `name` when the content is in
+    `from_state` alone and the policy leads from it to `to_state` by
+    `name`, else ``None`` (the policy refuses the write)."""
+    if states != (from_state,):
+        return None
+    if policy.allowed_transitions.get(from_state, {}).get(to_state) != name:
+        return None
+    return name
+
+
+def _in_place_transition(policy, states) -> str | None:
+    """The transition of an edit of content in `states` that stays in its
+    state under `policy`, named as ``determine_transition`` names it, or
+    ``None`` when the policy refuses it for every body (content in several
+    states or none, a ``restrict_update`` state without an in-place
+    transition)."""
+    if len(states) != 1:
+        return None
+    (state,) = states
+    if state in policy.restrict_update:
+        return policy.in_place_transitions.get(state)
+    return policy.allowed_transitions.get(state, {}).get(state, SAME_STATE)
+
+
+class _Question:
+    """The user's policy asked, on the asking request, about the PUT of
+    `content` in each context, each answer evaluated once."""
+
+    def __init__(self, asking, type_iri, content, contexts, pk):
+        self.asking = asking
+        self.type_iri = type_iri
+        self.content = content
+        self.contexts = contexts
+        self.pk = pk
+        self.permission = Permission("http.PUT", type_iri)
+        self._answers = {}
+
+    def asking_the_move(self):
+        """The facts of the hypothetical move (`facts.asking_move`)."""
+        return asking_move(
+            self.asking,
+            stored=self.content,
+            type_iri=self.type_iri,
+            pk=self.pk,
+            stored_contexts=self.contexts,
+        )
+
+    def transition(self, context, name) -> Answer:
+        """The policy's answer in `context` for the transition `name`."""
+        return self._evaluated(context, name, lambda: _checking_transition(name))
+
+    def without_policy(self, context) -> Answer:
+        """The answer in `context`, where no policy applies, as
+        ``authorize_without_policy`` and the request check decide: `asked`
+        with no transition (``None``) and as the write's other checks ask
+        (``scrud_workflow`` allowing)."""
+        with_none = self._evaluated(context, None, lambda: _checking_transition(None))
+        if with_none is Answer.YES:
+            return Answer.YES
+        others = self._evaluated(context, _WRITE_CHECKS, _checking_write)
+        if others is Answer.NO:
+            return Answer.NO
+        if with_none is Answer.NO and others is Answer.YES:
+            return Answer.NO
+        return Answer.DEPENDS
+
+    def _evaluated(self, context, key, checking) -> Answer:
+        """The policy's answer in `context` under the mark `checking()`
+        gives (the transition asked), evaluated once for each `key`."""
+        found = self._answers.get((context, key))
+        if found is not None:
+            return found
+        with (
+            checking(),
+            self.asking_the_move(),
+            asking_workflow(self.asking, self.permission, context),
+            answering_undetermined(),
+        ):
+            found = _answer(
+                access.policy_for(self.asking).evaluate(
+                    self.permission,
+                    context,
+                    condition_resource({}, context, every=True),
+                )
+            )
+        self._answers[(context, key)] = found
+        return found
+
+
+# The key of `_Question`'s answer as the write's other checks ask it.
+_WRITE_CHECKS = object()
 
 
 def _resource_type(type_iri: str) -> ResourceType:
