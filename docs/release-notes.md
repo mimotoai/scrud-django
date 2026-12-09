@@ -26,6 +26,18 @@ refusal says why (#60). Requires django-scoped-rbac 0.13.1.
 * **`scrud_django.W013`** warns of a code-registered type with a top-level
   property named like a fact.
 
+* **`scrud_django.core.moves`** (#61): `may_act`, `may_act_on` and
+  `actionable` answer which workflow moves a user may make on a resource now,
+  yes, no or depends, as the whole PUT making the move would be decided
+  (the stored row's object check and the workflow check in every context),
+  for any user and without an HTTP request. See the README, "What a user may
+  do now, and my work".
+* **`my-work`** (#61): a computed type of every API serving type families (ninja
+  and DRF), `my-work/mine/[?family=<prefix IRI>]`, lists the instances the
+  requester may read and may move along on their own grants, newest first, with
+  their states and the yes or depends exits. `SCRUD_MY_WORK_MAX_ROWS` caps the
+  rows examined; `complete` is false when it is reached.
+
 ### Changed
 
 * **A content field named like a fact is shadowed**: `requester`, `action`,

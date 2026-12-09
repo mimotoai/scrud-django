@@ -38,8 +38,8 @@ class Config:
         self.reverse = reverse
 
     def getoption(self, name):
-        assert name == "--reverse"
-        return self.reverse
+        assert name in ("--reverse", "--run-bench")
+        return self.reverse if name == "--reverse" else False
 
 
 DB = pytest.mark.django_db.mark

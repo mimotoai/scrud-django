@@ -2466,6 +2466,95 @@ RBAC-checked on their own routes.
 The Django admin shows `Resource` and `ResourceType` to superusers only: a
 write there bypasses scoped-rbac, the workflow and JSON Schema validation.
 
+#### What a user may do now, and my work
+
+`scrud_django.core.moves` answers which workflow moves a user may make on a
+resource now, as the whole PUT making the move would be decided (framework
+neutral, with no HTTP request of the caller's; it asks on a request of its
+own and never marks or writes the caller's):
+
+```python
+from scrud_django.core.moves import Answer, actionable, may_act, may_act_on
+
+moves = may_act_on(user, checklist, like=request)
+moves.states  # ("filling",): the states its content is in
+moves.exits  # Move(name="submit", from_state="filling", to_state="awaiting", answer=Answer.YES), ...
+moves.in_place  # the answer for an edit that stays in the state, or None
+
+# the resources of a queryset the user may move along (an exit yes or depends)
+for resource, moves in actionable(user, Resource.objects.filter(...), like=request):
+    ...
+```
+
+`may_act(user, type_iri=..., content=..., contexts=..., pk=...)` asks about
+content that is not stored yet (an assignment being written, say).
+`may_act_on(user, resource)` reads a stored `Resource`. `actionable` walks a
+queryset in its own order and yields each resource with at least one exit
+answered yes or depends, on one asking request, so the user's policy is built
+once; `limit=` caps the rows examined.
+
+Each move is answered:
+
+* **yes**: the PUT making the move is allowed for every body whose content is
+  in exactly the target state. (A body matching several states is refused by
+  the policy itself, whatever the grants.)
+* **no**: the PUT is refused for every body.
+* **depends**: anything else. A condition that reads the unknown body (`proposed`,
+  or a plain field of what the PUT would write), such as the Assigner's
+  `!changed(stored, proposed, [...])` above; a type with hooks (`checks`, `narrow`),
+  which look at the body; or a condition that errors on the stored data
+  alone. Over-reporting depends is by design: a wrong yes or a wrong no is a
+  bug, a depends is not.
+
+The answer covers the whole PUT: the object check on the stored row (the
+user's grants on the stored content, the type's `checks` and `object_checks`),
+then the workflow check in every context of the resource, all of which must
+pass, as a write requires. In a context whose policy defines its states
+differently from the move's, which transition a body makes there depends on the
+body, so the answer is no only if every transition that policy allows from the
+content's state is refused, else depends. In the README's example, the
+assignee gets `submit` yes, a user who is not the assignee gets no, and an
+Assigner's in-place edit is depends.
+
+A superuser's write overrides the workflow policy, so without `grants_only`
+their moves are yes (unless the type's hooks refuse). With `grants_only=True`
+only their grants count (the settings and staff defaults included), as
+`my-work` asks. Pass `like=request` when the `USER_IRI` hook builds URLs from
+the request, so that the requester's IRI is the one the route sees.
+Moves are updates (PUT) only, and a scrud `Resource`'s: an app's own models
+(`govern`) are not answered yet (follow-up `may-act-own-models`).
+
+Every `api()` that serves type families (and `scrud_django.drf.urls`) serves
+a computed type, `my-work`, whose one key is `mine`: `GET my-work/mine/` lists
+the instances of the family types served where the requester may move the
+work along:
+
+```json
+{"items": [{"href": "https://example.com/api/checklists/4f2c.../",
+            "type": "myapp://Checklist",
+            "states": ["filling"],
+            "exits": [{"name": "submit", "to": "awaiting", "answer": "yes"}]}],
+ "complete": true}
+```
+
+An item is listed if the requester may GET it on its detail route (the
+type's list grant is not needed: a participant holding only the item's `GET`
+sees their work) and has at least one exit answered yes or depends on their
+own grants (`grants_only`), so a superuser sees what their grants give them,
+not everything. `exits` lists only the yes and depends moves. Items are the
+most recently modified first. `?family=<prefix IRI>` narrows the list to
+one family (404 for a family not served here). It requires authentication,
+and, like `ui-selectable-branches/mine/`, any other key is a 404.
+
+Grants are evaluated row by row, so `SCRUD_MY_WORK_MAX_ROWS` (a top-level
+setting, default scoped-rbac's `CONDITIONAL_LIST_MAX_ROWS`) caps the rows
+examined, readable or not, newest first. When the cap is reached `complete` is
+`false`: more rows than the cap exist, and the answer never tells which. It
+never raises `conditional_list_too_large`. What it costs is measured, and
+recorded in follow-up `my-work-cost`; `uv run pytest tests/test_my_work_bench.py --run-bench -s`
+reruns it. Notification and an "all work" view for superusers are later work
+(follow-up `my-work-all-work`).
+
 ### Computed resource types
 
 A computed type has a schema and a JSON-LD context like any resource type, but
