@@ -26,7 +26,13 @@ computed, and restores it; follow-up ``refusal-record-accessor``), and
 scoped-rbac's ``conf.DEFAULTS``, the mapping a hook setting falls back to,
 which ``scrud_django.apps.install_request_fields_default`` writes to make
 scrud's hook the default ``REQUEST_FIELDS`` (follow-up
-``request-fields-default-hook``). These
+``request-fields-default-hook``), and cel-expr-python answering an
+evaluation error as a result of type ``ERROR``, not a raise
+(``core.authz._when_result``), and scoped-rbac's ``access.policy_for``
+building the policy of a user who is not a superuser from their grants and
+the settings and staff defaults, so that a copy of a superuser with
+``is_superuser`` false gets their grants alone (``core.moves``'
+``grants_only``). These
 tests fail when
 upstream drifts from what
 was re-implemented or relied on: the names the upstream code uses are
@@ -36,12 +42,13 @@ upstream's behaviour is the one wanted.
 When one fails after an upgrade, read the upstream change, port it into the
 re-implementation if it applies, and update the pin."""
 
+import copy
 import types
 from uuid import uuid4
 
 import pytest
 from django.conf import settings
-from django.http import Http404
+from django.http import Http404, HttpRequest
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -581,3 +588,56 @@ def test_scoped_rbacs_defaults_are_where_scrud_installs_its_request_fields_hook(
     rbac = {k: v for k, v in settings.SCOPED_RBAC.items() if k != "REQUEST_FIELDS"}
     with override_settings(SCOPED_RBAC=rbac):
         assert conf.request_fields_hook() is facts.request_fields
+
+
+@pytest.mark.parametrize(
+    "expression, data",
+    [
+        ("missing == 1", {}),
+        ("stored.x == 1", "unknown"),
+    ],
+    ids=["missing identifier", "field of UNKNOWN"],
+)
+def test_a_cel_evaluation_error_is_a_result_not_a_raise(expression, data):
+    """`scrud_django.core.authz._when_result` tells an evaluation error
+    (undetermined, `answering_undetermined`) from a failure (a refusal) by
+    the type of what a compiled expression's ``eval(data=...)`` returns:
+    ``cel.Type.ERROR``, not an exception, for a top-level identifier
+    missing and for a field of `scrud_django.core.facts.UNKNOWN` read.
+    Fails if cel-expr-python starts raising for either."""
+    from cel_expr_python import cel
+    from scoped_rbac.cel import compile_expression
+
+    from scrud_django.core import facts
+
+    if data == "unknown":
+        data = {"stored": facts.UNKNOWN}
+    result = compile_expression(expression).eval(data=data)
+    assert result.type() == cel.Type.ERROR
+
+
+@pytest.mark.django_db
+def test_policy_for_a_non_superuser_copy_keeps_grants_and_staff_defaults():
+    """``core.moves``' ``grants_only`` asks with an unsaved copy of a
+    superuser whose ``is_superuser`` is false: ``access.policy_for`` must
+    then build their policy as ``_build_policy_for`` does for anyone else
+    (the settings defaults, the staff defaults, their role assignments),
+    not the superuser bypass. Fails if scoped-rbac decides superusers by
+    anything but ``is_superuser``, or caches a policy by anything but the
+    request's user object."""
+    todo = "tests://ToDo"
+    user = user_with(({"http.PUT": [todo]}, "org"), is_staff=True, is_superuser=True)
+    request = HttpRequest()
+    request.user = user
+    assert access.policy_for(request).policy is access.ALLOWED.policy
+    grants_only = copy.copy(user)
+    grants_only.is_superuser = False
+    asking = HttpRequest()
+    asking.user = grants_only
+    policy = access.policy_for(asking)
+    assert policy.policy is not access.ALLOWED.policy
+    assert policy.should_allow(Permission("http.PUT", todo), "org")
+    assert policy.should_allow(Permission("http.PUT", PP), "")  # the staff default
+    assert not policy.should_allow(Permission("http.PUT", todo), "elsewhere")
+    assert not policy.should_allow(Permission("http.DELETE", todo), "org")
+    assert user.is_superuser

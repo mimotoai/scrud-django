@@ -22,6 +22,12 @@ def pytest_addoption(parser):
         "each, within each of pytest-django's groups, which keep their "
         "order), to show that no test depends on one that runs before it.",
     )
+    parser.addoption(
+        "--run-bench",
+        action="store_true",
+        help="Run the timing benchmarks (tests marked ``bench``), which are "
+        "skipped otherwise.",
+    )
 
 
 #: The test modules that need DRF, by module name: they get ``pytest.mark.drf``
@@ -291,6 +297,11 @@ def pytest_collection_modifyitems(config, items):
     if config.getoption("--reverse"):
         items.reverse()
     mark_drf_modules(items)
+    if not config.getoption("--run-bench"):
+        skip = pytest.mark.skip(reason="a benchmark: needs --run-bench")
+        for item in items:
+            if item.get_closest_marker("bench"):
+                item.add_marker(skip)
     return (yield)
 
 
@@ -340,10 +351,11 @@ def _register_types():
         resource_types.json_resource_types()
         resource_types.hooked_resource_types()
     registration.workflow_policy_resource_type()
-    # The built-in TypeFamily and TypeDefinition types, with their hooks.
-    from scrud_django.families import family_type_specs
+    # The built-in TypeFamily and TypeDefinition types, with their hooks, and
+    # the computed my-work type, served beside them.
+    from scrud_django.families import family_type_specs, my_work_type_spec
 
-    for spec in family_type_specs():
+    for spec in (*family_type_specs(), my_work_type_spec()):
         spec.register()
     # The UI types and the studio's computed types, with their hooks.
     _register_ui_types()

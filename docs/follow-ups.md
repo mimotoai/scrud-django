@@ -3425,6 +3425,57 @@ of the other note, and answers 200 (reviewer probe `test_zz_probe_r3b.py`,
 round 3 of `own-model-stored-in-object-check`; its object-check variant,
 of a model instance, answers 403).
 
+<a id="my-work-cost"></a>
+## my-work-cost: my work evaluates grants row by row
+
+`my-work/mine/` reads every row of the served family types, newest first, and
+evaluates the requester's grants and each type's workflow on each one in
+Python, at most `SCRUD_MY_WORK_MAX_ROWS` rows (`complete: false` beyond). Its
+cost grows with the rows examined, not the rows listed. Pushing the
+evaluation down, or keeping a table of who can act on what, belongs to the
+generated-tables track (S8), which this measurement feeds. Measure:
+`uv run pytest tests/test_my_work_bench.py --run-bench -q -s` (one family of
+N instances across three types, the README's Participant grants, one in ten
+assigned to the requester).
+
+SQLite (in memory), 2026-12-08, this machine, the rows seeded through
+`save()` (with their `ResourceContext` rows). Before, the readability check
+built the requester's policy afresh for each row, and the moves read the
+type and its workflow policies for each row; after, each is built or read
+once per request:
+
+| rows | listed | before: seconds (rows/s) | after: seconds (rows/s) |
+|------|--------|--------------------------|-------------------------|
+| 1000 | 100 | 3.02 (332) DRF, 3.22 (311) ninja | 0.27 (3679) DRF, 0.25 (3935) ninja |
+| 10000 | 1000 | 54.27 (184) DRF, 59.16 (169) ninja | 2.11 (4749) DRF, 2.40 (4171) ninja |
+
+Before, the rate fell as rows grew; after, it does not fall: the cost left
+is the evaluation of each row.
+
+PostgreSQL 14 (in Docker, CI's uv image), 2026-12-08, this machine, after:
+
+| rows | listed | seconds (rows/s) |
+|------|--------|------------------|
+| 1000 | 100 | 0.37 (2675) DRF, 0.42 (2404) ninja |
+| 10000 | 1000 | 2.37 (4211) DRF, 4.19 (2389) ninja |
+
+<a id="may-act-own-models"></a>
+## may-act-own-models: moves of an app's own models are not answered
+
+`may_act` answers for scrud `Resource`s, which is what families hold. An
+app's own model governed by `core.transitions.govern` (`ModelWorkflow`) has
+its state and policy elsewhere and is not answered: a `may_act` over it has no
+content to read. Test: `govern` a model, grant its transition, and ask what
+the user may do; there is no function to ask.
+
+<a id="my-work-all-work"></a>
+## my-work-all-work: no all-work view for superusers
+
+`my-work` asks a user's grants alone (`grants_only`), so a superuser sees the
+moves their grants give them, not all the work. An all-work view (what a
+superuser's write could move), with a UI for my work and for it, is later work.
+Test: a superuser with no grants asks `my-work/mine/`; the list is empty today.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

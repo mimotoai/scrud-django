@@ -276,6 +276,28 @@ facts. scoped-rbac's blocks without `covered`
 still read null facts in a PUT's checks (follow-up
 `own-model-blocks-unmarked-writes`).
 
+Which workflow moves a user may make on a resource now (#61) lives in
+`scrud_django/core/moves.py` (read its docstring): `may_act`, `may_act_on`
+and `actionable` answer each move yes, no or depends (`Answer`), as the whole
+PUT making it would be decided without its body: the PUT's object check on
+the stored content (`core.resources.stored_write_decision`), then the
+workflow check in every context of the content, with the write's own
+decision code. They ask on a private asking request (`_asking_request`:
+method PUT, the user, `like`'s host and scheme; no session, headers, body,
+auth or `resolver_match`), never the caller's, which they neither mark nor
+write; `grants_only` asks a superuser as a non-superuser copy, never saved.
+`core.facts.asking_move` marks the hypothetical move's facts (`stored` the
+content, `proposed` `UNKNOWN`), and `core.authz.answering_undetermined` makes
+a `scrud_workflow` `when` that reads an unknown fact, or whose
+`REQUEST_FIELDS` hook fails, undetermined rather than a refusal (asking
+only, never a write). Each context's grants are decided by
+`core.authz.decision_in_context`, shared with `GrantsLeaf`'s object check
+(one decision for the route and `may_act`). `core/my_work.py` is the compute
+of the computed `my-work` type (`scrud_django.families.my_work_type_spec`,
+served by every API serving families): `my-work/mine/` lists the family
+instances the requester may GET and move along on their own grants, at most
+`SCRUD_MY_WORK_MAX_ROWS` examined (follow-up `my-work-cost`).
+
 ## Commands
 
 Python 3.13 is pinned in `.python-version`; CI covers 3.11-3.13, not 3.14 (the

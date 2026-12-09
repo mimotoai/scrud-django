@@ -29,7 +29,7 @@ from django.db.models import Max, Q
 from django.http import Http404
 from scoped_rbac import access
 from scoped_rbac.conf import conditional_list_max_rows
-from scoped_rbac.policy import Permission
+from scoped_rbac.policy import Decision, Permission
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from scrud_django.core import refusals
@@ -37,6 +37,7 @@ from scrud_django.core.authz import (
     _every_context,
     _not_checking_write,
     condition_resource,
+    decision_in_context,
     may_act_in_context,
     refusal_reasons_in_context,
     resource_contexts,
@@ -565,13 +566,20 @@ class GrantsLeaf:
         conditions reading `obj` as it is there. A refusal records its
         reasons (`access.record_reasons`, deferred)."""
         access.record_reasons(request, ())
-        resource = condition_resource(obj, context, every=_every_context.get())
+        every = _every_context.get()
         permission = self._permission(request)
-        if access.may_act_in(request, permission, context, resource):
+        # The decision the asking path shares (`stored_write_decision`).
+        decision = decision_in_context(request, permission, obj, context, every=every)
+        if decision is Decision.ALLOWED:
             return True
         access.record_reasons(
             request,
-            lambda: access.refusal_reasons(request, permission, [context], resource),
+            lambda: access.refusal_reasons(
+                request,
+                permission,
+                [context],
+                condition_resource(obj, context, every=every),
+            ),
         )
         return False
 

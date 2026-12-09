@@ -67,7 +67,11 @@ from scrud_django.core.versions import (
     version_for_namespace,
     versions,
 )
-from scrud_django.families import TYPE_DEFINITION_TYPE_URI, TYPE_FAMILY_TYPE_URI
+from scrud_django.families import (
+    MY_WORK_TYPE_URI,
+    TYPE_DEFINITION_TYPE_URI,
+    TYPE_FAMILY_TYPE_URI,
+)
 from scrud_django.models import Resource, ResourceType
 from scrud_django.ninja.api import _reset_version
 from scrud_django.ninja.versions import ApiContext, representation_conflicts
@@ -810,14 +814,17 @@ def test_a_label_is_declared_once_until_reset(monkeypatch, governed):
             name: [key for key in getattr(types, name) if key[0] == label]
             for name in ("_VERSIONED_OPTIONS", "_VERSIONED_IRI_SLUGS")
         }
-        # The built-in TypeFamily and TypeDefinition types are served by
-        # every api(), with their hooks, beside the types declared.
+        # The built-in TypeFamily and TypeDefinition types, and the
+        # computed my-work type, are served by every api(), with their
+        # hooks, beside the types declared.
         family = (label, TYPE_FAMILY_TYPE_URI)
         definition = (label, TYPE_DEFINITION_TYPE_URI)
+        my_work = (label, MY_WORK_TYPE_URI)
         for name, found in keys.items():
             assert family in found, name
             assert definition in found, name
-        built_in = (family, definition)
+            assert my_work in found, name
+        built_in = (family, definition, my_work)
         keys = {
             name: [k for k in found if k not in built_in]
             for name, found in keys.items()
@@ -829,8 +836,11 @@ def test_a_label_is_declared_once_until_reset(monkeypatch, governed):
         slugs = [key for key in types._VERSIONED_SLUG_IRIS if key[0] == label]
         assert (label, "type-families") in slugs
         assert (label, "type-definitions") in slugs
+        assert (label, "my-work") in slugs
         assert [
-            key for key in slugs if key[1] not in ("type-families", "type-definitions")
+            key
+            for key in slugs
+            if key[1] not in ("type-families", "type-definitions", "my-work")
         ] == [(label, "folders")]
         assert TAG not in services.versioned[label]
         assert FOLDER in services.versioned[label]

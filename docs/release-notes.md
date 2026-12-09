@@ -3,7 +3,9 @@
 ## Unreleased
 
 Grant conditions can read the requester and the operation's facts, and a
-refusal says why (#60). Requires django-scoped-rbac 0.13.1.
+refusal says why (#60). Which workflow moves a user may make on a resource
+now, yes, no or depends, and the `my-work/mine/` list of the work a requester
+may move along (#61). Requires django-scoped-rbac 0.13.1.
 
 ### Added
 
@@ -25,6 +27,18 @@ refusal says why (#60). Requires django-scoped-rbac 0.13.1.
   the item; the UI lists them.
 * **`scrud_django.W013`** warns of a code-registered type with a top-level
   property named like a fact.
+
+* **`scrud_django.core.moves`** (#61): `may_act`, `may_act_on` and
+  `actionable` answer which workflow moves a user may make on a resource now,
+  yes, no or depends, as the whole PUT making the move would be decided
+  (the stored row's object check and the workflow check in every context),
+  for any user and without an HTTP request. See the README, "What a user may
+  do now, and my work".
+* **`my-work`** (#61): a computed type of every API serving type families (ninja
+  and DRF), `my-work/mine/[?family=<prefix IRI>]`, lists the instances the
+  requester may read and may move along on their own grants, newest first, with
+  their states and the yes or depends exits. `SCRUD_MY_WORK_MAX_ROWS` caps the
+  rows examined; `complete` is false when it is reached.
 
 ### Changed
 
@@ -74,6 +88,11 @@ refusal says why (#60). Requires django-scoped-rbac 0.13.1.
   `ImproperlyConfigured` on an item route without its `lookup` path
   parameter, or whose hook loads another row than that lookup's.
 * **The problem body gains a `reasons` member** on the refusals above.
+* **Every API serving type families owns the slug `my-work`** (#61): every
+  ninja `api()` that serves families, and `scrud_django.drf.urls`, routes the
+  computed `my-work` type, so a stored family type whose slug is `my-work`
+  is no longer reachable on the family router. Check for one before
+  upgrading.
 
 ## 0.19.0
 

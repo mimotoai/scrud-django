@@ -1,0 +1,34 @@
+{
+  "openteams": "http://api.openteams.com/json-ld/",
+  "@type": "http://api.openteams.com/json-ld/MyWork",
+  "items": {
+    "@id": "openteams:MyWorkItem"
+  },
+  "href": {
+    "@id": "openteams:MyWorkItemResource",
+    "@type": "@id"
+  },
+  "type": {
+    "@id": "openteams:MyWorkItemType",
+    "@type": "@id"
+  },
+  "states": {
+    "@id": "openteams:WorkflowState",
+    "@container": "@set"
+  },
+  "exits": {
+    "@id": "openteams:MyWorkExit"
+  },
+  "name": {
+    "@id": "openteams:WorkflowTransition"
+  },
+  "to": {
+    "@id": "openteams:WorkflowTargetState"
+  },
+  "answer": {
+    "@id": "openteams:MyWorkAnswer"
+  },
+  "complete": {
+    "@id": "openteams:MyWorkComplete"
+  }
+}

@@ -52,6 +52,15 @@ _transition = ContextVar("scrud_django_transition", default=_OUTSIDE)
 _workflow_question = ContextVar("scrud_django_workflow_question", default=None)
 
 
+# True while scrud asks whether a move would be allowed rather than
+# authorizing a write (`answering_undetermined`): a ``scrud_workflow``
+# condition's ``when`` that cannot be evaluated is undetermined there, not a
+# refusal.
+_answering_undetermined = ContextVar(
+    "scrud_django_answering_undetermined", default=False
+)
+
+
 # True while the workflow check asks the view's permissions about a context:
 # a condition there reads the body with that context as its rbac_context
 # whatever contexts the body names (`with_context`), the contexts an update
@@ -107,6 +116,23 @@ def asking_workflow(request, permission, context):
         yield
     finally:
         _workflow_question.reset(token)
+
+
+@contextmanager
+def answering_undetermined():
+    """While the block runs, the ``scrud_workflow`` operator
+    (`authorized_transitions`) answers ``None``, which scoped-rbac reads as
+    undetermined, where its ``when``'s evaluation errors (it reads a fact
+    not known, such as ``proposed`` while asking a move,
+    ``core.facts.asking_move``, or a field missing) or the
+    ``REQUEST_FIELDS`` hook fails (`_when_result`), instead of ``False``.
+    Its other answers are unchanged. For asking what a user may do, never
+    for authorizing a write. Reset when the block ends, however it ends."""
+    token = _answering_undetermined.set(True)
+    try:
+        yield
+    finally:
+        _answering_undetermined.reset(token)
 
 
 def current_transition():
@@ -308,17 +334,56 @@ def condition_resource(obj, context, *, every=False):
     return obj if fields is obj else policy.RequestResource(obj, fields)
 
 
+def decision_in_context(
+    request, permission, obj, context, *, every=False
+) -> policy.Decision:
+    """The decision of ``access.may_act_in`` (`permission` in `context`,
+    read as ``access.context_name`` reads it) with its conditions reading
+    `obj` as it is there (`condition_resource`, with `every`): what one
+    context of `decision_in_contexts` decides, and what a grants leaf's
+    object check asks of each context
+    (``core.requirements.GrantsLeaf.has_context_permission``), so that the
+    route and the asking path share it."""
+    return access.policy_for(request).evaluate(
+        permission,
+        access.context_name(context),
+        access.cel_resource(request, condition_resource(obj, context, every=every)),
+    )
+
+
+def decision_in_contexts(request, permission, obj, contexts) -> policy.Decision:
+    """The decision of ``access.may_act_on`` (`permission` in any of
+    `contexts`, the reserved ones left out: ``access.usable_contexts``),
+    with each context's conditions reading `obj` as it is there
+    (`decision_in_context`): ``ALLOWED`` if some context allows, else
+    ``UNDETERMINED`` if some context is undetermined (a condition that could
+    not be decided), else ``DENIED``. The contexts are asked in order until
+    one allows, as ``may_act_on`` asks them. An object with no usable
+    context is a superuser's only (``ALLOWED`` for one, else ``DENIED``),
+    as there."""
+    usable = access.usable_contexts(contexts)
+    if not usable:
+        user = access.request_user(request)
+        if user is not None and user.is_superuser:
+            return policy.Decision.ALLOWED
+        return policy.Decision.DENIED
+    undetermined = False
+    for context in usable:
+        decision = decision_in_context(request, permission, obj, context)
+        if decision is policy.Decision.ALLOWED:
+            return decision
+        undetermined = undetermined or decision is policy.Decision.UNDETERMINED
+    return policy.Decision.UNDETERMINED if undetermined else policy.Decision.DENIED
+
+
 def may_act_in_context(request, permission, obj, contexts):
     """``access.may_act_on`` (`permission` allowed in any of `contexts`),
     with each context's conditions reading `obj` as it is there
-    (`condition_resource`). An object with no usable context is a
-    superuser's only, as there."""
-    usable = access.usable_contexts(contexts)
-    if not usable:
-        return access.may_act_on(request, permission, obj, [])
-    return any(
-        access.may_act_on(request, permission, condition_resource(obj, c), [c])
-        for c in usable
+    (`condition_resource`): whether `decision_in_contexts` allows. An
+    object with no usable context is a superuser's only, as there."""
+    return (
+        decision_in_contexts(request, permission, obj, contexts)
+        is policy.Decision.ALLOWED
     )
 
 
@@ -384,7 +449,11 @@ def authorized_transitions(resource, configuration):
     write the workflow check covers the operator allows as it does without
     one, as the workflow check follows and decides. An evaluation error, or
     a result that is not a ``bool``, does not allow. A superuser's write is
-    not asked (scoped-rbac allows it outright).
+    not asked (scoped-rbac allows it outright). While asking what a user
+    may do (`answering_undetermined`), an evaluation error of ``when`` (it
+    reads a fact not known), or a ``REQUEST_FIELDS`` hook that fails
+    (`_when_result`), answers ``None``, undetermined, instead; every other
+    answer is as without it.
 
     ``authorized_transitions`` must be a list of strings, and ``when``, when
     present, a string that compiles; anything else (a string or a mapping
@@ -422,7 +491,11 @@ def authorized_transitions(resource, configuration):
         return False
     if transition not in transitions:
         return False
-    return when is None or _when_allows(when, resource)
+    if when is None:
+        return True
+    if _answering_undetermined.get():
+        return _when_result(when, resource)
+    return _when_allows(when, resource)
 
 
 # The compiled ``when`` expressions, by text: ``text -> (environment,
@@ -471,19 +544,38 @@ def _compiled_when(when):
 
 def _when_allows(when, resource) -> bool:
     """Whether the compiled ``when`` is ``true`` for the question the
-    workflow check is asking (`asking_workflow`), reading what a CEL
-    condition reads there (spec §2): the body's top-level fields as they
-    are in the context checked (`condition_resource`), with the configured
+    workflow check is asking (`_when_result` is ``True``): ``False`` for
+    every other result, an evaluation error included."""
+    return _when_result(when, resource) is True
+
+
+def _when_result(when, resource) -> bool | None:
+    """The compiled ``when``'s result for the question the workflow check is
+    asking (`asking_workflow`), reading what a CEL condition reads there
+    (spec §2): the body's top-level fields as they are in the context
+    checked (`condition_resource`), with the configured
     ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook's fields over them (an
     application's own fields, when its hook extends scrud's), computed as
     scoped-rbac computes a condition's (``access.RequestFieldsResource``),
     and scrud's facts (`scrud_django.core.facts.request_fields`) over those:
     the facts ``when`` reads are always scrud's, whatever the configuration.
-    ``False`` without that question in force, when the configured hook
-    fails (it cannot be resolved, raises, or answers something other than
-    a mapping: logged at ERROR, and the fields are undetermined), for an
-    evaluation error, and for a result that is not a ``bool``."""
-    from scoped_rbac.cel import evaluate
+
+    ``True`` or ``False``, a ``bool`` result; ``None`` for an evaluation
+    error (a fact not known, `scrud_django.core.facts.UNKNOWN`, or a field
+    missing), which only `answering_undetermined` reads as undetermined.
+    When the configured hook fails (it cannot be resolved, raises, or
+    answers something other than a mapping: logged at ERROR, and the fields
+    are undetermined), ``None`` under `answering_undetermined` (the asking
+    request carries no session, headers, auth or ``resolver_match``, so a
+    hook reading them may fail where the live write would succeed: depends,
+    never a wrong no), else ``False``. ``False`` without that question in
+    force, when computing the fields raises, and for a result that is not a
+    ``bool``.
+    """
+    # scoped-rbac's `cel.evaluate` answers ``None`` both for an evaluation
+    # error and for a result that is not a bool: the result's type tells them
+    # apart.
+    from cel_expr_python import cel
     from scoped_rbac.conf import request_fields_hook
 
     # Imported here: they import this module.
@@ -494,27 +586,32 @@ def _when_allows(when, resource) -> bool:
     if question is None:
         return False
     request, permission, context = question
+    # A failing hook: undetermined while asking what a user may do, else a
+    # refusal.
+    hook_failed = None if _answering_undetermined.get() else False
     try:
         request_fields_hook()
     except Exception:
         logger.exception(
             'The SCOPED_RBAC["REQUEST_FIELDS"] hook cannot be resolved; a '
             "scrud_workflow condition's when is undetermined: the condition "
-            "denies."
+            "denies (while asking what a user may do: depends)."
         )
-        return False
+        return hook_failed
     try:
         body = condition_resource(plain_body(resource), context, every=True)
         fields = access.RequestFieldsResource(request, permission, context, body).fields
         if fields is None:
-            return False
+            # The hook raised or answered a non-mapping (logged by
+            # scoped-rbac).
+            return hook_failed
         fields = {
             **fields,
             **facts.request_fields(
                 request, permission=permission, context=context, resource=body
             ),
         }
-        return evaluate(when, fields) is True
+        result = when.eval(data=fields)
     except Exception:
         logger.debug(
             "A scrud_workflow condition's when could not be evaluated: the "
@@ -522,6 +619,15 @@ def _when_allows(when, resource) -> bool:
             exc_info=True,
         )
         return False
+    if result.type() == cel.Type.BOOL:
+        return result.value() is True
+    if result.type() == cel.Type.ERROR:
+        logger.debug(
+            "A scrud_workflow condition's when could not be evaluated: %s",
+            result.value(),
+        )
+        return None
+    return False
 
 
 def _report_malformed(value, field="authorized_transitions"):
