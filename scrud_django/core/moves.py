@@ -226,7 +226,11 @@ def may_act(
     URLs from the request (``build_absolute_uri``), and is never written
     to. A hook raising anything but a refusal propagates, as on the route.
     ``LookupError`` when a policy applies and no `ResourceType` of
-    `type_iri` is stored."""
+    `type_iri` is stored.
+
+    Yes means allowed for every body whose content is in exactly the target
+    state; a body matching several states is refused by the policy itself
+    (ambiguous), whatever the grants."""
     contexts = list(
         dict.fromkeys(rbac_contexts_of(content) if contexts is None else contexts)
     )
@@ -275,6 +279,8 @@ def may_act(
         if context is None:
             return Answer.YES if superuser else Answer.NO
         transitions = possible.transitions
+        if possible.known and not transitions and not superuser:
+            return Answer.NO
         if superuser and (not transitions or not possible.known):
             # Where the policy refuses the write, a superuser's overrides it.
             transitions = (*transitions, OVERRIDE)

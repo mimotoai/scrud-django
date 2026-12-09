@@ -19,6 +19,7 @@ from scoped_rbac import iris
 
 from scrud_django.core.moves import Answer, may_act
 from scrud_django.core.types import TypeOptions, register_type_options, type_options
+from scrud_django.core.urls import type_reverse
 from scrud_django.models import Resource
 from scrud_django.registration import (
     ResourceRegistration,
@@ -318,7 +319,7 @@ def test_answers_across_contexts_agree_with_real_puts(
         )
     )
     stored = dict(checklist.content)
-    url = f"/{CHECKLIST_SLUG}/{checklist.pk}/"
+    url = type_reverse(checklist.resource_type, "detail", key=checklist.pk)
     client = Client()
     client.force_login(user)
     step, answer_of = MOVES[move]
