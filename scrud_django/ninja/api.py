@@ -23,7 +23,7 @@ from scrud_django.core.versions import (
     ApiVersion,
     register_version,
 )
-from scrud_django.families import family_type_specs
+from scrud_django.families import family_type_specs, my_work_type_spec
 from scrud_django.ninja import computed, entry, errors, negotiation, services
 from scrud_django.ninja import families as family_routes
 from scrud_django.ninja import routers as router_kinds
@@ -386,6 +386,7 @@ def api(
     With `families` (the default), the API serves type families
     (`scrud_django.core.families`): the built-in ``TypeFamily`` and
     ``TypeDefinition`` types (`scrud_django.families.family_type_specs`),
+    the computed ``my-work`` type (`scrud_django.families.my_work_type_spec`),
     and, mounted last at its root, after every other router (those added
     to it later aside), the family router
     (`scrud_django.ninja.families.family_router`): every stored type a
@@ -455,7 +456,7 @@ def api(
     ninja_kwargs.setdefault("openapi_url", None)
     specs = [
         *built_in_type_specs(),
-        *(family_type_specs() if families else ()),
+        *((*family_type_specs(), my_work_type_spec()) if families else ()),
         *(ui_specs() if ui_types else ()),
         *declaration.types,
     ]

@@ -30,6 +30,7 @@ from scrud_django.core.type_families import prepare_family_write
 from scrud_django.core.types import mark_route
 from scrud_django.core.urls import FAMILY_ROUTES, FAMILY_TYPE_KWARG
 from scrud_django.core.writes import write_hooks
+from scrud_django.drf.computed import ComputedResourceViewSet
 from scrud_django.drf.filters import ResourceContentFilter
 from scrud_django.drf.ui import UIContentValidationMixin, drf_access_errors
 from scrud_django.drf.views import ResourceViewSet
@@ -38,8 +39,10 @@ from scrud_django.families import (
     TYPE_DEFINITION_TYPE_URI,
     TYPE_FAMILY_TYPE_URI,
     family_type_specs,
+    my_work_type_spec,
 )
 from scrud_django.registration import (
+    computed_urls,
     drf_only_authorization_of,
     resource_type_urls,
     write_db,
@@ -64,8 +67,10 @@ VIEWSETS = {
 
 
 def family_resource_type_urls():
-    """The DRF routes of the family types (`family_type_specs`), each type
-    registered first (`TypeSpec.register`)."""
+    """The DRF routes of the family types (`family_type_specs`) and of the
+    computed ``my-work`` type (`my_work_type_spec`, served by
+    ``ComputedResourceViewSet``), each type registered first
+    (`TypeSpec.register`)."""
     urls = []
     for spec in family_type_specs():
         urls.extend(
@@ -76,6 +81,13 @@ def family_resource_type_urls():
                 )
             )
         )
+    urls.extend(
+        my_work_type_spec().register(
+            urls_func=functools.partial(
+                computed_urls, viewset_class=ComputedResourceViewSet
+            )
+        )
+    )
     return urls
 
 
