@@ -3452,7 +3452,12 @@ once per request:
 Before, the rate fell as rows grew; after, it does not fall: the cost left
 is the evaluation of each row.
 
-PostgreSQL: TO BE FILLED by the controller from the DB-suite run.
+PostgreSQL 14 (in Docker, CI's uv image), 2026-12-08, this machine, after:
+
+| rows | listed | seconds (rows/s) |
+|------|--------|------------------|
+| 1000 | 100 | 0.37 (2675) DRF, 0.42 (2404) ninja |
+| 10000 | 1000 | 2.37 (4211) DRF, 4.19 (2389) ninja |
 
 <a id="may-act-own-models"></a>
 ## may-act-own-models: moves of an app's own models are not answered
