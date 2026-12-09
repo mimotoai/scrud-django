@@ -403,3 +403,47 @@ def test_my_work_is_read_only(front_end):
         assert response.status_code == 405, (method, response.content)
     assert client.head(url).status_code == 200
     assert client.options(url).status_code == 200
+
+
+def queries_of(captured, table):
+    """The queries among `captured` that read `table` (its quoted name, as
+    every supported database quotes it, after ``FROM``)."""
+    from django.db import connection
+
+    quoted = connection.ops.quote_name(table)
+    return [q for q in captured if f"FROM {quoted}" in q["sql"]]
+
+
+@pytest.mark.django_db
+def test_my_work_builds_the_requesters_policy_once(front_end):
+    """The requester's policy is built once for the rows' readability and
+    once for their moves (``grants_only``), however many rows are read:
+    their role assignments are read twice, not once per row."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    row = flow_type(CHECKLIST, CHECKLIST_SLUG)
+    me = participant(CHECKLIST)
+    for n in range(20):
+        store(row, me, modified_at=T0 + datetime.timedelta(seconds=n))
+    client = logged_in(me)
+
+    with CaptureQueriesContext(connection) as captured:
+        answer = my_work(client, front_end)
+
+    assert len(answer["items"]) == 20
+    assignments = queries_of(captured.captured_queries, "scoped_rbac_roleassignment")
+    assert len(assignments) <= 2, [q["sql"] for q in assignments]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", [0, -1, "10", 2.5, True])
+def test_my_work_max_rows_must_be_a_positive_int(front_end, settings, value):
+    """`SCRUD_MY_WORK_MAX_ROWS` is a positive int: anything else is a
+    configuration error when my work is asked, not a silent default."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    settings.SCRUD_MY_WORK_MAX_ROWS = value
+    client = logged_in(participant(CHECKLIST))
+    with pytest.raises(ImproperlyConfigured, match="SCRUD_MY_WORK_MAX_ROWS"):
+        client.get(my_work_url(front_end))

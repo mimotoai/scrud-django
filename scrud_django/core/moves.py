@@ -139,11 +139,15 @@ def _worst(*answers: Answer) -> Answer:
 
 class _AskingRequest(HttpRequest):
     """A request answering the scheme it was given (``http`` by default)
-    rather than reading it from ``META``."""
+    rather than reading it from ``META``, holding what its questions look
+    up once (`_resource_type`, `_workflow_policies`), as a live request
+    holds its workflow policies (``scrud_django.core.facts``)."""
 
     def __init__(self, scheme: str = "http"):
         super().__init__()
         self._asking_scheme = scheme
+        self.resource_types: dict[str, ResourceType] = {}
+        self.workflow_policies: dict[tuple, list] = {}
 
     def _get_scheme(self):
         return self._asking_scheme
@@ -263,10 +267,7 @@ def _may_act_with(
         dict.fromkeys(rbac_contexts_of(content) if contexts is None else contexts)
     )
     in_contexts = normalized_contexts_after(contexts, contexts)
-    if in_contexts == (None,):
-        policies = [(None, default_workflow_policy_for(type_iri))]
-    else:
-        policies = list(workflow_policies_for(type_iri, in_contexts))
+    policies = _workflow_policies(asking, type_iri, in_contexts)
     if all(policy is None for _, policy in policies):
         return Moves((), (), None)
 
@@ -289,7 +290,7 @@ def _may_act_with(
                 if to != state:
                     moves.setdefault((state, to, name), policy)
 
-    resource_type = _resource_type(type_iri)
+    resource_type = _resource_type(asking, type_iri)
     superuser = is_workflow_superuser(asking)
     question = _Question(asking, type_iri, content, contexts, pk)
 
@@ -592,13 +593,35 @@ class _Question:
 _WRITE_CHECKS = object()
 
 
-def _resource_type(type_iri: str) -> ResourceType:
+def _resource_type(asking: _AskingRequest, type_iri: str) -> ResourceType:
     """The latest revision of the stored type `type_iri`, read where types
     are written (`registration.type_db`), with no registration retried:
-    asking writes nothing. ``LookupError`` when none is stored."""
-    row = latest_revision_first(
-        ResourceType.objects.using(type_db()).filter(type_uri=type_iri)
-    ).first()
+    asking writes nothing. Read once per asking request: as it first found
+    it, however many resources it asks about. ``LookupError`` when none is
+    stored."""
+    row = asking.resource_types.get(type_iri)
     if row is None:
-        raise LookupError(f"No resource type {type_iri!r} is stored.")
+        row = latest_revision_first(
+            ResourceType.objects.using(type_db()).filter(type_uri=type_iri)
+        ).first()
+        if row is None:
+            raise LookupError(f"No resource type {type_iri!r} is stored.")
+        asking.resource_types[type_iri] = row
     return row
+
+
+def _workflow_policies(asking: _AskingRequest, type_iri: str, contexts: tuple) -> list:
+    """``(context, policy)`` for each of `contexts` (as the workflow check
+    looks them up: the settings default alone for context ``None``, else
+    `workflow_policies_for`), looked up once per asking request for each
+    ``(type_iri, contexts)``: as it first found them, however many
+    resources it asks about."""
+    key = (type_iri, contexts)
+    policies = asking.workflow_policies.get(key)
+    if policies is None:
+        if contexts == (None,):
+            policies = [(None, default_workflow_policy_for(type_iri))]
+        else:
+            policies = list(workflow_policies_for(type_iri, contexts))
+        asking.workflow_policies[key] = policies
+    return policies

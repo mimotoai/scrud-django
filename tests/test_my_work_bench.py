@@ -37,8 +37,10 @@ def test_my_work_cost(front_end, settings, rows):
     types = [flow_type(uri, slug) for uri, slug in TYPES]
     me = participant(*(uri for uri, _ in TYPES))
     mine, other = iri_of(me), "https://bench.test/users/someone"
-    Resource.objects.bulk_create(
-        Resource(
+    # Through `save()`, which writes each resource's `ResourceContext` rows
+    # (`bulk_create()` writes none), as the API stores them.
+    for n in range(rows):
+        Resource.objects.create(
             resource_type=types[n % 3],
             content={
                 "rbac_context": "org",
@@ -48,8 +50,6 @@ def test_my_work_cost(front_end, settings, rows):
             etag=f"bench-{n}",
             modified_at=T0 + datetime.timedelta(seconds=n),
         )
-        for n in range(rows)
-    )
     client = logged_in(me)
 
     started = time.perf_counter()

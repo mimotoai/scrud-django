@@ -960,3 +960,29 @@ def test_actionable_builds_the_policy_once(three_rows, monkeypatch):
     qs = Resource.objects.filter(pk__in=[r.pk for r in rows]).order_by("pk")
     assert len(list(moves.actionable(user, qs))) == 2
     assert len(built) == 1
+
+
+@pytest.mark.django_db
+def test_actionable_looks_up_each_type_and_policy_once(flow):
+    """`actionable` reads a type's row, and its workflow policies in the
+    rows' contexts, once for all its rows: not once per row."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    type_iri = flow()
+    user = holding(type_iri, None)
+    rows = [stored_flow_resource(type_iri, user) for _ in range(5)]
+
+    def reading(captured, table):
+        quoted = connection.ops.quote_name(table)
+        return [q for q in captured if f"FROM {quoted}" in q["sql"]]
+
+    # The first ask registers what the process has not yet (once).
+    list(moves.actionable(user, rows[:1]))
+    with CaptureQueriesContext(connection) as captured:
+        assert len(list(moves.actionable(user, rows))) == 5
+
+    types = reading(captured.captured_queries, "scrud_django_resourcetype")
+    policies = reading(captured.captured_queries, "scrud_django_resource")
+    assert len(types) == 1, [q["sql"] for q in types]
+    assert len(policies) == 1, [q["sql"] for q in policies]
