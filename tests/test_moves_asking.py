@@ -234,18 +234,23 @@ def listing_hook(request, **kwargs):
         ("tests.test_moves_asking.no_such_hook", "scrud_django.permissions"),
     ],
 )
-def test_a_failing_hook_denies_under_the_flag(settings, caplog, hook, logger):
+def test_a_failing_hook_depends_under_the_flag(settings, caplog, hook, logger):
     """A hook that raises, answers something other than a mapping, or cannot
-    be resolved denies, not undetermined: the failure is not the unknown
-    ``proposed``'s. It is logged at ERROR, as `authz._when_result` says:
-    by scoped-rbac where it computes the fields, by scrud where the hook
-    cannot be resolved."""
-    user = submitter("!changed(stored, proposed, ['a'])")
+    be resolved makes ``when`` undetermined while asking, not a refusal: the
+    asking request carries no session, headers or auth, so a hook reading
+    them may fail where the live write would succeed, and a wrong no is
+    worse than a depends. Without the flag it denies, as on the route. It is
+    logged at ERROR, as `authz._when_result` says: by scoped-rbac where it
+    computes the fields, by scrud where the hook cannot be resolved. The
+    ``when`` reads no unknown fact: it is ``true`` with a working hook."""
+    user = submitter("true")
+    assert ask(user) is Decision.ALLOWED
     settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": hook}
     with caplog.at_level("ERROR"):
-        assert ask(user) is Decision.DENIED
+        assert ask(user) is Decision.UNDETERMINED
     errors = [r for r in caplog.records if r.levelname == "ERROR"]
     assert [r.name for r in errors] == [logger], caplog.records
+    assert ask(user, undetermined=False) is Decision.DENIED
 
 
 def test_answering_undetermined_is_reset():

@@ -124,7 +124,8 @@ def answering_undetermined():
     (`authorized_transitions`) answers ``None``, which scoped-rbac reads as
     undetermined, where its ``when``'s evaluation errors (it reads a fact
     not known, such as ``proposed`` while asking a move,
-    ``core.facts.asking_move``, or a field missing), instead of ``False``.
+    ``core.facts.asking_move``, or a field missing) or the
+    ``REQUEST_FIELDS`` hook fails (`_when_result`), instead of ``False``.
     Its other answers are unchanged. For asking what a user may do, never
     for authorizing a write. Reset when the block ends, however it ends."""
     token = _answering_undetermined.set(True)
@@ -450,8 +451,9 @@ def authorized_transitions(resource, configuration):
     a result that is not a ``bool``, does not allow. A superuser's write is
     not asked (scoped-rbac allows it outright). While asking what a user
     may do (`answering_undetermined`), an evaluation error of ``when`` (it
-    reads a fact not known) answers ``None``, undetermined, instead; every
-    other answer is as without it.
+    reads a fact not known), or a ``REQUEST_FIELDS`` hook that fails
+    (`_when_result`), answers ``None``, undetermined, instead; every other
+    answer is as without it.
 
     ``authorized_transitions`` must be a list of strings, and ``when``, when
     present, a string that compiles; anything else (a string or a mapping
@@ -561,10 +563,14 @@ def _when_result(when, resource) -> bool | None:
     ``True`` or ``False``, a ``bool`` result; ``None`` for an evaluation
     error (a fact not known, `scrud_django.core.facts.UNKNOWN`, or a field
     missing), which only `answering_undetermined` reads as undetermined.
-    ``False`` without that question in force, when the configured hook
-    fails (it cannot be resolved, raises, or answers something other than
-    a mapping: logged at ERROR, and the fields are undetermined), when
-    computing the fields raises, and for a result that is not a ``bool``.
+    When the configured hook fails (it cannot be resolved, raises, or
+    answers something other than a mapping: logged at ERROR, and the fields
+    are undetermined), ``None`` under `answering_undetermined` (the asking
+    request carries no session, headers, auth or ``resolver_match``, so a
+    hook reading them may fail where the live write would succeed: depends,
+    never a wrong no), else ``False``. ``False`` without that question in
+    force, when computing the fields raises, and for a result that is not a
+    ``bool``.
     """
     # scoped-rbac's `cel.evaluate` answers ``None`` both for an evaluation
     # error and for a result that is not a bool: the result's type tells them
@@ -580,20 +586,25 @@ def _when_result(when, resource) -> bool | None:
     if question is None:
         return False
     request, permission, context = question
+    # A failing hook: undetermined while asking what a user may do, else a
+    # refusal.
+    hook_failed = None if _answering_undetermined.get() else False
     try:
         request_fields_hook()
     except Exception:
         logger.exception(
             'The SCOPED_RBAC["REQUEST_FIELDS"] hook cannot be resolved; a '
             "scrud_workflow condition's when is undetermined: the condition "
-            "denies."
+            "denies (while asking what a user may do: depends)."
         )
-        return False
+        return hook_failed
     try:
         body = condition_resource(plain_body(resource), context, every=True)
         fields = access.RequestFieldsResource(request, permission, context, body).fields
         if fields is None:
-            return False
+            # The hook raised or answered a non-mapping (logged by
+            # scoped-rbac).
+            return hook_failed
         fields = {
             **fields,
             **facts.request_fields(
