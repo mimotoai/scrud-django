@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 0.20.0
 
 Grant conditions can read the requester and the operation's facts, and a
 refusal says why (#60). Which workflow moves a user may make on a resource
