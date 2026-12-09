@@ -16,7 +16,7 @@ from scoped_rbac import access, iris
 from scrud_django.core import authz, moves
 from scrud_django.core.moves import Answer, Move, Moves, may_act
 from scrud_django.core.types import TypeOptions, register_type_options, type_options
-from scrud_django.models import ResourceType
+from scrud_django.models import Resource, ResourceType
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
@@ -829,3 +829,116 @@ def test_asking_inside_a_live_write_leaves_its_facts(flow, front_end):
     assert len(inside) >= 4
     assert all(answer == outside for answer in inside)
     assert type(todo).objects.get(pk=todo.pk).content["x"] == 1
+
+
+def stored_flow_resource(type_iri, user, **content):
+    """A stored resource of `type_iri` in "org" in the state filling."""
+    resource_type = ResourceType.objects.get(type_uri=type_iri)
+    return Resource.objects.create(
+        resource_type=resource_type,
+        content=filling(**content),
+        etag=uuid4().hex,
+        modified_at=now(),
+    )
+
+
+@pytest.mark.django_db
+def test_may_act_on_reads_the_stored_resource(flow):
+    type_iri = flow()
+    user = holding(type_iri, None)
+    resource = stored_flow_resource(type_iri, user)
+    assert moves.may_act_on(user, resource) == may_act(
+        user, type_iri=type_iri, content=resource.content, pk=resource.pk
+    )
+    assert exits(moves.may_act_on(user, resource)) == {"submit": Answer.YES}
+
+
+@pytest.fixture
+def three_rows(flow):
+    """A user and three stored resources, in pk order: one they may submit
+    (yes), one that depends on the body, one they may not (no)."""
+    type_iri = flow()
+    user = holding(type_iri, {"condition": "owner == requester.iri"})
+    mine = iri_of(user)
+    rows = [
+        stored_flow_resource(type_iri, user, owner=mine),
+        stored_flow_resource(type_iri, user, owner="someone-else"),
+        stored_flow_resource(type_iri, user, owner=mine),
+    ]
+    return user, rows
+
+
+@pytest.mark.django_db
+def test_actionable_yields_only_rows_with_a_real_exit(flow):
+    type_iri = flow()
+    user = holding(type_iri, scrud_workflow(["submit"], when=ASSIGNEE_ACTS))
+    mine = iri_of(user)
+    yes = stored_flow_resource(type_iri, user, assignees={"filling": mine})
+    stored_flow_resource(type_iri, user, assignees={"filling": "someone-else"})
+    qs = Resource.objects.filter(resource_type__type_uri=type_iri).order_by("pk")
+    found = list(moves.actionable(user, qs))
+    assert [r.pk for r, _ in found] == [yes.pk]
+    assert exits(found[0][1]) == {"submit": Answer.YES}
+
+
+@pytest.mark.django_db
+def test_actionable_yields_depends_rows(three_rows):
+    user, rows = three_rows
+    qs = Resource.objects.filter(pk__in=[r.pk for r in rows]).order_by("pk")
+    found = {r.pk: exits(m)["submit"] for r, m in moves.actionable(user, qs)}
+    assert found == {
+        rows[0].pk: Answer.DEPENDS,
+        rows[2].pk: Answer.DEPENDS,
+    }
+
+
+@pytest.mark.django_db
+def test_actionable_keeps_queryset_order(three_rows):
+    user, rows = three_rows
+    qs = Resource.objects.filter(pk__in=[r.pk for r in rows])
+    ascending = [r.pk for r, _ in moves.actionable(user, qs.order_by("pk"))]
+    descending = [r.pk for r, _ in moves.actionable(user, qs.order_by("-pk"))]
+    assert ascending == [rows[0].pk, rows[2].pk]
+    assert descending == ascending[::-1]
+
+
+@pytest.mark.django_db
+def test_actionable_takes_any_iterable(three_rows):
+    user, rows = three_rows
+    found = moves.actionable(user, (r for r in reversed(rows)))
+    assert [r.pk for r, _ in found] == [rows[2].pk, rows[0].pk]
+
+
+@pytest.mark.django_db
+def test_actionable_cap_counts_examined_rows(three_rows):
+    user, rows = three_rows
+    qs = Resource.objects.filter(pk__in=[r.pk for r in rows]).order_by("pk")
+    examined = moves.Examined()
+    found = list(moves.actionable(user, qs, limit=2, examined=examined))
+    assert examined.count == 2 and examined.capped is True
+    assert [r.pk for r, _ in found] == [rows[0].pk]
+
+
+@pytest.mark.django_db
+def test_actionable_exactly_at_the_cap_is_not_capped(three_rows):
+    user, rows = three_rows
+    qs = Resource.objects.filter(pk__in=[r.pk for r in rows[:2]]).order_by("pk")
+    examined = moves.Examined()
+    list(moves.actionable(user, qs, limit=2, examined=examined))
+    assert examined.count == 2 and examined.capped is False
+
+
+@pytest.mark.django_db
+def test_actionable_builds_the_policy_once(three_rows, monkeypatch):
+    user, rows = three_rows
+    built = []
+    real = access._build_policy_for
+
+    def counting(request):
+        built.append(request)
+        return real(request)
+
+    monkeypatch.setattr(access, "_build_policy_for", counting)
+    qs = Resource.objects.filter(pk__in=[r.pk for r in rows]).order_by("pk")
+    assert len(list(moves.actionable(user, qs))) == 2
+    assert len(built) == 1

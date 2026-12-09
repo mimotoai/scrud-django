@@ -33,9 +33,10 @@ of which is known here.
 
 import copy
 import enum
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
+from django.db.models import QuerySet
 from django.http import HttpRequest
 from scoped_rbac import access
 from scoped_rbac.policy import Decision, Permission
@@ -46,6 +47,7 @@ from scrud_django.core.authz import (
     answering_undetermined,
     asking_workflow,
     condition_resource,
+    content_of,
     is_workflow_superuser,
 )
 from scrud_django.core.decisions import normalized_contexts_after
@@ -54,7 +56,7 @@ from scrud_django.core.requirements import is_hook, requirement_leaves
 from scrud_django.core.resources import stored_write_decision
 from scrud_django.core.types import requirement_for
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
-from scrud_django.models import ResourceType
+from scrud_django.models import Resource, ResourceType
 from scrud_django.registration import latest_revision_first, type_db
 from scrud_django.workflow import (
     OVERRIDE,
@@ -63,7 +65,15 @@ from scrud_django.workflow import (
     workflow_policies_for,
 )
 
-__all__ = ["Answer", "Move", "Moves", "may_act"]
+__all__ = [
+    "Answer",
+    "Examined",
+    "Move",
+    "Moves",
+    "actionable",
+    "may_act",
+    "may_act_on",
+]
 
 
 class Answer(enum.Enum):
@@ -231,6 +241,22 @@ def may_act(
     Yes means allowed for every body whose content is in exactly the target
     state; a body matching several states is refused by the policy itself
     (ambiguous), whatever the grants."""
+    asking = _asking_request(user, grants_only=grants_only, like=like)
+    return _may_act_with(
+        asking, type_iri=type_iri, content=content, contexts=contexts, pk=pk
+    )
+
+
+def _may_act_with(
+    asking: HttpRequest,
+    *,
+    type_iri: str,
+    content: Mapping,
+    contexts: Sequence[str] | None,
+    pk,
+) -> Moves:
+    """`may_act` asked on `asking` (`_asking_request`), which holds the
+    user's policy once built, so many resources may share it."""
     contexts = list(
         dict.fromkeys(rbac_contexts_of(content) if contexts is None else contexts)
     )
@@ -261,7 +287,6 @@ def may_act(
                 if to != state:
                     moves.setdefault((state, to, name), policy)
 
-    asking = _asking_request(user, grants_only=grants_only, like=like)
     resource_type = _resource_type(type_iri)
     superuser = is_workflow_superuser(asking)
     question = _Question(asking, type_iri, content, contexts, pk)
@@ -341,6 +366,78 @@ def may_act(
         ]
     )
     return Moves(states, exits, in_place)
+
+
+def may_act_on(user, resource: Resource, *, grants_only: bool = False, like=None):
+    """`may_act` for the stored `resource`: its type, its content
+    (`content_of`) and its pk."""
+    return may_act(
+        user,
+        type_iri=resource.resource_type.type_uri,
+        content=content_of(resource),
+        pk=resource.pk,
+        grants_only=grants_only,
+        like=like,
+    )
+
+
+@dataclass
+class Examined:
+    """What `actionable` looked at, filled in as it is iterated: the rows
+    `count` examined, and whether it stopped at its `limit` with a row left
+    (`capped`)."""
+
+    count: int = 0
+    capped: bool = False
+
+
+def _can_move(moves: Moves) -> bool:
+    """Whether any exit is answered yes or depends."""
+    return any(move.answer is not Answer.NO for move in moves.exits)
+
+
+def actionable(
+    user,
+    resources: Iterable[Resource],
+    *,
+    grants_only: bool = False,
+    limit: int | None = None,
+    examined: Examined | None = None,
+    like=None,
+) -> Iterator[tuple[Resource, Moves]]:
+    """The `resources` (a ``QuerySet`` is walked in its own order, in chunks
+    of 500, with its types selected; any other iterable as given) with at
+    least one exit answered yes or depends for `user`, each with its moves
+    (`may_act_on`), on one asking request, so the policy is built once.
+
+    `limit` caps the rows examined; `examined`, if given, is filled in as
+    the rows are walked: its `count` the rows examined, its `capped` true
+    only when a row beyond `limit` exists (it is looked for, not
+    examined)."""
+    if isinstance(resources, QuerySet):
+        resources = resources.select_related("resource_type").iterator(
+            chunk_size=_CHUNK
+        )
+    asking = _asking_request(user, grants_only=grants_only, like=like)
+    if examined is None:
+        examined = Examined()
+    for resource in resources:
+        if limit is not None and examined.count >= limit:
+            examined.capped = True
+            return
+        examined.count += 1
+        moves = _may_act_with(
+            asking,
+            type_iri=resource.resource_type.type_uri,
+            content=content_of(resource),
+            contexts=None,
+            pk=resource.pk,
+        )
+        if _can_move(moves):
+            yield resource, moves
+
+
+_CHUNK = 500
 
 
 @dataclass(frozen=True)
