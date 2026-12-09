@@ -1,48 +1,6 @@
 # Follow-ups
 
-Open follow-ups come first; the entries under `<a id="my-work-cost"></a>
-## my-work-cost: my work evaluates grants row by row
-
-`my-work/mine/` reads every row of the served family types, newest first, and
-evaluates the requester's grants and each type's workflow on each one in
-Python, at most `SCRUD_MY_WORK_MAX_ROWS` rows (`complete: false` beyond). Its
-cost grows with the rows examined, not the rows listed. Pushing the
-evaluation down, or keeping a table of who can act on what, belongs to the
-generated-tables track (S8), which this measurement feeds. Measure:
-`uv run pytest tests/test_my_work_bench.py --run-bench -q -s` (one family of
-N instances across three types, the README's Participant grants, one in ten
-assigned to the requester).
-
-SQLite (in memory), 2026-12-08, this machine:
-
-| rows | listed | seconds | rows/s |
-|------|--------|---------|--------|
-| 1000 | 100 | 3.0 (DRF), 3.3 (ninja) | 334, 307 |
-| 10000 | 1000 | 55.3 (both) | 181 |
-
-The rate falls as rows grow (a per-row cost that is not constant: the
-readability check and the workflow lookup per row).
-
-PostgreSQL: TO BE FILLED by the controller from the DB-suite run.
-
-<a id="may-act-own-models"></a>
-## may-act-own-models: moves of an app's own models are not answered
-
-`may_act` answers for scrud `Resource`s, which is what families hold. An
-app's own model governed by `core.transitions.govern` (`ModelWorkflow`) has
-its state and policy elsewhere and is not answered: a `may_act` over it has no
-content to read. Test: `govern` a model, grant its transition, and ask what
-the user may do; there is no function to ask.
-
-<a id="my-work-all-work"></a>
-## my-work-all-work: no all-work view for superusers
-
-`my-work` asks a user's grants alone (`grants_only`), so a superuser sees the
-moves their grants give them, not all the work. An all-work view (what a
-superuser's write could move), with a UI for my work and for it, is later work.
-Test: a superuser with no grants asks `my-work/mine/`; the list is empty today.
-
-# Decided` are limitations
+Open follow-ups come first; the entries under `# Decided` are limitations
 kept by a decision, each saying what was decided and why, and those under
 `# Done` were fixed, each citing its commit. Record a new known
 issue or deferred bug here, above `# Decided`, as a section with an anchor
@@ -3466,6 +3424,48 @@ conditioned on `proposed.text == "pwn" || stored.text == "mine"`; a PUT of
 of the other note, and answers 200 (reviewer probe `test_zz_probe_r3b.py`,
 round 3 of `own-model-stored-in-object-check`; its object-check variant,
 of a model instance, answers 403).
+
+<a id="my-work-cost"></a>
+## my-work-cost: my work evaluates grants row by row
+
+`my-work/mine/` reads every row of the served family types, newest first, and
+evaluates the requester's grants and each type's workflow on each one in
+Python, at most `SCRUD_MY_WORK_MAX_ROWS` rows (`complete: false` beyond). Its
+cost grows with the rows examined, not the rows listed. Pushing the
+evaluation down, or keeping a table of who can act on what, belongs to the
+generated-tables track (S8), which this measurement feeds. Measure:
+`uv run pytest tests/test_my_work_bench.py --run-bench -q -s` (one family of
+N instances across three types, the README's Participant grants, one in ten
+assigned to the requester).
+
+SQLite (in memory), 2026-12-08, this machine:
+
+| rows | listed | seconds | rows/s |
+|------|--------|---------|--------|
+| 1000 | 100 | 3.0 (DRF), 3.3 (ninja) | 334, 307 |
+| 10000 | 1000 | 55.3 (both) | 181 |
+
+The rate falls as rows grow (a per-row cost that is not constant: the
+readability check and the workflow lookup per row).
+
+PostgreSQL: TO BE FILLED by the controller from the DB-suite run.
+
+<a id="may-act-own-models"></a>
+## may-act-own-models: moves of an app's own models are not answered
+
+`may_act` answers for scrud `Resource`s, which is what families hold. An
+app's own model governed by `core.transitions.govern` (`ModelWorkflow`) has
+its state and policy elsewhere and is not answered: a `may_act` over it has no
+content to read. Test: `govern` a model, grant its transition, and ask what
+the user may do; there is no function to ask.
+
+<a id="my-work-all-work"></a>
+## my-work-all-work: no all-work view for superusers
+
+`my-work` asks a user's grants alone (`grants_only`), so a superuser sees the
+moves their grants give them, not all the work. An all-work view (what a
+superuser's write could move), with a UI for my work and for it, is later work.
+Test: a superuser with no grants asks `my-work/mine/`; the list is empty today.
 
 # Decided
 

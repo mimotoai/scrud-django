@@ -2474,16 +2474,20 @@ neutral, with no HTTP request of the caller's; it asks on a request of its
 own and never marks or writes the caller's):
 
 ```python
-from scrud_django.core.moves import Answer, actionable, may_act, may_act_on
+from scrud_django.core.moves import actionable, may_act_on
+from scrud_django.models import Resource
 
+# `user` is whose moves are asked, `request` a live request (lent for its
+# host and scheme only, never written to) and `checklist` a stored `Resource`.
 moves = may_act_on(user, checklist, like=request)
 moves.states  # ("filling",): the states its content is in
-moves.exits  # Move(name="submit", from_state="filling", to_state="awaiting", answer=Answer.YES), ...
+moves.exits  # (Move(name="submit", from_state="filling", to_state="awaiting", answer=Answer.YES),)
 moves.in_place  # the answer for an edit that stays in the state, or None
 
 # the resources of a queryset the user may move along (an exit yes or depends)
-for resource, moves in actionable(user, Resource.objects.filter(...), like=request):
-    ...
+queryset = Resource.objects.filter(resource_type=checklist.resource_type)
+for resource, found in actionable(user, queryset, like=request):
+    print(resource.pk, [move.name for move in found.exits])
 ```
 
 `may_act(user, type_iri=..., content=..., contexts=..., pk=...)` asks about
