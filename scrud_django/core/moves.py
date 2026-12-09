@@ -4,11 +4,11 @@
 `may_act` lists the moves out of a resource's state and answers each as the
 whole PUT making it would be decided, as far as that can be told without
 its body: `Answer.YES` (allowed whatever the body, provided it sits in the
-target state), `Answer.NO` (refused whatever the body) or `Answer.DEPENDS`
-(anything else). It asks on a request of its own (`_asking_request`),
-never the caller's, under marks that are positively scoped
-(`scrud_django.core.facts.asking_move`), with the decision code the write
-itself uses:
+target state and keeps the content's contexts), `Answer.NO` (refused
+whatever the body) or `Answer.DEPENDS` (anything else). It asks on a
+request of its own (`_asking_request`), never the caller's, under marks
+that are positively scoped (`scrud_django.core.facts.asking_move`), with
+the decision code the write itself uses:
 
 - the PUT's object check on the stored content
   (`scrud_django.core.resources.stored_write_decision`: the type's hooks,
@@ -26,9 +26,10 @@ itself uses:
   policy applies, as ``authorize_without_policy`` and the request check
   decide.
 
-A type with hooks caps every answer at depends: its ``checks`` narrow the
-transition by the body (``narrow``) and check the saved resource, neither
-of which is known here.
+A type with hooks (``checks`` or ``object_checks``) caps every answer at
+depends, a superuser's included: its ``checks`` narrow the transition by
+the body (``narrow``) and check the saved resource, neither of which is
+known here. Its hooks may also refuse (no).
 """
 
 import copy
@@ -193,8 +194,14 @@ def may_act(
 ) -> Moves:
     """The moves `user` may make on a resource of the type `type_iri` whose
     stored content is `content` (or the content about to be written), the
-    item `pk` when it is stored, in `contexts` (by default its own,
-    `rbac_contexts_of`), each answered as the PUT making it would be.
+    item `pk` when it is stored, in `contexts`, each answered as the PUT
+    making it would be.
+
+    `contexts` defaults to the content's own ``rbac_context``
+    (`rbac_contexts_of`), and must name the contexts the content is stored
+    in: the object check reads those from the content itself
+    (`stored_write_decision`), whatever `contexts` says, so contexts that
+    differ ask the two checks about different resources.
 
     The contexts are those the workflow check asks of an update keeping
     them (``normalized_contexts_after``: none at all is context ``None``,
@@ -237,16 +244,28 @@ def may_act(
     unless `grants_only`, which asks their grants alone
     (`_asking_request`).
 
+    The questions are asked on a request of its own (`_asking_request`),
+    which the type's hooks (``checks``, ``object_checks``) and the
+    ``USER_IRI`` and ``REQUEST_FIELDS`` hooks receive: its method is PUT,
+    its user `user` (with `grants_only`, a superuser's copy that is no
+    superuser), its host and scheme `like`'s; it carries no session,
+    headers, body, auth or ``resolver_match``. A hook reading those may fail
+    there: a type's hook raising anything but a refusal propagates, as on
+    the route; a ``REQUEST_FIELDS`` hook that fails makes the ``when`` it
+    feeds undetermined, depends (`scrud_django.core.authz._when_result`),
+    never a wrong no.
+
     `like`, a live request, lends the asking request the host and scheme
     Django resolved for it; it is needed when the ``USER_IRI`` hook builds
     URLs from the request (``build_absolute_uri``), and is never written
-    to. A hook raising anything but a refusal propagates, as on the route.
-    ``LookupError`` when a policy applies and no `ResourceType` of
+    to. ``LookupError`` when a policy applies and no `ResourceType` of
     `type_iri` is stored.
 
     Yes means allowed for every body whose content is in exactly the target
-    state; a body matching several states is refused by the policy itself
-    (ambiguous), whatever the grants."""
+    state and keeps its contexts (a body that moves the content into other
+    contexts is checked in the new ones, which are not asked here); a body
+    matching several states is refused by the policy itself (ambiguous),
+    whatever the grants."""
     asking = _asking_request(user, grants_only=grants_only, like=like)
     return _may_act_with(
         asking, type_iri=type_iri, content=content, contexts=contexts, pk=pk
@@ -373,7 +392,8 @@ def _may_act_with(
 
 def may_act_on(user, resource: Resource, *, grants_only: bool = False, like=None):
     """`may_act` for the stored `resource`: its type, its content
-    (`content_of`) and its pk."""
+    (`content_of`), in its own contexts, and its pk; `grants_only` and
+    `like` as there."""
     return may_act(
         user,
         type_iri=resource.resource_type.type_uri,

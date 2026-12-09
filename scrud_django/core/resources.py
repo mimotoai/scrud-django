@@ -460,11 +460,13 @@ def check_object(
 def stored_write_decision(request, resource_type, content: Mapping) -> Decision:
     """What the object check of a PUT (`request`, carrying the user) would
     decide on the stored `content` of a resource of `resource_type`, three
-    valued: ``DENIED`` when one of the type's hooks (each `is_hook` leaf of
-    `requirement_for`: its ``object_checks``, and its ``checks`` in each
-    context the content is stored in) refuses, by returning anything but
-    ``True`` or raising a refusal (`REFUSALS`), as the route's
-    ``has_object_permission`` asks them; else the grants' decision for
+    valued. `request` must be a PUT: the type's hook leaf (`HookLeaf`) asks
+    its ``checks`` of a write only, skipping them for a safe method
+    (``core.types.SAFE_METHODS``). ``DENIED`` when one of the type's hooks
+    (each `is_hook` leaf of `requirement_for`: its ``object_checks``, and
+    its ``checks`` in each context the content is stored in) refuses, by
+    returning anything but ``True`` or raising a refusal (`REFUSALS`), as
+    the route's ``has_object_permission`` asks them; else the grants' decision for
     ``http.PUT`` on the type in the content's contexts
     (`decision_in_contexts`, each context reading the content as it is
     there), ``UNDETERMINED`` where a condition cannot be decided.

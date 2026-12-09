@@ -439,7 +439,16 @@ def asking_move(
     `UNKNOWN`, so a condition reading what the PUT would write is an
     evaluation error (undetermined). Any other check of a write action reads
     null facts; a ``http.GET`` or ``http.HEAD`` check its resource as
-    ``stored``."""
+    ``stored``.
+
+    `request` is ``scrud_django.core.moves``' asking request, never a live
+    one: method PUT, the user asked about (with ``grants_only``, a
+    superuser's copy that is no superuser), host and scheme those of the
+    live request it was given ``like``; no session, headers, body, auth or
+    ``resolver_match``. The type's hooks and the ``USER_IRI`` and
+    ``REQUEST_FIELDS`` hooks receive it; a ``REQUEST_FIELDS`` hook failing
+    on it makes a ``when`` undetermined while asking
+    (`scrud_django.core.authz._when_result`)."""
     facts = WriteFacts(
         stored=snapshot_content(stored),
         proposed=UNKNOWN,

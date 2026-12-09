@@ -3,7 +3,9 @@
 ## Unreleased
 
 Grant conditions can read the requester and the operation's facts, and a
-refusal says why (#60). Requires django-scoped-rbac 0.13.1.
+refusal says why (#60). Which workflow moves a user may make on a resource
+now, yes, no or depends, and the `my-work/mine/` list of the work a requester
+may move along (#61). Requires django-scoped-rbac 0.13.1.
 
 ### Added
 
@@ -86,6 +88,11 @@ refusal says why (#60). Requires django-scoped-rbac 0.13.1.
   `ImproperlyConfigured` on an item route without its `lookup` path
   parameter, or whose hook loads another row than that lookup's.
 * **The problem body gains a `reasons` member** on the refusals above.
+* **Every API serving type families owns the slug `my-work`** (#61): every
+  ninja `api()` that serves families, and `scrud_django.drf.urls`, routes the
+  computed `my-work` type, so a stored family type whose slug is `my-work`
+  is no longer reachable on the family router. Check for one before
+  upgrading.
 
 ## 0.19.0
 

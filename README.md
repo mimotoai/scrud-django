@@ -2492,7 +2492,11 @@ for resource, found in actionable(user, queryset, like=request):
 
 `may_act(user, type_iri=..., content=..., contexts=..., pk=...)` asks about
 content that is not stored yet (an assignment being written, say).
-`may_act_on(user, resource)` reads a stored `Resource`. `actionable` walks a
+`contexts` defaults to the content's `rbac_context` and must name the contexts
+the content is stored in: the object check reads those from the content.
+`may_act_on(user, resource, grants_only=False, like=None)` reads a stored
+`Resource` (its type, content, contexts and pk) and takes `grants_only` and
+`like` as `may_act` does (below). `actionable` walks a
 queryset in its own order and yields each resource with at least one exit
 answered yes or depends, on one asking request, so the user's policy is built
 once; `limit=` caps the rows examined.
@@ -2500,15 +2504,18 @@ once; `limit=` caps the rows examined.
 Each move is answered:
 
 * **yes**: the PUT making the move is allowed for every body whose content is
-  in exactly the target state. (A body matching several states is refused by
-  the policy itself, whatever the grants.)
+  in exactly the target state and keeps its contexts. (A body that moves the
+  content into other contexts is checked in the new ones; a body matching
+  several states is refused by the policy itself, whatever the grants.)
 * **no**: the PUT is refused for every body.
 * **depends**: anything else. A condition that reads the unknown body (`proposed`,
   or a plain field of what the PUT would write), such as the Assigner's
-  `!changed(stored, proposed, [...])` above; a type with hooks (`checks`, `narrow`),
-  which look at the body; or a condition that errors on the stored data
-  alone. Over-reporting depends is by design: a wrong yes or a wrong no is a
-  bug, a depends is not.
+  `!changed(stored, proposed, [...])` above; a type with hooks (`checks` or
+  `object_checks`: its `checks` narrow the transition by the body and check
+  the saved resource); a `REQUEST_FIELDS` hook that fails on the asking
+  request (below); or a condition that errors on the stored data alone.
+  Over-reporting depends is by design: a wrong yes or a wrong no is a bug, a
+  depends is not.
 
 The answer covers the whole PUT: the object check on the stored row (the
 user's grants on the stored content, the type's `checks` and `object_checks`),
@@ -2516,15 +2523,32 @@ then the workflow check in every context of the resource, all of which must
 pass, as a write requires. In a context whose policy defines its states
 differently from the move's, which transition a body makes there depends on the
 body, so the answer is no only if every transition that policy allows from the
-content's state is refused, else depends. In the README's example, the
-assignee gets `submit` yes, a user who is not the assignee gets no, and an
-Assigner's in-place edit is depends.
+content's state is refused, else depends. In the Participant and Assigner
+example above, on the two-state checklist flow `filling --submit--> awaiting`
+(initial state `filling`, `state == "filling"`; state `awaiting`,
+`state == "awaiting"`; one transition, `submit`, from `filling` to
+`awaiting`), the assignee of `filling` gets `submit` yes, a user who is not
+the assignee gets no, and an Assigner's in-place edit is depends.
 
 A superuser's write overrides the workflow policy, so without `grants_only`
-their moves are yes (unless the type's hooks refuse). With `grants_only=True`
-only their grants count (the settings and staff defaults included), as
-`my-work` asks. Pass `like=request` when the `USER_IRI` hook builds URLs from
-the request, so that the requester's IRI is the one the route sees.
+their moves are yes, except where the type has hooks: hooks may refuse (no),
+and any type with hooks (`checks` or `object_checks`) caps every answer at
+depends, a superuser's included. With `grants_only=True` only their grants
+count (the settings and staff defaults included), as `my-work` asks. Pass
+`like=request` when the `USER_IRI` hook builds URLs from the request, so that
+the requester's IRI is the one the route sees.
+
+The questions are asked on a request of `core.moves`' own, which the type's
+hooks and the `USER_IRI` and `REQUEST_FIELDS` hooks receive: its method is
+PUT, its user the one asked about (with `grants_only`, a superuser is asked
+as a copy that is no superuser, never saved), its host and scheme those of
+`like`; it carries no session, headers, body, authentication or
+`resolver_match`. A hook that reads those may fail there: a type's hook
+raising anything but a refusal propagates, as on the route, and a
+`REQUEST_FIELDS` hook that fails (it cannot be resolved, raises, or answers
+something other than a mapping) makes the `when` it feeds undetermined, so
+the move depends (it is still logged at ERROR; a live write it fails on is
+refused, as above).
 Moves are updates (PUT) only, and a scrud `Resource`'s: an app's own models
 (`govern`) are not answered yet (follow-up `may-act-own-models`).
 

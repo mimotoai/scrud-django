@@ -873,8 +873,11 @@ def test_may_act_on_reads_the_stored_resource(flow):
 
 @pytest.fixture
 def three_rows(flow):
-    """A user and three stored resources, in pk order: one they may submit
-    (yes), one that depends on the body, one they may not (no)."""
+    """A user whose ``http.PUT`` grant is the plain condition ``owner ==
+    requester.iri``, and three stored resources, in pk order: theirs
+    (submit depends: the workflow check reads the unknown body), another's
+    (no: the object check reads the stored owner) and theirs again
+    (depends)."""
     type_iri = flow()
     user = holding(type_iri, {"condition": "owner == requester.iri"})
     mine = iri_of(user)

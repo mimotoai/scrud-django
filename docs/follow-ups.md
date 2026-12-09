@@ -3438,15 +3438,19 @@ generated-tables track (S8), which this measurement feeds. Measure:
 N instances across three types, the README's Participant grants, one in ten
 assigned to the requester).
 
-SQLite (in memory), 2026-12-08, this machine:
+SQLite (in memory), 2026-12-08, this machine, the rows seeded through
+`save()` (with their `ResourceContext` rows). Before, the readability check
+built the requester's policy afresh for each row, and the moves read the
+type and its workflow policies for each row; after, each is built or read
+once per request:
 
-| rows | listed | seconds | rows/s |
-|------|--------|---------|--------|
-| 1000 | 100 | 3.0 (DRF), 3.3 (ninja) | 334, 307 |
-| 10000 | 1000 | 55.3 (both) | 181 |
+| rows | listed | before: seconds (rows/s) | after: seconds (rows/s) |
+|------|--------|--------------------------|-------------------------|
+| 1000 | 100 | 3.02 (332) DRF, 3.22 (311) ninja | 0.27 (3679) DRF, 0.25 (3935) ninja |
+| 10000 | 1000 | 54.27 (184) DRF, 59.16 (169) ninja | 2.11 (4749) DRF, 2.40 (4171) ninja |
 
-The rate falls as rows grow (a per-row cost that is not constant: the
-readability check and the workflow lookup per row).
+Before, the rate fell as rows grew; after, it does not fall: the cost left
+is the evaluation of each row.
 
 PostgreSQL: TO BE FILLED by the controller from the DB-suite run.
 
