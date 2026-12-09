@@ -198,7 +198,7 @@ def test_answer_agrees_with_real_puts(grant, holder, move, front_end):
 # Content in "org" and "b", of a type of a family (its schema takes a list of
 # contexts; it has no settings default policy): the policy stored in "org"
 # and, for some, in "b" (``True`` the same policy; a mapping, the policy with
-# these transitions; ``None`` none); the grants' ``http.PUT`` condition in
+# these keys replaced; ``None`` none); the grants' ``http.PUT`` condition in
 # "org" and in "b" (``None`` unconditional, ``False`` none); the answer of
 # each move.
 PREFIX = "https://may-act-t4.test/types/"
@@ -206,13 +206,37 @@ CHECKLIST = PREFIX + "Checklist"
 CHECKLIST_SLUG = "may-act-t4-checklists"
 UNCONDITIONAL = None
 NONE = False
+# States defined otherwise than `POLICY`'s.
+OTHER_STATES = {
+    "initial_states": {"open": 'step == "filling"'},
+    "states": {"closed": 'step == "submitted"'},
+    "transitions": {"close": {"from": "open", "to": "closed"}},
+}
 CONTEXTS_GRID = {
     "no_in_one_context": (True, UNCONDITIONAL, NONE, "no"),
     "lacking_the_move": (
-        {"reopen": {"from": "submitted", "to": "filling"}},
+        {"transitions": {"reopen": {"from": "submitted", "to": "filling"}}},
         UNCONDITIONAL,
         UNCONDITIONAL,
         {"submit": Answer.NO, "in_place": Answer.YES},
+    ),
+    "named_otherwise": (
+        {"transitions": {"park": {"from": "filling", "to": "submitted"}}},
+        UNCONDITIONAL,
+        UNCONDITIONAL,
+        "yes",
+    ),
+    "states_otherwise_one_allowed": (
+        OTHER_STATES,
+        UNCONDITIONAL,
+        scrud_workflow(["close"]),
+        "depends",
+    ),
+    "states_otherwise_each_refused": (
+        OTHER_STATES,
+        UNCONDITIONAL,
+        scrud_workflow(["reopen"]),
+        "no",
     ),
     "no_policy_workflow_grant": (
         None,
@@ -229,6 +253,10 @@ CONTEXTS_GRID = {
         "depends",
     ),
 }
+
+# The depends whose bodies are decided both ways: a depends elsewhere asserts
+# nothing of the bodies (over-reporting depends is accepted).
+MIXED = {"no_policy_body_grant"}
 
 
 @pytest.fixture
@@ -275,7 +303,7 @@ def test_answers_across_contexts_agree_with_real_puts(
         )
     elif in_b:
         ResourceRegistration.register(
-            dict(policy, rbac_context="b", transitions=in_b), "workflow-policies"
+            dict(policy, rbac_context="b", **in_b), "workflow-policies"
         )
     checklist = ResourceRegistration.register_instance(
         Resource(
@@ -309,5 +337,5 @@ def test_answers_across_contexts_agree_with_real_puts(
         assert allowed == {True}, results
     elif answer is Answer.NO:
         assert allowed == {False}, results
-    else:
+    elif case in MIXED:
         assert allowed == {True, False}, results

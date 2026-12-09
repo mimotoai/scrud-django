@@ -405,21 +405,88 @@ def test_a_context_whose_policy_lacks_the_move_is_no(flow):
 
 
 @pytest.mark.django_db
-def test_exits_are_the_union_over_contexts(flow):
-    """One move per ``(from, to, name)``, in the order first seen. (Asked
-    by a superuser, whose write overrides the policy lacking each move.)"""
+def test_a_move_is_named_in_each_context_by_its_policy(flow):
+    """The policy in "b" defines the same states and names the move between
+    them ``park``: the PUT making ``submit`` in "a" makes ``park`` in "b".
+    Each move is listed once per ``(from, to, name)``, in the order first
+    seen."""
     type_iri = flow(contexts=("a",))
     store_policy(
         type_iri,
         "b",
         {"transitions": {"park": {"from": "filling", "to": "awaiting"}}},
     )
-    superuser = UserFactory(is_superuser=True)
-    m = may_act(superuser, type_iri=type_iri, content=in_contexts("a", "b"))
+    grant = {"http.PUT": [type_iri]}
+    user = user_with((grant, "a"), (grant, "b"))
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
     assert m.exits == (
         Move("submit", "filling", "awaiting", Answer.YES),
         Move("park", "filling", "awaiting", Answer.YES),
     )
+    assert m.in_place is Answer.YES
+    submitter = user_with(
+        ({"http.PUT": {type_iri: scrud_workflow(["submit"])}}, "a"),
+        ({"http.PUT": {type_iri: scrud_workflow(["submit"])}}, "b"),
+    )
+    m = may_act(submitter, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert exits(m) == {"submit": Answer.NO, "park": Answer.NO}
+
+
+# The policy in "b" defines its states otherwise ("open" and "closed"): a
+# body in "awaiting" in "a" may be in either there.
+OTHER_STATES = {
+    "initial_states": {"open": 'state == "filling"'},
+    "states": {"closed": 'state == "awaiting"'},
+    "transitions": {"close": {"from": "open", "to": "closed"}},
+}
+
+
+@pytest.mark.django_db
+def test_a_context_defining_its_states_otherwise_depends(flow):
+    type_iri = flow(contexts=("a",))
+    store_policy(type_iri, "b", OTHER_STATES)
+    user = user_with(
+        ({"http.PUT": [type_iri]}, "a"),
+        ({"http.PUT": {type_iri: scrud_workflow(["close"])}}, "b"),
+    )
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert m.states == ("filling", "open")
+    assert m.exits == (
+        Move("submit", "filling", "awaiting", Answer.DEPENDS),
+        Move("close", "open", "closed", Answer.DEPENDS),
+    )
+    assert m.in_place is Answer.DEPENDS
+
+
+@pytest.mark.django_db
+def test_a_context_defining_its_states_otherwise_refusing_each_is_no(flow):
+    type_iri = flow(contexts=("a",))
+    store_policy(type_iri, "b", OTHER_STATES)
+    user = user_with(
+        ({"http.PUT": [type_iri]}, "a"),
+        ({"http.PUT": {type_iri: scrud_workflow(["reopen"])}}, "b"),
+    )
+    content = in_contexts("a", "b")
+    m = may_act(user, type_iri=type_iri, content=content)
+    assert exits(m) == {"submit": Answer.NO, "close": Answer.NO}
+    assert m.in_place is Answer.NO
+    superuser = UserFactory(is_superuser=True)
+    m = may_act(superuser, type_iri=type_iri, content=content)
+    assert exits(m) == {"submit": Answer.YES, "close": Answer.YES}
+    assert m.in_place is Answer.YES
+
+
+@pytest.mark.django_db
+def test_a_context_defining_its_states_otherwise_with_one_allowed_never_yes(flow):
+    """Every transition "b" allows from "open" is allowed, yet a body may be
+    in a state "b" has no transition to: depends, not yes."""
+    type_iri = flow(contexts=("a",))
+    store_policy(type_iri, "b", OTHER_STATES)
+    grant = {"http.PUT": [type_iri]}
+    user = user_with((grant, "a"), (grant, "b"))
+    m = may_act(user, type_iri=type_iri, content=in_contexts("a", "b"))
+    assert exits(m) == {"submit": Answer.DEPENDS, "close": Answer.DEPENDS}
+    assert m.in_place is Answer.DEPENDS
 
 
 @pytest.mark.django_db

@@ -192,12 +192,22 @@ def may_act(
     not asked); for a type with hooks, depends; and the answer in each
     context, as the workflow check decides there:
 
-    - with a policy, the move's transition evaluated by the user's policy;
-      no where the policy refuses the write itself (it lacks the move from
-      the content's state, the content is in several states or in none, a
-      ``restrict_update`` state edited in place without an in-place
-      transition), except for a superuser of the asking request, who
-      overrides it there: the transition ``__OVERRIDE__`` is evaluated;
+    - with a policy defining its states as the policy the move was found
+      under does (the first context's, for the in-place edit; the same
+      ``initial_states`` and ``states``, `_same_states`), the body is in
+      the same states there: the transition between them, by the name this
+      policy gives it, evaluated by the user's policy; no where the policy
+      refuses the write itself (it has no transition between them, the
+      content is in several states or in none, a ``restrict_update`` state
+      edited in place without an in-place transition), except for a
+      superuser of the asking request, who overrides it there: the
+      transition ``__OVERRIDE__`` is evaluated;
+    - with a policy defining its states otherwise, which transition the
+      body makes there depends on the body: no if each the policy allows
+      from the content's state (its moves out of it and its in-place edit)
+      is refused, else depends, never yes; a superuser's write overrides
+      any refusal there, so theirs is yes when those and ``__OVERRIDE__``
+      are all allowed;
     - in context ``None``, yes for a superuser of the asking request, else
       no;
     - without a policy, as ``authorize_without_policy`` and the request
@@ -239,13 +249,13 @@ def may_act(
     ]
     unruled = [context for context, policy in policies if policy is None]
     states = tuple(dict.fromkeys(s for _, _, in_states in ruled for s in in_states))
-    moves = dict.fromkeys(
-        (state, to, name)
-        for _, policy, in_states in ruled
-        for state in in_states
-        for to, name in policy.allowed_transitions.get(state, {}).items()
-        if to != state
-    )
+    # Each move, with the policy it was first found under.
+    moves = {}
+    for _, policy, in_states in ruled:
+        for state in in_states:
+            for to, name in policy.allowed_transitions.get(state, {}).items():
+                if to != state:
+                    moves.setdefault((state, to, name), policy)
 
     asking = _asking_request(user, grants_only=grants_only, like=like)
     resource_type = _resource_type(type_iri)
@@ -259,23 +269,39 @@ def may_act(
     )
     cap = Answer.DEPENDS if hooked else Answer.YES
 
-    def answer(transitions) -> Answer | None:
-        """The answer of the PUT whose transition in each context with a
-        policy is `transitions` (``None``: the policy refuses the write
-        there), or ``None`` when a policy refuses it and the user does not
-        override it."""
-        if not superuser and None in transitions:
+    def in_context(context, possible: _Possible) -> Answer:
+        """The answer in `context` (with a policy) of a PUT whose
+        transition there may be any of `possible`."""
+        if context is None:
+            return Answer.YES if superuser else Answer.NO
+        transitions = possible.transitions
+        if superuser and (not transitions or not possible.known):
+            # Where the policy refuses the write, a superuser's overrides it.
+            transitions = (*transitions, OVERRIDE)
+        if possible.known:
+            return question.transition(context, transitions[0])
+        if not superuser:
+            # The body tells which transition it makes, if any: no only if
+            # each is refused, never yes.
+            for transition in transitions:
+                if question.transition(context, transition) is not Answer.NO:
+                    return Answer.DEPENDS
+            return Answer.NO
+        answers = {question.transition(context, t) for t in transitions}
+        return answers.pop() if len(answers) == 1 else Answer.DEPENDS
+
+    def answer(possibilities) -> Answer | None:
+        """The answer of the PUT whose transitions in the contexts with a
+        policy are `possibilities` (a `_Possible` each), or ``None`` when a
+        policy refuses it for every body and the user does not override
+        it."""
+        if not superuser and any(not p.transitions for p in possibilities):
             return None
         if object_check is Answer.NO:
             return Answer.NO
         answers = [object_check, cap]
-        for (context, _, _), transition in zip(ruled, transitions, strict=True):
-            if context is None:
-                answers.append(Answer.YES if superuser else Answer.NO)
-            elif transition is None:
-                answers.append(question.transition(context, OVERRIDE))
-            else:
-                answers.append(question.transition(context, transition))
+        for (context, _, _), possible in zip(ruled, possibilities, strict=True):
+            answers.append(in_context(context, possible))
             if answers[-1] is Answer.NO:
                 return Answer.NO
         for context in unruled:
@@ -284,34 +310,91 @@ def may_act(
                 return Answer.NO
         return _worst(*answers)
 
-    def exit_answer(state, to, name) -> Answer:
+    def exit_answer(state, to, origin) -> Answer:
         found = answer(
             [
-                _exit_transition(policy, in_states, state, to, name)
+                _Possible.of(_exit_transition(policy, in_states, state, to))
+                if _same_states(policy, origin)
+                else _Possible.any_of(policy, in_states)
                 for _, policy, in_states in ruled
             ]
         )
         return Answer.NO if found is None else found
 
     exits = tuple(
-        Move(name, state, to, exit_answer(state, to, name)) for state, to, name in moves
+        Move(name, state, to, exit_answer(state, to, origin))
+        for (state, to, name), origin in moves.items()
     )
+    origin = ruled[0][1]
     in_place = answer(
-        [_in_place_transition(policy, in_states) for _, policy, in_states in ruled]
+        [
+            _Possible.of(_in_place_transition(policy, in_states))
+            if _same_states(policy, origin)
+            else _Possible.any_of(policy, in_states)
+            for _, policy, in_states in ruled
+        ]
     )
     return Moves(states, exits, in_place)
 
 
-def _exit_transition(policy, states, from_state, to_state, name) -> str | None:
-    """The transition named `name` from `from_state` to `to_state` under
-    `policy`, for content in `states`: `name` when the content is in
-    `from_state` alone and the policy leads from it to `to_state` by
-    `name`, else ``None`` (the policy refuses the write)."""
+@dataclass(frozen=True)
+class _Possible:
+    """The transitions a PUT may make in a context: `known` when it is the
+    one of `transitions` (none: the policy refuses the write there), else
+    any of them, as the body decides (none: the policy refuses every
+    body)."""
+
+    transitions: tuple[str, ...]
+    known: bool
+
+    @classmethod
+    def of(cls, transition: str | None) -> "_Possible":
+        return cls(() if transition is None else (transition,), True)
+
+    @classmethod
+    def any_of(cls, policy, states) -> "_Possible":
+        """Any transition `policy` allows from content in `states`: its
+        moves out of the state, and its in-place edit."""
+        if len(states) != 1:
+            return cls((), False)
+        (state,) = states
+        transitions = [
+            name
+            for to, name in policy.allowed_transitions.get(state, {}).items()
+            if to != state
+        ]
+        in_place = _in_place_transition(policy, states)
+        if in_place is not None:
+            transitions.append(in_place)
+        return cls(tuple(dict.fromkeys(transitions)), False)
+
+
+def _same_states(policy, other) -> bool:
+    """Whether `policy` defines its states as `other` does: the same
+    ``initial_states`` and ``states``, each name with the same condition
+    text, so that content, and any body, is in the same states under
+    both."""
+    return policy is other or all(
+        _definitions(policy, key) == _definitions(other, key)
+        for key in ("initial_states", "states")
+    )
+
+
+def _definitions(policy, key) -> dict:
+    """The raw state definitions `key` of `policy`: names to condition
+    text."""
+    value = policy.policy.get(key)
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _exit_transition(policy, states, from_state, to_state) -> str | None:
+    """The transition from `from_state` to `to_state` under `policy`, for
+    content in `states`, by the name `policy` gives it: ``None`` when the
+    content is not in `from_state` alone or the policy has no such
+    transition (the policy refuses the write)."""
     if states != (from_state,):
         return None
-    if policy.allowed_transitions.get(from_state, {}).get(to_state) != name:
-        return None
-    return name
+    return policy.allowed_transitions.get(from_state, {}).get(to_state)
 
 
 def _in_place_transition(policy, states) -> str | None:
