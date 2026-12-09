@@ -48,7 +48,7 @@ from django.core.exceptions import (
 )
 from django.http import Http404
 from scoped_rbac import access
-from scoped_rbac.policy import Permission
+from scoped_rbac.policy import Decision, Permission
 from scrudful._django import aware, precondition_headers
 from scrudful.conditional import (
     ConditionalResult,
@@ -62,6 +62,7 @@ from scrud_django.core import refusals
 from scrud_django.core.authz import (
     _not_checking_write,
     content_of,
+    decision_in_contexts,
     refusal_reasons_in_context,
     resource_contexts,
 )
@@ -76,6 +77,7 @@ from scrud_django.core.lists import (  # noqa: F401  (re-exported)
     readable_queryset,
 )
 from scrud_django.core.requirements import (
+    REFUSALS,
     AnyOf,
     GrantsLeaf,
     Requirement,
@@ -91,7 +93,12 @@ from scrud_django.core.requirements import (
     readable_by_object_checks,
     requirement_leaves,
 )
-from scrud_django.core.types import BODY_METHODS, HookLeaf, type_options
+from scrud_django.core.types import (
+    BODY_METHODS,
+    HookLeaf,
+    requirement_for,
+    type_options,
+)
 from scrud_django.core.workflow import authorizing_write
 from scrud_django.core.writes import (  # noqa: F401  (re-exported)
     create,
@@ -448,6 +455,37 @@ def check_object(
     if not object_readable(request, resource_type, obj, requirement):
         raise Http404
     raise access.AccessDenied(reasons=reasons)
+
+
+def stored_write_decision(request, resource_type, content: Mapping) -> Decision:
+    """What the object check of a PUT (`request`, carrying the user) would
+    decide on the stored `content` of a resource of `resource_type`, three
+    valued: ``DENIED`` when one of the type's hooks (each `is_hook` leaf of
+    `requirement_for`: its ``object_checks``, and its ``checks`` in each
+    context the content is stored in) refuses, by returning anything but
+    ``True`` or raising a refusal (`REFUSALS`), as the route's
+    ``has_object_permission`` asks them; else the grants' decision for
+    ``http.PUT`` on the type in the content's contexts
+    (`decision_in_contexts`, each context reading the content as it is
+    there), ``UNDETERMINED`` where a condition cannot be decided.
+
+    A type's requirement is its `GrantsLeaf` and, when it has hooks, its
+    `HookLeaf`, with no ``AnyOf``: the two things `_object_permitted` asks.
+    It sets no marks: the caller runs it under the facts and the write's
+    marks the route's object check reads (as `check_object` runs it under
+    `authorizing_write`)."""
+    for leaf in requirement_leaves(requirement_for(resource_type)):
+        if not is_hook(leaf):
+            continue
+        try:
+            if not leaf.has_object_permission(request, content):
+                return Decision.DENIED
+        except REFUSALS:
+            return Decision.DENIED
+    permission = Permission("http.PUT", resource_type.type_uri)
+    return decision_in_contexts(
+        request, permission, content, resource_contexts(content)
+    )
 
 
 def load_for_read(

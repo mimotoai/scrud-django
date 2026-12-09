@@ -333,17 +333,43 @@ def condition_resource(obj, context, *, every=False):
     return obj if fields is obj else policy.RequestResource(obj, fields)
 
 
+def decision_in_contexts(request, permission, obj, contexts) -> policy.Decision:
+    """The decision of ``access.may_act_on`` (`permission` in any of
+    `contexts`, the reserved ones left out: ``access.usable_contexts``),
+    with each context's conditions reading `obj` as it is there
+    (`condition_resource`): ``ALLOWED`` if some context allows, else
+    ``UNDETERMINED`` if some context is undetermined (a condition that could
+    not be decided), else ``DENIED``. The contexts are asked in order until
+    one allows, as ``may_act_on`` asks them. An object with no usable
+    context is a superuser's only (``ALLOWED`` for one, else ``DENIED``),
+    as there."""
+    usable = access.usable_contexts(contexts)
+    if not usable:
+        user = access.request_user(request)
+        if user is not None and user.is_superuser:
+            return policy.Decision.ALLOWED
+        return policy.Decision.DENIED
+    undetermined = False
+    for context in usable:
+        decision = access.policy_for(request).evaluate(
+            permission,
+            access.context_name(context),
+            access.cel_resource(request, condition_resource(obj, context)),
+        )
+        if decision is policy.Decision.ALLOWED:
+            return decision
+        undetermined = undetermined or decision is policy.Decision.UNDETERMINED
+    return policy.Decision.UNDETERMINED if undetermined else policy.Decision.DENIED
+
+
 def may_act_in_context(request, permission, obj, contexts):
     """``access.may_act_on`` (`permission` allowed in any of `contexts`),
     with each context's conditions reading `obj` as it is there
-    (`condition_resource`). An object with no usable context is a
-    superuser's only, as there."""
-    usable = access.usable_contexts(contexts)
-    if not usable:
-        return access.may_act_on(request, permission, obj, [])
-    return any(
-        access.may_act_on(request, permission, condition_resource(obj, c), [c])
-        for c in usable
+    (`condition_resource`): whether `decision_in_contexts` allows. An
+    object with no usable context is a superuser's only, as there."""
+    return (
+        decision_in_contexts(request, permission, obj, contexts)
+        is policy.Decision.ALLOWED
     )
 
 
