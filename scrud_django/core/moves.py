@@ -48,6 +48,7 @@ from scrud_django.core.authz import (
     asking_workflow,
     condition_resource,
     content_of,
+    decision_in_contexts,
     is_workflow_superuser,
 )
 from scrud_django.core.decisions import normalized_contexts_after
@@ -218,8 +219,9 @@ def may_act(
       is refused, else depends, never yes; a superuser's write overrides
       any refusal there, so theirs is yes when those and ``__OVERRIDE__``
       are all allowed;
-    - in context ``None``, yes for a superuser of the asking request, else
-      no;
+    - in context ``None``, as the write decides there (``access.may_act_on``
+      with no contexts, which reads ``is_superuser`` alone, not
+      ``is_active``): yes for a superuser of the asking request, else no;
     - without a policy, as ``authorize_without_policy`` and the request
       check decide: yes when the policy allows with no transition; no when
       it refuses the write's other checks (``scrud_workflow`` allowing), or
@@ -302,7 +304,7 @@ def _may_act_with(
         """The answer in `context` (with a policy) of a PUT whose
         transition there may be any of `possible`."""
         if context is None:
-            return Answer.YES if superuser else Answer.NO
+            return question.without_contexts()
         transitions = possible.transitions
         if possible.known and not transitions and not superuser:
             return Answer.NO
@@ -555,6 +557,13 @@ class _Question:
         if with_none is Answer.NO and others is Answer.YES:
             return Answer.NO
         return Answer.DEPENDS
+
+    def without_contexts(self) -> Answer:
+        """The answer in context ``None`` (content in no context), as the
+        write decides it there (``workflow.allowed_on``: ``access.may_act_on``
+        with no contexts, which reads ``is_superuser`` alone): yes for a
+        superuser of the asking request, else no."""
+        return _answer(decision_in_contexts(self.asking, self.permission, {}, []))
 
     def _evaluated(self, context, key, checking) -> Answer:
         """The policy's answer in `context` under the mark `checking()`

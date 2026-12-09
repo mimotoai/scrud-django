@@ -679,6 +679,24 @@ def test_no_context_is_superuser_only(flow, settings):
 
 
 @pytest.mark.django_db
+def test_no_context_decides_superusers_as_the_write(flow, settings):
+    """In context ``None`` the write asks ``access.may_act_on`` with no
+    contexts, which reads ``is_superuser`` alone: an inactive superuser is
+    answered as it decides, yes."""
+    type_iri = flow(contexts=())
+    settings.SCRUD_WORKFLOW = {
+        "DEFAULT_WORKFLOW_POLICIES": {type_iri: two_states(type_iri)}
+    }
+    content = {"state": "filling", "rbac_context": []}
+    inactive = UserFactory(is_superuser=True, is_active=False)
+    request = RequestFactory().put("/")
+    request.user = inactive
+    assert access.may_act_on(request, access.Permission("http.PUT", type_iri), {}, [])
+    m = may_act(inactive, type_iri=type_iri, content=content)
+    assert exits(m) == {"submit": Answer.YES}
+
+
+@pytest.mark.django_db
 def test_a_policy_for_a_type_not_stored_is_a_lookup_error(flow):
     type_iri = flow()
     ResourceType.objects.filter(type_uri=type_iri).delete()
