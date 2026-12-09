@@ -52,6 +52,15 @@ _transition = ContextVar("scrud_django_transition", default=_OUTSIDE)
 _workflow_question = ContextVar("scrud_django_workflow_question", default=None)
 
 
+# True while scrud asks whether a move would be allowed rather than
+# authorizing a write (`answering_undetermined`): a ``scrud_workflow``
+# condition's ``when`` that cannot be evaluated is undetermined there, not a
+# refusal.
+_answering_undetermined = ContextVar(
+    "scrud_django_answering_undetermined", default=False
+)
+
+
 # True while the workflow check asks the view's permissions about a context:
 # a condition there reads the body with that context as its rbac_context
 # whatever contexts the body names (`with_context`), the contexts an update
@@ -107,6 +116,22 @@ def asking_workflow(request, permission, context):
         yield
     finally:
         _workflow_question.reset(token)
+
+
+@contextmanager
+def answering_undetermined():
+    """While the block runs, the ``scrud_workflow`` operator
+    (`authorized_transitions`) answers ``None``, which scoped-rbac reads as
+    undetermined, where its ``when``'s evaluation errors (it reads a fact
+    not known, such as ``proposed`` while asking a move,
+    ``core.facts.asking_move``, or a field missing), instead of ``False``.
+    Its other answers are unchanged. For asking what a user may do, never
+    for authorizing a write. Reset when the block ends, however it ends."""
+    token = _answering_undetermined.set(True)
+    try:
+        yield
+    finally:
+        _answering_undetermined.reset(token)
 
 
 def current_transition():
@@ -384,7 +409,10 @@ def authorized_transitions(resource, configuration):
     write the workflow check covers the operator allows as it does without
     one, as the workflow check follows and decides. An evaluation error, or
     a result that is not a ``bool``, does not allow. A superuser's write is
-    not asked (scoped-rbac allows it outright).
+    not asked (scoped-rbac allows it outright). While asking what a user
+    may do (`answering_undetermined`), an evaluation error of ``when`` (it
+    reads a fact not known) answers ``None``, undetermined, instead; every
+    other answer is as without it.
 
     ``authorized_transitions`` must be a list of strings, and ``when``, when
     present, a string that compiles; anything else (a string or a mapping
@@ -422,7 +450,11 @@ def authorized_transitions(resource, configuration):
         return False
     if transition not in transitions:
         return False
-    return when is None or _when_allows(when, resource)
+    if when is None:
+        return True
+    if _answering_undetermined.get():
+        return _when_result(when, resource)
+    return _when_allows(when, resource)
 
 
 # The compiled ``when`` expressions, by text: ``text -> (environment,
@@ -471,19 +503,34 @@ def _compiled_when(when):
 
 def _when_allows(when, resource) -> bool:
     """Whether the compiled ``when`` is ``true`` for the question the
-    workflow check is asking (`asking_workflow`), reading what a CEL
-    condition reads there (spec §2): the body's top-level fields as they
-    are in the context checked (`condition_resource`), with the configured
+    workflow check is asking (`_when_result` is ``True``): ``False`` for
+    every other result, an evaluation error included."""
+    return _when_result(when, resource) is True
+
+
+def _when_result(when, resource) -> bool | None:
+    """The compiled ``when``'s result for the question the workflow check is
+    asking (`asking_workflow`), reading what a CEL condition reads there
+    (spec §2): the body's top-level fields as they are in the context
+    checked (`condition_resource`), with the configured
     ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook's fields over them (an
     application's own fields, when its hook extends scrud's), computed as
     scoped-rbac computes a condition's (``access.RequestFieldsResource``),
     and scrud's facts (`scrud_django.core.facts.request_fields`) over those:
     the facts ``when`` reads are always scrud's, whatever the configuration.
+
+    ``True`` or ``False``, a ``bool`` result; ``None`` for an evaluation
+    error (a fact not known, `scrud_django.core.facts.UNKNOWN`, or a field
+    missing), which only `answering_undetermined` reads as undetermined.
     ``False`` without that question in force, when the configured hook
     fails (it cannot be resolved, raises, or answers something other than
-    a mapping: logged at ERROR, and the fields are undetermined), for an
-    evaluation error, and for a result that is not a ``bool``."""
-    from scoped_rbac.cel import evaluate
+    a mapping: logged at ERROR, and the fields are undetermined), when
+    computing the fields raises, and for a result that is not a ``bool``.
+    """
+    # scoped-rbac's `cel.evaluate` answers ``None`` both for an evaluation
+    # error and for a result that is not a bool: the result's type tells them
+    # apart.
+    from cel_expr_python import cel
     from scoped_rbac.conf import request_fields_hook
 
     # Imported here: they import this module.
@@ -514,7 +561,7 @@ def _when_allows(when, resource) -> bool:
                 request, permission=permission, context=context, resource=body
             ),
         }
-        return evaluate(when, fields) is True
+        result = when.eval(data=fields)
     except Exception:
         logger.debug(
             "A scrud_workflow condition's when could not be evaluated: the "
@@ -522,6 +569,15 @@ def _when_allows(when, resource) -> bool:
             exc_info=True,
         )
         return False
+    if result.type() == cel.Type.BOOL:
+        return result.value() is True
+    if result.type() == cel.Type.ERROR:
+        logger.debug(
+            "A scrud_workflow condition's when could not be evaluated: %s",
+            result.value(),
+        )
+        return None
+    return False
 
 
 def _report_malformed(value, field="authorized_transitions"):

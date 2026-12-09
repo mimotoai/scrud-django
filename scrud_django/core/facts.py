@@ -22,7 +22,8 @@ reads `request_fields`' facts over the configured hook's fields
                           as a plain condition reads it (`_content`), never
                           ``null``.
 ``proposed``              What the operation writes, as it is in the context
-                          evaluated; ``null`` for a read, a list, a delete.
+                          evaluated; ``null`` for a read, a list, a delete;
+                          `UNKNOWN` while asking a move (`asking_move`).
 ``prior_states``          The states of the context's workflow policy
                           ``stored`` is in; ``[]`` with no ``stored`` or no
                           policy; `UNKNOWN` where ``stored`` is.
@@ -66,8 +67,12 @@ another request's write is never masked):
 - `checking_operation`, a check of an operation scrud makes on the
   request's behalf (a push's write of each item): a check of that
   operation's action on its type reads its facts; any other, null facts.
+- `asking_move`, a check of whether a PUT of a stored resource would be
+  allowed, with no body (what a user may do to it now, #61): a check of
+  ``http.PUT`` on its type and item reads ``stored`` it and ``proposed``
+  `UNKNOWN`; any other, null facts.
 
-Each mark that gives a write's facts (these two, `after_the_lookup` and
+Each mark that gives a write's facts (these three, `after_the_lookup` and
 the write's record) gives them only to the checks of its own action, type
 and item (`WriteFacts.covers`): a check an app makes of another type during
 the write (a permission class's) reads null facts, as outside any block.
@@ -144,7 +149,8 @@ _PRIOR_STATES_ATTR = "_scrud_reads_prior_states"
 _WORKFLOW_POLICIES_ATTR = "_scrud_workflow_policies"
 
 # The marks of `the_writes_checks` and `reading_stored` on a request's
-# record (`_Record.marks`); `checking_operation`'s mark is its `WriteFacts`.
+# record (`_Record.marks`); `checking_operation`'s and `asking_move`'s marks
+# are their `WriteFacts`.
 _THE_WRITES = "the write's checks"
 _STORED = "a stored resource"
 _UNSTORED = "content that is not stored"
@@ -181,7 +187,8 @@ class WriteFacts:
     content before the write (``None`` for a create, or before the lookup),
     and `proposed`, the body it writes, each a snapshot
     (`scrud_django.core.decisions.snapshot_content`) that later changes do
-    not reach. `action` is the write's action IRI (``http.POST``,
+    not reach; `proposed` is `UNKNOWN` while asking a move with no body
+    (`asking_move`). `action` is the write's action IRI (``http.POST``,
     ``http.PUT``): only the checks of that action read the record.
     `stored_contexts` are the contexts the stored resource is in, when
     `stored` does not tell them (an own model's, from its ``contexts_for``);
@@ -411,6 +418,35 @@ def checking_operation(
         action=action,
         stored_contexts=None if stored_contexts is None else tuple(stored_contexts),
         type_iris=frozenset({type_iri}),
+    )
+    return _marked(request, facts)
+
+
+def asking_move(
+    request,
+    *,
+    stored: Mapping,
+    type_iri: str,
+    pk=None,
+    stored_contexts: Sequence[str] | None = None,
+):
+    """The block in which `request`'s checks ask whether a PUT of the stored
+    resource (`stored`, of `type_iri`, the item `pk`; in `stored_contexts`,
+    when its ``rbac_context`` does not tell them) would be allowed, with no
+    body: what a user may do to it now (#61). A check of ``http.PUT`` on
+    `type_iri` of that item (`WriteFacts.covers`) reads `stored` as
+    ``stored``, as it is in the context evaluated, and ``proposed`` as
+    `UNKNOWN`, so a condition reading what the PUT would write is an
+    evaluation error (undetermined). Any other check of a write action reads
+    null facts; a ``http.GET`` or ``http.HEAD`` check its resource as
+    ``stored``."""
+    facts = WriteFacts(
+        stored=snapshot_content(stored),
+        proposed=UNKNOWN,
+        action="http.PUT",
+        stored_contexts=None if stored_contexts is None else tuple(stored_contexts),
+        type_iris=frozenset({type_iri}),
+        pk=pk,
     )
     return _marked(request, facts)
 
