@@ -463,16 +463,16 @@ wheels = [
 
 [[package]]
 name = "django-scoped-rbac"
-version = "0.13.1"
+version = "0.13.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cel-expr-python" },
     { name = "django" },
     { name = "scrudful" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/93/6e/5c54819c577ad1c7d6db1094b11006b7512f4b48e2cfbe87396b793a87e4/django_scoped_rbac-0.13.1.tar.gz", hash = "sha256:15a9d254df26cec9c05f3980b18fec93a6ef678a72884b838962c8318cac370f", size = 126241, upload-time = "2026-12-08T02:10:20.354Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c1/a9/60c3c04e89ba1ae873a7b250745d348157140cdb937b5f313d6ff9d54711/django_scoped_rbac-0.13.2.tar.gz", hash = "sha256:53b3eba3fb62f34184351c756383e4a24a011a331d91445afc43923eef251127", size = 127629, upload-time = "2026-12-10T00:12:35.978Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/66/45/b0462db5144ef019a41a6dc7775f9bb698335d13a6b34ef420febdcff3f8/django_scoped_rbac-0.13.1-py3-none-any.whl", hash = "sha256:a81b8f9d4e0235e037e258ee19983134573d2d2827be129022a2bec617d30eb5", size = 146413, upload-time = "2026-12-08T02:10:19.289Z" },
+    { url = "https://files.pythonhosted.org/packages/18/77/6d8758b6611852e807da13ab9233a6106a7b4a755dfc0acaa6da3f4ef8da/django_scoped_rbac-0.13.2-py3-none-any.whl", hash = "sha256:12bce06412ebbd04812caa0b13b313d87d9d74013525ee4e645c4b7e4c778464", size = 147894, upload-time = "2026-12-10T00:12:34.857Z" },
 ]
 
 [package.optional-dependencies]
@@ -1281,7 +1281,7 @@ wheels = [
 
 [[package]]
 name = "scrud-django"
-version = "0.20.0"
+version = "0.20.1"
 source = { editable = "." }
 dependencies = [
     { name = "django" },
@@ -1338,8 +1338,8 @@ requires-dist = [
     { name = "django-haystack", marker = "extra == 'search'", specifier = ">=3.3" },
     { name = "django-ninja", specifier = ">=1.7.0,<1.7.4" },
     { name = "django-reversion", specifier = ">=5.1" },
-    { name = "django-scoped-rbac", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.13.1,<0.14" },
-    { name = "django-scoped-rbac", extras = ["ninja"], specifier = ">=0.13.1,<0.14" },
+    { name = "django-scoped-rbac", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.13.2,<0.14" },
+    { name = "django-scoped-rbac", extras = ["ninja"], specifier = ">=0.13.2,<0.14" },
     { name = "djangorestframework", marker = "extra == 'drf'", specifier = ">=3.15" },
     { name = "fastjsonschema", specifier = ">=2.19" },
     { name = "jinja2", marker = "extra == 'ui'", specifier = ">=3.1,<4" },
