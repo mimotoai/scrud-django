@@ -1,5 +1,19 @@
 # Change Log
 
+## 0.20.1
+
+Requires django-scoped-rbac 0.13.2 (#69).
+
+### Changed
+
+* **django-scoped-rbac 0.13.2 or later** (#69), for scoped-rbac's fixes: an
+  `async def` ninja operation's 401 or 403 computes its `reasons` in the
+  check, not on the event loop, so a model whose `to_cel()` queries no longer
+  turns a refusal into a 500; an unimportable `SCOPED_RBAC["REQUEST_FIELDS"]`
+  path is treated as a failing hook (logged at ERROR, and every condition that
+  reads a variable is undetermined); and a copied `RequestPolicy` stays bound
+  to its request.
+
 ## 0.20.0
 
 Grant conditions can read the requester and the operation's facts, and a
