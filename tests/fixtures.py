@@ -100,6 +100,7 @@ def isolate_representations(monkeypatch):
     monkeypatch.setattr(
         registration, "_ROUTER_DOCUMENTS", set(registration._ROUTER_DOCUMENTS)
     )
+    monkeypatch.setattr(registration, "_CODE_SCHEMAS", dict(registration._CODE_SCHEMAS))
 
 
 def forget_pending_slugs(*slugs):

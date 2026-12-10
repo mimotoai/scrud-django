@@ -23,8 +23,15 @@ the URLconf ``tests.no_drf_urls`` (the test types' ninja routes where
 ``tests.urls`` has their DRF routes, and ``scrud_django.urls``).
 """
 
+import atexit
 import os
+import shutil
+import tempfile
 from typing import Any
+
+# The search index of this process alone (HAYSTACK_CONNECTIONS, below).
+WHOOSH_INDEX = tempfile.mkdtemp(prefix="scrud-whoosh-")
+atexit.register(shutil.rmtree, WHOOSH_INDEX, ignore_errors=True)
 
 
 def database(alias):
@@ -132,14 +139,23 @@ SETTINGS: dict[str, Any] = dict(
     SCOPED_RBAC={
         "POLICY_FOR_UNAUTHENTICATED": "tests.rbac_defaults.policy_for_unauthenticated",
         "POLICY_FOR_STAFF": "tests.rbac_defaults.policy_for_staff",
+        # The operation's facts (#60): requester, action, stored, proposed,
+        # prior_states and transition.
+        "REQUEST_FIELDS": "scrud_django.core.facts.request_fields",
     },
     SCRUD_WORKFLOW={
         "DEFAULT_WORKFLOW_POLICIES": "tests.workflow_defaults.workflow_policies",
     },
+    # An index of the process's own, removed at exit: two runs from one
+    # checkout, or a test running a pytest of its own, share no index on disk,
+    # whose lock haystack's AsyncWriter waits on forever
+    # (tests/test_search_index_isolation.py). Not haystack's "ram" storage:
+    # Whoosh stages its writes in one fixed directory under the system's
+    # temporary directory, which every process shares.
     HAYSTACK_CONNECTIONS={
         "default": {
             "ENGINE": "haystack.backends.whoosh_backend.WhooshEngine",
-            "PATH": os.path.join(os.path.dirname(__file__), "whoosh_index"),
+            "PATH": WHOOSH_INDEX,
         },
     },
     HAYSTACK_SIGNAL_PROCESSOR="scrud_django.search.OnCommitSignalProcessor",

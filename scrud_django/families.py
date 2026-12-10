@@ -14,8 +14,12 @@ from scrud_django.core.types import TypeOptions
 from scrud_django.registration import (
     TypeSpec,
     _static_document,
+    computed_resource_type_spec,
     json_resource_type_spec,
 )
+
+MY_WORK_SLUG = "my-work"
+MY_WORK_TYPE_URI = "http://api.openteams.com/json-ld/MyWork"
 
 
 def type_family(prefix: str, *, options: TypeOptions = TypeOptions()) -> None:  # noqa: B008
@@ -74,3 +78,22 @@ def family_type_specs() -> list[TypeSpec]:
             context_func=lambda: _static_document("TypeDefinition-ld.json"),
         ),
     ]
+
+
+def my_work_type_spec() -> TypeSpec:
+    """The `TypeSpec` of the computed ``my-work`` type
+    (`scrud_django.core.my_work.my_work`, its ``compute``): what
+    every ninja ``api()`` serving families serves beside
+    `family_type_specs`, and what ``scrud_django.drf.urls`` registers
+    (`scrud_django.drf.families.family_resource_type_urls`). Built afresh
+    on each call."""
+    # Imported here: the core's my work imports the models.
+    from scrud_django.core.my_work import my_work
+
+    return computed_resource_type_spec(
+        MY_WORK_TYPE_URI,
+        MY_WORK_SLUG,
+        schema_func=lambda: _static_document("MyWork-schema.json"),
+        context_func=lambda: _static_document("MyWork-ld.json"),
+        compute=my_work,
+    )

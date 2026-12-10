@@ -20,6 +20,7 @@ S8)."""
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from django.contrib.auth.models import AnonymousUser
@@ -109,10 +110,17 @@ def write(
     try:
         resource_type = _served_type(slug, None if method == "GET" else type_db())
         requirement = requirement_for(resource_type, slug)
-        if method == "GET":
-            return _read(internal, resource_type, requirement, pk)
-        with writes.write_transaction(write_db()):
-            return _write(internal, resource_type, requirement, method, pk, body)
+        # An item's refusal tells its reasons only to a reader of it.
+        told = (
+            nullcontext()
+            if pk is None
+            else resources.item_refusal(internal, resource_type, pk, requirement)
+        )
+        with told:
+            if method == "GET":
+                return _read(internal, resource_type, requirement, pk)
+            with writes.write_transaction(write_db()):
+                return _write(internal, resource_type, requirement, method, pk, body)
     except Exception as exc:
         return _refusal(exc, internal)
 
@@ -278,8 +286,12 @@ def validate_draft(request, slug: str, body: Mapping, *, pk=None) -> dict | None
     the type's ``prepare_write`` (on a copy of `body`), its JSON Schema and
     the workflow check. The checks a save makes once stored (scoped RBAC's
     re-check of the stored row, the type's ``after_write``) and its
-    preconditions (``If-Match``) are not run. A check that fails as a server
-    error (status 500 or more) is also logged at ERROR."""
+    preconditions (``If-Match``) are not run: an update's request check
+    passes a decision it cannot make (a grant condition reading ``stored``,
+    or a field `body` omits) to the checks after it, so a condition that
+    only the re-check of the stored row decides is not asked here. A check
+    that fails as a server error (status 500 or more) is also logged at
+    ERROR."""
     method = "POST" if pk is None else "PUT"
     internal = _internal(request, slug, method, pk, body, None)
     try:

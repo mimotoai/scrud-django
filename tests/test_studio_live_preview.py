@@ -1126,3 +1126,44 @@ def test_embed_in_view_mode_preview_is_view_mode(todo_list, todo_owner_login):
     section = embedded(page)
     assert "Sweep" in section
     assert len(edit_markup_in(section)) == len(EDIT_MARKUP)
+
+
+@pytest.mark.django_db
+@test_context
+def test_a_draft_stylesheets_read_check_reads_no_facts(login_no_roles):
+    """A draft comes from the live preview's body: the GET check of a draft
+    stylesheet the mark names reads null facts (#60), so a grant
+    conditioned on ``stored`` cannot be met by the draft naming it. Marked
+    as unreadable, it marks nothing."""
+    main_row()
+    wip_for(login_no_roles)
+    grant_items(
+        login_no_roles,
+        "alice",
+        UI_COMPONENT_TYPE_URI,
+        UI_STYLESHEET_TYPE_URI,
+        methods=("POST", "PUT", "DELETE"),
+    )
+    grant(login_no_roles, {"http.GET": [UI_COMPONENT_TYPE_URI]}, "alice")
+    grant(
+        login_no_roles,
+        {
+            "http.GET": {
+                UI_STYLESHEET_TYPE_URI: {"condition": 'stored.name == "studio"'}
+            }
+        },
+        "alice",
+    )
+    rules = [{"select": "ex:TodoItem", "component": "row-d"}]
+    drafts = [
+        django_component("row-d", "<i>{{ value.text }}</i>"),
+        draft("stylesheet", name="studio", prefixes=PREFIXES, rules=rules),
+    ]
+    mark = {"stylesheet": "studio", "applies_to": "", "index": 0}
+    page = live(drafts=drafts, mark=mark)
+    assert errors_of(page) == []
+    assert "<i>" in page  # the draft rule applies
+    assert "data-scrud-match" not in page
+    # With GET on stylesheets in alice outright, the same mark marks it.
+    grant_items(login_no_roles, "alice", UI_STYLESHEET_TYPE_URI, methods=("GET",))
+    assert nodes(live(drafts=drafts, mark=mark))["/items/0"] == ("wins", "wins")

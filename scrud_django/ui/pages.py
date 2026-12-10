@@ -27,7 +27,7 @@ import contextvars
 import copy
 import logging
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 
 from django.core.exceptions import PermissionDenied
@@ -57,6 +57,7 @@ from scrud_django.core.computed import (
     not_modified,
 )
 from scrud_django.core.errors import error_answer, precondition_answer
+from scrud_django.core.facts import write_scope
 from scrud_django.core.types import (
     drf_only_authorization,
     requirement_for,
@@ -420,10 +421,18 @@ def _page(request, slug, pk) -> HttpResponse:
         answer = _read_answer(request, resource_type, slug, pk, kind, allow)
         return _respond(request, resource_type, answer)
     handler = _HANDLERS[kind, method]
-    try:
-        answer = handler(request, resource_type, slug, pk, allow)
-    except Exception as exc:
-        answer = _refused(exc, request, _error_kind(kind, method), resource_type)
+    # The facts the write records for its checks (`core.facts`) are cleared
+    # once it is answered: a refusal's page, whose messages are its checks',
+    # is rendered with them; a written resource's without them (what it
+    # offers is decided on the resource as written, not on the write).
+    with write_scope(request):
+        try:
+            with _item_refusal(request, resource_type, slug, pk, kind):
+                answer = handler(request, resource_type, slug, pk, allow)
+        except Exception as exc:
+            answer = _refused(exc, request, _error_kind(kind, method), resource_type)
+        if answer.status >= 400:
+            return _respond(request, resource_type, answer)
     return _respond(request, resource_type, answer)
 
 
@@ -476,10 +485,22 @@ def _read_answer(request, resource_type, slug, pk, kind, allow) -> _Answer:
     embedding render are render-only, and its rendering keeps them), a
     refusal answered as the API answers it."""
     try:
-        with stored_state():
+        with stored_state(), _item_refusal(request, resource_type, slug, pk, kind):
             return _HANDLERS[kind, "GET"](request, resource_type, slug, pk, allow)
     except Exception as exc:
         return _refused(exc, request, kind, resource_type)
+
+
+def _item_refusal(request, resource_type, slug, pk, kind):
+    """The block of an item page's checks (and write): a refusal leaving it
+    tells its reasons only to a requester who may read the item
+    (`resources.item_refusal`), as the API's item route does. A list's and
+    a computed view's are as they are."""
+    if kind != "item":
+        return nullcontext()
+    return resources.item_refusal(
+        request, resource_type, pk, requirement_for(resource_type, slug)
+    )
 
 
 def _entered(request) -> None:
@@ -655,7 +676,9 @@ def _read_item(request, resource_type, slug, pk, allow) -> _Answer:
     looked up and checked (`resources.load_for_read`), as its reader gets it
     (`resources.item_read`), then its preconditions (a 304)."""
     requirement = requirement_for(resource_type, slug)
-    resources.check_request(request, resource_type, requirement, list_route=False)
+    # load_for_read asks the object check next.
+    with resources.checking_item_request():
+        resources.check_request(request, resource_type, requirement, list_route=False)
     _entered(request)
     obj = resources.load_for_read(
         request,
@@ -700,28 +723,32 @@ def _update(request, resource_type, slug, pk, allow) -> _Answer:
         stored = _stored(obj)
 
     try:
-        body, present = request_json(request)
-        writes.check_write_request(
-            request,
-            resource_type,
-            body,
-            requirement=requirement,
-            list_route=False,
-            present=present,
-        )
-        _entered(request)
-        with writes.write_transaction(using):
-            answer = writes.item_write_answer(
-                request,
-                resource_type,
-                pk,
-                "PUT",
-                body,
-                requirement=requirement,
-                using=using,
-                request_checked=True,
-                loaded=loaded,
-            )
+        # A refusal tells its reasons only to a reader of the item.
+        with resources.item_refusal(request, resource_type, pk, requirement):
+            body, present = request_json(request)
+            # item_write_answer asks the object check next.
+            with resources.checking_item_request():
+                writes.check_write_request(
+                    request,
+                    resource_type,
+                    body,
+                    requirement=requirement,
+                    list_route=False,
+                    present=present,
+                )
+            _entered(request)
+            with writes.write_transaction(using):
+                answer = writes.item_write_answer(
+                    request,
+                    resource_type,
+                    pk,
+                    "PUT",
+                    body,
+                    requirement=requirement,
+                    using=using,
+                    request_checked=True,
+                    loaded=loaded,
+                )
     except Exception as exc:
         answer = _refused(exc, request, "item", resource_type)
         # Not for invalid UI headers: the answer is then a notice.
@@ -752,9 +779,11 @@ def _destroy(request, resource_type, slug, pk, allow) -> _Answer:
     in use is a 409; `writes.item_write_answer`)."""
     requirement = requirement_for(resource_type, slug)
     using = write_db()
-    writes.check_write_request(
-        request, resource_type, None, requirement=requirement, list_route=False
-    )
+    # item_write_answer asks the object check next.
+    with resources.checking_item_request():
+        writes.check_write_request(
+            request, resource_type, None, requirement=requirement, list_route=False
+        )
     _entered(request)
     with writes.write_transaction(using):
         answer = writes.item_write_answer(

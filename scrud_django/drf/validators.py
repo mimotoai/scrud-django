@@ -45,7 +45,7 @@ from scrud_django.exceptions import (
     JsonSchemaInvalidError,  # noqa: F401  (re-exported)
     JsonValidationError,  # noqa: F401  (re-exported)
     WorkflowPolicyInvalidError,  # noqa: F401  (re-exported)
-    WorkflowTransitionError,
+    WorkflowTransitionError,  # noqa: F401  (re-exported)
 )
 from scrud_django.mixins.resource_mixin import (  # noqa: F401  (re-exported)
     rbac_contexts_of,
@@ -252,24 +252,33 @@ class WorkflowValidator:
     def authorize(
         self, workflow_policy, transition_data, rbac_context, context, data=None
     ):
-        """Raise unless the user may make `transition_data`'s transition in
-        `rbac_context` (``None``: the resource is in no context)."""
-        if not self.allowed(context, rbac_context, transition_data.transition, data):
-            raise WorkflowTransitionError(
-                workflow_policy.reference,
-                transition_data.prior_state,
-                transition_data.proposed_state,
-                message="The user isn't authorized to perform this state transition on this resource.",
-            )
+        """`scrud_django.core.workflow.authorize` for the request and type of
+        the serializer `context`, narrowed by its view's ``IsAuthorized``
+        permissions (`narrow_of`): its refusal carries its reasons."""
+        core_workflow.authorize(
+            self.request_of(context),
+            context.resource_type.type_uri,
+            workflow_policy,
+            transition_data,
+            rbac_context,
+            data,
+            narrow_of(view_of(context)),
+        )
 
     def authorize_without_policy(self, rbac_context, context, data):
         """`scrud_django.core.workflow.authorize_without_policy`, its refusal
-        DRF's 403 (``PermissionDenied``)."""
-        if self.allowed(context, rbac_context, None, data):
-            return
-        if not self.allowed(context, rbac_context, data=data, transition_check=False):
-            return
-        raise drf_error(access.AccessDenied(), self.request_of(context))
+        DRF's 403 (``PermissionDenied``), with its reasons."""
+        request = self.request_of(context)
+        try:
+            core_workflow.authorize_without_policy(
+                request,
+                context.resource_type.type_uri,
+                rbac_context,
+                data,
+                narrow_of(view_of(context)),
+            )
+        except access.AccessDenied as exc:
+            raise drf_error(exc, request) from exc
 
     def allowed(
         self, context, rbac_context, transition=None, data=None, transition_check=True

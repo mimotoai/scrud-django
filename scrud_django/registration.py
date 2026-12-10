@@ -381,6 +381,7 @@ class ResourceTypeRegistration:
                 "it takes no viewset_class."
             )
         note_type_slug(slug)
+        _note_code_schema(resource_type_uri, schema_func, schema_resource)
         # Read on the type's write database, with the documents compared
         # below with the files (register_json_file): a lagging replica would
         # leave a schema edited since in place, add a second row for a type
@@ -1733,6 +1734,55 @@ def code_claimed(type_iri: str) -> bool:
         return type_iri in _REPRESENTATIONS or any(
             iri == type_iri for _, iri in _ROUTER_DOCUMENTS
         )
+
+
+# The schema hooks of the types ``ResourceTypeRegistration`` was constructed
+# with (by IRI), as ``(schema_func, schema_resource)``: types registered
+# without a `TypeSpec` claim nothing (`_REPRESENTATIONS`), so
+# `code_declared_schemas` finds them here. Guarded by `_REPRESENTATIONS_LOCK`.
+_CODE_SCHEMAS: dict[str, tuple] = {}
+
+
+def _note_code_schema(iri, schema_func, schema_resource) -> None:
+    if schema_func is not None or schema_resource is not None:
+        with _REPRESENTATIONS_LOCK:
+            _CODE_SCHEMAS[iri] = (schema_func, schema_resource)
+
+
+def code_declared_schemas() -> dict[str, dict]:
+    """The JSON Schema of each type registered by code (a `TypeSpec`,
+    stored or computed, or a ``ResourceTypeRegistration``), by type IRI,
+    where it can be had: a ``schema_func`` that returns the schema (a dict
+    or its JSON text) or a ``schema_resource`` holding it. A type whose
+    schema is a URI alone, or whose function raises, is left out."""
+    hooks: dict[str, list] = {}
+    with _REPRESENTATIONS_LOCK:
+        for iri, entry in _REPRESENTATIONS.items():
+            for spec in (entry.spec, *entry.computed_specs.values()):
+                if spec is not None:
+                    storage = spec._storage
+                    hooks.setdefault(iri, []).append(
+                        (storage.get("schema_func"), storage.get("schema_resource"))
+                    )
+        for iri, pair in _CODE_SCHEMAS.items():
+            hooks.setdefault(iri, []).append(pair)
+    found = {}
+    for iri, pairs in hooks.items():
+        for schema_func, schema_resource in pairs:
+            schema = None
+            try:
+                if schema_func is not None:
+                    schema = schema_func()
+                    if type(schema) is str:
+                        schema = json.loads(schema)
+                elif schema_resource is not None:
+                    schema = schema_resource.content
+            except Exception:
+                continue
+            if isinstance(schema, dict):
+                found.setdefault(iri, schema)
+                break
+    return found
 
 
 def claimed_iris() -> frozenset[str]:

@@ -53,6 +53,7 @@ from scrud_django.core.authz import (
     _not_checking_write,
     _reading_every_context,
     _workflow_authorized,
+    asking_workflow,
     condition_resource,
     content_of,
     is_workflow_superuser,
@@ -71,6 +72,7 @@ from scrud_django.core.decisions import (
     override_transition,
     snapshot_prior,
 )
+from scrud_django.core.facts import the_writes_checks
 from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
@@ -106,6 +108,7 @@ class NoWorkflowPolicyDenied(access.AccessDenied):
     ``access.AccessDenied``'s."""
 
 
+@contextmanager
 def authorizing_write(
     request,
     *,
@@ -120,13 +123,20 @@ def authorizing_write(
     (the post-save check), only once the workflow check has authorized the
     write of the resource `stored_pk` (``None`` for a create) of the type
     `type_iri` (`_workflow_authorized`: never without a `type_iri`).
-    Anywhere else ``scrud_workflow`` refuses."""
+    Anywhere else ``scrud_workflow`` refuses.
+
+    Its checks are the write's own (`scrud_django.core.facts.
+    the_writes_checks`): one of the write's action, type and item reads the
+    facts its request recorded."""
     if covered and (
         not authorized
         or _workflow_authorized(request, type_iri=type_iri, stored_pk=stored_pk)
     ):
-        return _checking_write()
-    return _not_checking_write()
+        operator = _checking_write()
+    else:
+        operator = _not_checking_write()
+    with operator, the_writes_checks(request):
+        yield
 
 
 def check_policy_is_unique(content, pk=None):
@@ -522,6 +532,9 @@ def authorize(
             transition_data.prior_state,
             transition_data.proposed_state,
             message="The user isn't authorized to perform this state transition on this resource.",
+            reasons=refusal_reasons(
+                request, type_iri, rbac_context, transition_data.transition, data
+            ),
         )
 
 
@@ -543,7 +556,9 @@ def authorize_without_policy(request, type_iri, rbac_context, data, narrow=()):
         transition_check=False,
     ):
         return
-    raise NoWorkflowPolicyDenied()
+    raise NoWorkflowPolicyDenied(
+        reasons=refusal_reasons(request, type_iri, rbac_context, None, data)
+    )
 
 
 def allowed(
@@ -562,35 +577,73 @@ def allowed(
     this check asks), and every operator reads the body `data` as sent, a
     ``dict`` (`plain_body`); a CEL condition reads it with `rbac_context` as
     its ``rbac_context`` (`condition_resource`), as scoped-rbac's request
-    check reads each value of a list. Without `transition_check`, on the
-    body alone, as the write's request and post-save checks ask it
-    (``scrud_workflow`` allows there)."""
+    check reads each value of a list. A ``scrud_workflow`` condition's
+    ``when`` reads the operation's facts for this question
+    (`asking_workflow`, which `allowed_on` sets). Without
+    `transition_check`, on the body alone, as the write's request and
+    post-save checks ask it (``scrud_workflow`` allows there, ``when``
+    unasked)."""
     permission = Permission(access.action_iri_for(request.method), type_iri)
     body = plain_body(data)
     if not transition_check:
-        with _checking_write():
+        with _checking_write(), the_writes_checks(request):
             return allowed_on(request, permission, rbac_context, body, narrow)
-    with _checking_transition(transition):
+    with _checking_transition(transition), the_writes_checks(request):
         return allowed_on(request, permission, rbac_context, body, narrow)
+
+
+def refusal_reasons(
+    request, type_iri, rbac_context, transition=None, data=None
+) -> tuple[str, ...]:
+    """Why `allowed` refused the request's action on `type_iri` in
+    `rbac_context` for `transition`: the messages of the requester's
+    conditions there that did not allow it (``access.refusal_reasons``),
+    each evaluated as `allowed` evaluated it (the transition asked, the
+    write's facts, the question in force for a ``when``, `asking_workflow`;
+    the body as it is in that context), in order and each once. Computed
+    at once, on the refusal's path only (ledger ruling R3): a deferred
+    computation would no longer see the transition or the question. None
+    without a context (a superuser's alone, whom no condition refuses), and
+    none when the policy allowed it (a narrow check of `allowed_on`
+    refused: no condition of the requester's did, and one that did not
+    allow in another grant is unrelated)."""
+    if rbac_context is None:
+        return ()
+    permission = Permission(access.action_iri_for(request.method), type_iri)
+    resource = condition_resource(plain_body(data), rbac_context, every=True)
+    with (
+        _checking_transition(transition),
+        the_writes_checks(request),
+        asking_workflow(request, permission, rbac_context),
+    ):
+        if access.policy_for(request).should_allow(
+            permission, rbac_context, resource=resource
+        ):
+            return ()
+        return access.refusal_reasons(request, permission, [rbac_context], resource)
 
 
 def allowed_on(request, permission, rbac_context, body, narrow=()):
     """`allowed`'s decision for `body` in `rbac_context`: the policy's,
-    narrowed by each `narrow` check ``(request, body, context) -> bool``."""
-    if rbac_context is None:
-        return access.may_act_on(request, permission, body, [])
-    # A CEL condition reads the body as it is in `rbac_context`, with that
-    # context as its rbac_context (condition_resource with every=True),
-    # whether the write keeps the resource there, moves it in, or moves it
-    # out; an operator gets the body as sent.
-    if not access.policy_for(request).should_allow(
-        permission,
-        rbac_context,
-        resource=condition_resource(body, rbac_context, every=True),
-    ):
-        return False
-    # The narrow checks may refuse what the policy allows, never allow what
-    # it refuses: here `body` is the request body, which the writer chose.
-    # Grants they ask read it as the policy did just above.
-    with _reading_every_context():
-        return all(check(request, body, rbac_context) for check in narrow)
+    narrowed by each `narrow` check ``(request, body, context) -> bool``.
+    Both are asked with the question in force (`asking_workflow`): `request`,
+    `permission` and `rbac_context`, which a ``scrud_workflow`` condition's
+    ``when`` reads the operation's facts for."""
+    with asking_workflow(request, permission, rbac_context):
+        if rbac_context is None:
+            return access.may_act_on(request, permission, body, [])
+        # A CEL condition reads the body as it is in `rbac_context`, with
+        # that context as its rbac_context (condition_resource with
+        # every=True), whether the write keeps the resource there, moves it
+        # in, or moves it out; an operator gets the body as sent.
+        if not access.policy_for(request).should_allow(
+            permission,
+            rbac_context,
+            resource=condition_resource(body, rbac_context, every=True),
+        ):
+            return False
+        # The narrow checks may refuse what the policy allows, never allow
+        # what it refuses: here `body` is the request body, which the writer
+        # chose. Grants they ask read it as the policy did just above.
+        with _reading_every_context():
+            return all(check(request, body, rbac_context) for check in narrow)

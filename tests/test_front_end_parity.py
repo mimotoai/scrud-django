@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 import pytest
 from django.conf import settings
@@ -4265,3 +4266,135 @@ def test_a_family_list_get_without_the_list_grant_is_refused_as_on_a_serving_fam
         assert drf == ninja
     assert served[1].status == 403, served[1]
     assert unserved[1].status == served[1].status, unserved[1]
+
+
+# My work (``my-work/mine/``, #61): the family types' instances the
+# requester may read and move along, under a code family `MY_WORK_PREFIX`
+# whose type is stored with its definition; the README's Participant
+# grant, and a resource whose filling step is assigned to the requester.
+
+MY_WORK_PREFIX = "https://parity-my-work.test/types/"
+MY_WORK_TYPE = MY_WORK_PREFIX + "Checklist"
+MY_WORK_SLUG = "parity-my-work-checklists"
+MY_WORK = "{mount}my-work/mine/"
+
+
+@pytest.fixture
+def my_work_family(monkeypatch):
+    """`MY_WORK_TYPE` under the code family `MY_WORK_PREFIX`, served by both
+    front ends' family routes, with the README's two-state flow stored for
+    it in "a"."""
+    from scrud_django import families
+
+    from .fixtures import isolate_code_families, store_defined_type
+
+    isolate_code_families(monkeypatch)
+    families.type_family(MY_WORK_PREFIX)
+    serve_both()
+    store_defined_type(MY_WORK_TYPE, MY_WORK_SLUG, FAMILY_SCHEMA, FAMILY_CONTEXT)
+    registration.workflow_policy_resource_type()
+    registration.ResourceRegistration.register(
+        {
+            "resource_type": MY_WORK_TYPE,
+            "initial_states": {"filling": 'state == "filling"'},
+            "states": {"awaiting": 'state == "awaiting"'},
+            "transitions": {"submit": {"from": "filling", "to": "awaiting"}},
+            "rbac_context": "a",
+        },
+        "workflow-policies",
+    )
+
+
+def _my_work_setup(login=True):
+    """A user holding the README's Participant grant on `MY_WORK_TYPE` in
+    "a" (logged in unless not `login`), and a resource there assigned to
+    them (``item``)."""
+    from django.test import RequestFactory
+    from scoped_rbac import iris
+
+    def setup(client):
+        grant = {
+            "http.GET": [MY_WORK_TYPE],
+            "http.PUT": {
+                MY_WORK_TYPE: {
+                    "condition": {
+                        "operator": "scrud_workflow",
+                        "authorized_transitions": ["__SAME_STATE__", "submit"],
+                        "when": (
+                            "prior_states.exists(s, s in stored.assignees"
+                            " && stored.assignees[s] == requester.iri)"
+                        ),
+                    }
+                }
+            },
+        }
+        user = _user(client, (grant, "a"))
+        if not login:
+            client.logout()
+        item = Resource.objects.create(
+            resource_type=ResourceType.objects.get(type_uri=MY_WORK_TYPE),
+            content={
+                "rbac_context": "a",
+                "state": "filling",
+                "assignees": {
+                    "filling": iris.user_iri(RequestFactory().get("/"), user)
+                },
+            },
+            etag="i",
+            modified_at=SETUP_TIME,
+        )
+        return {"item": item.pk}
+
+    return setup
+
+
+MY_WORK_CASES = [
+    (
+        Case("my-work", "GET", MY_WORK, _my_work_setup(), etag_hashes_the_mount=True),
+        200,
+    ),
+    (
+        Case(
+            "my-work-family",
+            "GET",
+            MY_WORK + "?family=" + quote(MY_WORK_PREFIX, safe=""),
+            _my_work_setup(),
+            etag_hashes_the_mount=True,
+        ),
+        200,
+    ),
+    (
+        Case(
+            "my-work-unserved-family",
+            "GET",
+            MY_WORK + "?family=" + quote("https://parity-none.test/", safe=""),
+            _my_work_setup(),
+        ),
+        404,
+    ),
+    (
+        Case("my-work-unknown-key", "GET", "{mount}my-work/theirs/", _my_work_setup()),
+        404,
+    ),
+    (Case("my-work-anonymous", "GET", MY_WORK, _my_work_setup(login=False)), 401),
+    (Case("my-work-post", "POST", MY_WORK, _my_work_setup(), body={}), 405),
+]
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [pytest.param(case, status, id=case.id) for case, status in MY_WORK_CASES],
+)
+def test_my_work_answers_alike(case, status, my_work_family):
+    drf, ninja = parity(case)
+
+    assert drf.status == status, drf
+    assert drf == ninja
+    if case.etag_hashes_the_mount:
+        items = json.loads(drf.body)["items"]
+        assert [item["href"] for item in items] == [
+            "http://testserver{mount}" + MY_WORK_SLUG + "/{item}/"
+        ], items
+        assert items[0]["exits"] == [
+            {"name": "submit", "to": "awaiting", "answer": "yes"}
+        ], items

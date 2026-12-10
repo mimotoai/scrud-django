@@ -1,0 +1,49 @@
+{
+  "$id": "http://api.openteams.com/json-schema/MyWork",
+  "$schema": "http://json-schema.org/draft-04/schema",
+  "title": "My Work",
+  "description": "Computed: the resources of the served family types the requesting user may read and may move along on their own grants (a workflow exit answered yes or depends), most recently modified first. Read-only.",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "href": {
+            "type": "string",
+            "description": "The resource's URL in the serving API."
+          },
+          "type": {
+            "type": "string",
+            "description": "The IRI of the resource's type."
+          },
+          "states": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The workflow states the resource is in."
+          },
+          "exits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "to": { "type": "string" },
+                "answer": { "type": "string", "enum": ["yes", "depends"] }
+              },
+              "required": ["name", "to", "answer"]
+            },
+            "description": "The moves to another state the user may make: yes whatever the body, depends on the body."
+          }
+        },
+        "required": ["href", "type", "states", "exits"]
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "False when the rows examined reached the cap (SCRUD_MY_WORK_MAX_ROWS): older work may be left out."
+    }
+  },
+  "required": ["items", "complete"]
+}

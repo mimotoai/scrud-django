@@ -729,3 +729,54 @@ def test_a_new_target_row_is_based_on_the_checked_base(admin_login, monkeypatch)
         r for r in own_rows(UI_COMPONENT_TYPE_URI, "testing") if r["name"] == "row"
     ]
     assert pushed["base"] == main_row.etag
+
+
+@pytest.mark.django_db
+@test_context
+def test_a_pushs_checks_read_each_item_not_the_push(admin_login):
+    """The checks a push makes (#60's facts) never read the push's own
+    body. Its check of the source branch reads the branch as stored
+    (``stored`` it, ``proposed`` null); its checks of each item it writes
+    read that write's operation, as a direct write of it would: ``stored``
+    the target's row (null with none, a create), ``proposed`` the override
+    written."""
+    wip_overrides_row(admin_login)
+    create("ui-components", component(name="fresh", template="<u/>", **WIP))
+    user = assign_ui_role((UI_PUSH_TYPE_URI,), "")
+    branch_list = collection_type_uri_for(UI_BRANCH_TYPE_URI)
+    grant(user, {"http.GET": [UI_BRANCH_TYPE_URI, branch_list]}, "alice")
+    grant(
+        user,
+        {
+            "http.PUT": {
+                UI_BRANCH_TYPE_URI: {
+                    "condition": 'proposed == null && stored.name == "wip"'
+                }
+            }
+        },
+        "alice",
+    )
+    grant(
+        user,
+        {
+            "http.PUT": {
+                UI_COMPONENT_TYPE_URI: {
+                    "condition": 'stored.template == "<b>main</b>"'
+                    ' && proposed.template == "<i>wip</i>"'
+                    ' && proposed.rbac_context == ""'
+                }
+            },
+            "http.POST": {
+                UI_COMPONENT_TYPE_URI: {
+                    "condition": 'stored == null && proposed.name == "fresh"'
+                }
+            },
+        },
+        "",
+    )
+    Given.http.force_login(user)
+    push()
+    Then.http.status_code_is(201)
+    rows = {row["name"]: row for row in own_rows(UI_COMPONENT_TYPE_URI, "main")}
+    assert rows["row"]["template"] == "<i>wip</i>"
+    assert rows["fresh"]["template"] == "<u/>"

@@ -28,6 +28,7 @@ from scrud_django.drf.mixins import (
     ScrudErrorsMixin,
     gate_uniform_errors,
 )
+from scrud_django.drf.permissions import ItemRequestDefers
 from scrud_django.drf.renderers import JSONLDRenderer, SchemaJSONRenderer
 
 
@@ -71,13 +72,49 @@ class DocumentMediaTypeMixin:
         return super().finalize_response(request, response, *args, **kwargs)
 
 
+class ItemRequestDefersMixin:
+    """A scrud resource view serving its own ``permission_classes = [IsAuthorized]``
+    (the class's, `defers_item_requests`) as `ItemRequestDefers`: its item
+    route's request check passes an undetermined decision to the object
+    check (``get_object()``) and, for a PUT, the workflow and post-save
+    checks, as the core's routes do (`scrud_django.core.requirements
+    .checking_item_request`). A subclass setting ``permission_classes`` of
+    its own (even ``[IsAuthorized]``) gets exactly what it sets, as does an
+    instance given its own; name `ItemRequestDefers` there to defer."""
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if not self.defers_item_requests():
+            return permissions
+        return [
+            ItemRequestDefers() if type(permission) is IsAuthorized else permission
+            for permission in permissions
+        ]
+
+    def defers_item_requests(self) -> bool:
+        """Whether the view's ``permission_classes`` are those of a scrud
+        resource viewset (`ResourceViewSet`, `ResourceViewSetGenericFilter`),
+        inherited, not set by a subclass or on the instance."""
+        if "permission_classes" in vars(self):
+            return False
+        for base in type(self).__mro__:
+            if "permission_classes" in vars(base):
+                return base in _DEFERRING_VIEWSETS
+        return False
+
+
 @scrudful_viewset
 class ResourceViewSet(
-    ReadableMixin, AccessControlledAPIView, ResourceViewMixin, viewsets.ModelViewSet
+    ItemRequestDefersMixin,
+    ReadableMixin,
+    AccessControlledAPIView,
+    ResourceViewMixin,
+    viewsets.ModelViewSet,
 ):
     # Fail closed: DRF's default permission is AllowAny, and scoped-rbac sets no
     # default either, so without this a project that does not configure
     # DEFAULT_PERMISSION_CLASSES would let anyone write and delete resources.
+    # Served as ItemRequestDefers (ItemRequestDefersMixin).
     permission_classes = [IsAuthorized]
 
     # JSON bodies only. A form or multipart body can name ``rbac_context`` more
@@ -106,11 +143,16 @@ class ResourceViewSet(
 
 @scrudful_viewset
 class ResourceViewSetGenericFilter(
-    ReadableMixin, AccessControlledAPIView, ResourceViewMixin, viewsets.ModelViewSet
+    ItemRequestDefersMixin,
+    ReadableMixin,
+    AccessControlledAPIView,
+    ResourceViewMixin,
+    viewsets.ModelViewSet,
 ):
     # Fail closed: DRF's default permission is AllowAny, and scoped-rbac sets no
     # default either, so without this a project that does not configure
     # DEFAULT_PERMISSION_CLASSES would let anyone write and delete resources.
+    # Served as ItemRequestDefers (ItemRequestDefersMixin).
     permission_classes = [IsAuthorized]
 
     # JSON bodies only. A form or multipart body can name ``rbac_context`` more
@@ -219,3 +261,8 @@ def get_service_list(request, *args, **kwargs):
 # scrudful's 400, 412 and 428 are problem details only while
 # SCOPED_RBAC["UNIFORM_ERRORS"] is on, as on the resource views.
 gate_uniform_errors(get_service_list.cls)
+
+
+# The viewsets whose own ``permission_classes`` are served as
+# `ItemRequestDefers` (`ItemRequestDefersMixin.defers_item_requests`).
+_DEFERRING_VIEWSETS = (ResourceViewSet, ResourceViewSetGenericFilter)

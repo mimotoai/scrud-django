@@ -1,4 +1,4 @@
-"""scrud-django re-implements four upstream functions: DRF's
+"""scrud-django re-implements five upstream functions: DRF's
 ``GenericAPIView.get_object`` (as ``ResourceViewMixin.get_object``),
 scoped-rbac's private ``access._filter_per_object`` (as
 ``filters.filter_readable_resources_per_object`` for a permission whose
@@ -10,12 +10,30 @@ wraps for a DRF view),
 to give object checks a resource's content (a ``dict``) as it is in each
 context, and DRF's ``GenericAPIView.filter_queryset``
 (as ``ListValidatorsMixin.filter_queryset``, which narrows a list by the
-object check right after the RBAC filter). It also relies on upstream
+object check right after the RBAC filter), and scoped-rbac's
+``IsAuthorized.has_permission`` (as the deferring branch of
+``drf.permissions.ItemRequestDefers.has_permission``, which passes an item
+route's undetermined decision; follow-up ``item-write-deferral-hook``). It
+also relies on upstream
 internals: the ``error`` / ``error_body_func`` attributes of scrudful's
 ``ScrudfulViewFunc`` (``gate_uniform_errors``) and its ``_early_response``
 (``ListValidatorsMixin.list_precondition_response``), and scoped-rbac's
 private ``rest._problem_for`` (``scrud_django.drf.auth.AuthenticatorError``,
-the problem of an error a DRF authenticator raises on ninja). These tests fail when
+the problem of an error a DRF authenticator raises on ninja), and
+scoped-rbac's private ``access._recorded`` (``core.refusals.record_kept``,
+which saves a request's record of reasons as held, deferred reasons not
+computed, and restores it; follow-up ``refusal-record-accessor``), and
+scoped-rbac's ``conf.DEFAULTS``, the mapping a hook setting falls back to,
+which ``scrud_django.apps.install_request_fields_default`` writes to make
+scrud's hook the default ``REQUEST_FIELDS`` (follow-up
+``request-fields-default-hook``), and cel-expr-python answering an
+evaluation error as a result of type ``ERROR``, not a raise
+(``core.authz._when_result``), and scoped-rbac's ``access.policy_for``
+building the policy of a user who is not a superuser from their grants and
+the settings and staff defaults, so that a copy of a superuser with
+``is_superuser`` false gets their grants alone (``core.moves``'
+``grants_only``). These
+tests fail when
 upstream drifts from what
 was re-implemented or relied on: the names the upstream code uses are
 pinned, and the re-implementations must give upstream's results where
@@ -24,12 +42,13 @@ upstream's behaviour is the one wanted.
 When one fails after an upgrade, read the upstream change, port it into the
 re-implementation if it applies, and update the pin."""
 
+import copy
 import types
 from uuid import uuid4
 
 import pytest
 from django.conf import settings
-from django.http import Http404
+from django.http import Http404, HttpRequest
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -82,6 +101,37 @@ def test_drfs_get_object_is_what_resource_view_mixin_re_implements():
         "lookup_field",
         "lookup_url_kwarg",
         "request",
+    )
+
+
+def test_is_authorizeds_request_check_is_what_item_request_defers_re_implements():
+    # ItemRequestDefers.has_permission copies it for an item route's GET,
+    # HEAD, PUT, PATCH and DELETE, with list_request=True.
+    from scoped_rbac.permissions import IsAuthorized
+
+    assert code_names(IsAuthorized.has_permission) == (
+        "AccessDenied",
+        "AccessError",
+        "SOME_CONTEXT",
+        "__name__",
+        "_defers_to_object_checks",
+        "_deny_unconfigured",
+        "access",
+        "authorize_request",
+        "call_contexts_from",
+        "checks_allow",
+        "contexts_body",
+        "contexts_from",
+        "data",
+        "drf_error",
+        "getattr",
+        "hasattr",
+        "method",
+        "reasons",
+        "record_reasons",
+        "request_contexts",
+        "type",
+        "view_permission",
     )
 
 
@@ -475,3 +525,119 @@ def test_scoped_rbacs_problem_for_is_what_the_drf_auth_hook_answers_with():
         "detail": "Request was throttled. Expected available in 7 seconds.",
         "code": "throttled",
     }
+
+
+def test_scoped_rbacs_recorded_is_what_record_kept_saves_and_restores():
+    # scrud_django.core.refusals.record_kept saves a request's record of
+    # reasons with scoped-rbac's private access._recorded(request) and
+    # restores it with access.record_reasons: the record as held, deferred
+    # reasons (a function) not computed, which record_reasons takes back as
+    # they are; a DRF request copy (clone_request) shares the record
+    # (follow-up refusal-record-accessor).
+    import inspect
+
+    from django.test import RequestFactory
+    from rest_framework.request import Request, clone_request
+
+    from scrud_django.core.refusals import record_kept
+
+    assert list(inspect.signature(access._recorded).parameters) == ["request"]
+    request = RequestFactory().put("/")
+    assert access._recorded(request) == ()
+
+    computed = []
+
+    def deferred():
+        computed.append(True)
+        return ["M"]
+
+    access.record_reasons(request, deferred)
+    assert access._recorded(request) is deferred  # held, not computed
+    assert not computed
+    with record_kept(request):
+        access.record_reasons(request, ("other",))
+    assert access._recorded(request) is deferred
+    assert not computed
+    assert access.recorded_reasons(request) == ("M",)
+    assert computed == [True]
+    access.record_reasons(request, ("a", "b"))
+    assert access._recorded(request) == ("a", "b")
+
+    drf = Request(RequestFactory().put("/"))
+    access.record_reasons(drf, ("x",))
+    clone = clone_request(drf, "GET")
+    with record_kept(clone):
+        access.record_reasons(clone, ())
+    assert access.recorded_reasons(drf) == ("x",)
+    access.record_reasons(clone, ())
+    assert access.recorded_reasons(drf) == ()
+
+
+def test_scoped_rbacs_defaults_are_where_scrud_installs_its_request_fields_hook():
+    """scrud makes its hook the default ``REQUEST_FIELDS`` by writing
+    scoped-rbac's ``conf.DEFAULTS`` (`scrud_django.apps`): with the setting
+    unset, ``request_fields_hook()`` must resolve to scrud's hook from
+    there. Fails if scoped-rbac stops reading ``DEFAULTS`` for it."""
+    from scoped_rbac import conf
+
+    from scrud_django.apps import REQUEST_FIELDS_HOOK
+    from scrud_django.core import facts
+
+    assert isinstance(conf.DEFAULTS, dict)
+    assert conf.DEFAULTS["REQUEST_FIELDS"] == REQUEST_FIELDS_HOOK
+    rbac = {k: v for k, v in settings.SCOPED_RBAC.items() if k != "REQUEST_FIELDS"}
+    with override_settings(SCOPED_RBAC=rbac):
+        assert conf.request_fields_hook() is facts.request_fields
+
+
+@pytest.mark.parametrize(
+    "expression, data",
+    [
+        ("missing == 1", {}),
+        ("stored.x == 1", "unknown"),
+    ],
+    ids=["missing identifier", "field of UNKNOWN"],
+)
+def test_a_cel_evaluation_error_is_a_result_not_a_raise(expression, data):
+    """`scrud_django.core.authz._when_result` tells an evaluation error
+    (undetermined, `answering_undetermined`) from a failure (a refusal) by
+    the type of what a compiled expression's ``eval(data=...)`` returns:
+    ``cel.Type.ERROR``, not an exception, for a top-level identifier
+    missing and for a field of `scrud_django.core.facts.UNKNOWN` read.
+    Fails if cel-expr-python starts raising for either."""
+    from cel_expr_python import cel
+    from scoped_rbac.cel import compile_expression
+
+    from scrud_django.core import facts
+
+    if data == "unknown":
+        data = {"stored": facts.UNKNOWN}
+    result = compile_expression(expression).eval(data=data)
+    assert result.type() == cel.Type.ERROR
+
+
+@pytest.mark.django_db
+def test_policy_for_a_non_superuser_copy_keeps_grants_and_staff_defaults():
+    """``core.moves``' ``grants_only`` asks with an unsaved copy of a
+    superuser whose ``is_superuser`` is false: ``access.policy_for`` must
+    then build their policy as ``_build_policy_for`` does for anyone else
+    (the settings defaults, the staff defaults, their role assignments),
+    not the superuser bypass. Fails if scoped-rbac decides superusers by
+    anything but ``is_superuser``, or caches a policy by anything but the
+    request's user object."""
+    todo = "tests://ToDo"
+    user = user_with(({"http.PUT": [todo]}, "org"), is_staff=True, is_superuser=True)
+    request = HttpRequest()
+    request.user = user
+    assert access.policy_for(request).policy is access.ALLOWED.policy
+    grants_only = copy.copy(user)
+    grants_only.is_superuser = False
+    asking = HttpRequest()
+    asking.user = grants_only
+    policy = access.policy_for(asking)
+    assert policy.policy is not access.ALLOWED.policy
+    assert policy.should_allow(Permission("http.PUT", todo), "org")
+    assert policy.should_allow(Permission("http.PUT", PP), "")  # the staff default
+    assert not policy.should_allow(Permission("http.PUT", todo), "elsewhere")
+    assert not policy.should_allow(Permission("http.DELETE", todo), "org")
+    assert user.is_superuser
