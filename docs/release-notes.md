@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 0.20.1
 
 Requires django-scoped-rbac 0.13.2 (#69).
 

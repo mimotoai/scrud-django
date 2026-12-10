@@ -1281,7 +1281,7 @@ wheels = [
 
 [[package]]
 name = "scrud-django"
-version = "0.20.0"
+version = "0.20.1"
 source = { editable = "." }
 dependencies = [
     { name = "django" },
