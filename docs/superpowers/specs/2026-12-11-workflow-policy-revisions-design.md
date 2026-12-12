@@ -206,8 +206,8 @@ the delete refusal in `core.writes.destroy`, and the locked re-check in
     expected number). *(owner: a built-in has no hook to fill it in.)* The
     policy's `last_revision` is a server-owned integer: the revision POST
     sets it, on the policy row, in the same locked save, and a policy PUT
-    that omits it keeps the stored value while one that disagrees is refused
-    (400). So **a number is never reused**, even after a delete, and of two
+    must echo the stored value: omitting it (when one is stored) or changing
+    it is refused (400 naming it), since validation never rewrites a body. So **a number is never reused**, even after a delete, and of two
     drafts racing for one number the second is refused under the lock, as
     optimistic concurrency would.
   - Drafting has no effect on any write.

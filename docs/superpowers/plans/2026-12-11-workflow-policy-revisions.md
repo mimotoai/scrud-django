@@ -109,8 +109,9 @@ safetydance.
   `WorkflowPolicy-schema.json`, properties `rbac_context` (string), `policy`
   (string, the policy's key), `revision` (integer), and the four state
   fields reusing that file's definitions (copied; `$ref`s stay inside the
-  document); required `policy`, `revision`, `initial_states`, `states`,
-  `transitions`; `additionalProperties: false`. The ld context mirrors
+  document); required `initial_states`, `states`, `transitions` only
+  (`policy` and `revision` are typed but their presence is checked by the
+  core in Task 2, so its refusals name them); `additionalProperties: false`. The ld context mirrors
   `WorkflowPolicy-ld.json`. Check the tests that enumerate built-ins
   (`grep -rn "_BUILT_INS\|built_in_type_specs\|indexing-policies" tests`)
   and add the new slug where they list every built-in.
@@ -235,8 +236,10 @@ safetydance.
     `resource_type` or `rbac_context` → 400.
   - `test_no_way_back_to_the_legacy_form`: PUT of a revisioned policy with
     state fields → 400.
-  - `test_last_revision_is_server_owned`: a PUT omitting it keeps the stored
-    value; one that disagrees → 400.
+  - `test_last_revision_is_server_owned`: a PUT must echo the stored
+    `last_revision`: omitting it (when the stored policy has one) or changing
+    it → 400 `workflow-policy-invalid` naming it; echoing it → 200. A policy
+    with none stored may omit it. (Validation stays pure: no body mutation.)
   - `test_an_adopted_revision_cannot_be_deleted`: 409
     `workflow-policy-revision-in-use`; after the policy un-adopts it, 204.
   - `test_a_policy_with_revisions_cannot_be_deleted`: 409
