@@ -14,13 +14,6 @@ today's checks are accepted as before, with these exceptions:
   `workflow-policy-invalid` naming the missing fields, where the JSON
   Schema refused it before (a 400 `json-invalid`): the schema now requires
   only `resource_type`;
-* a revision cannot be drafted for a policy stored past the API in neither
-  form, missing some or all of `initial_states`, `states` and
-  `transitions` without `name`, `adopted` or `last_revision` (400
-  `workflow-policy-invalid`, naming the missing fields): recording its
-  `last_revision` would make one with no state fields revisioned, adopting
-  nothing, in place of the empty policy refusing every write. PUT it, in
-  either form, first;
 * a policy stored past the API before #62 with a `name` and no state
   fields, an empty policy refusing every write of its type in its context
   until now, is read as revisioned with nothing adopted (the type's
@@ -42,10 +35,20 @@ today's checks are accepted as before, with these exceptions:
   policy's `last_revision + 1` (server-owned: a policy PUT sends it as
   stored), can never be changed (a PUT is a 400), and cannot be deleted
   while adopted (409, `workflow-policy-revision-in-use`); a policy with
-  revisions cannot be deleted (409, `workflow-policy-in-use`) nor change
-  its `resource_type` or `rbac_context`. See the README, "Policy revisions
+  revisions cannot be deleted (409, `workflow-policy-in-use`); a revisioned
+  policy, or one that has revisions, cannot change its `resource_type` or
+  `rbac_context`. See the README, "Policy revisions
   and adoption".
-* **Adoption** is a PUT of the policy changing `adopted`. It is refused
+* **A policy without state fields takes no draft.** A revision cannot be
+  drafted for a policy stored past the API in neither form: one missing
+  some of `initial_states`, `states` and `transitions`, or all of them with
+  none of `name`, `adopted` and `last_revision` (400
+  `workflow-policy-invalid`, naming the missing fields). Recording its
+  `last_revision` would make one with no state fields revisioned, adopting
+  nothing, in place of the empty policy refusing every write. PUT it, in
+  either form, first.
+* **Adoption** is a PUT of the policy changing `adopted`, or converting a
+  legacy policy into the revisioned form. It is refused
   (409, `workflow-policy-revision-stranded`, listing up to 100 of them and
   counting all) when a resource of the policy's type in its context, or a
   row of an app's own model governed under it (read on the database the

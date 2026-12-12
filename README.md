@@ -2802,7 +2802,7 @@ the three: it fails closed, so a Warning).
 - A body with state fields and `adopted` both is refused, as is
   `restrict_update` in the revisioned form (its revisions hold it): 400,
   `workflow-policy-invalid`, with the reason.
-- A policy that has revisions (in either form) cannot change its
+- A revisioned policy, or one that has revisions, cannot change its
   `resource_type` or `rbac_context` (400): its revisions were drafted for
   them. A revisioned policy cannot be PUT back into the legacy form (400).
 
@@ -2829,24 +2829,27 @@ ninja and DRF alike):
   default context, `""`); otherwise it is refused (400), alike for a key no
   policy has and for a policy in another context. Its state fields pass the
   checks a legacy policy's do (400, `workflow-policy-invalid`, with the
-  reason). A policy stored past the API in neither form (missing some or
-  all of `initial_states`, `states` and `transitions`, without `name`,
-  `adopted` or `last_revision`) takes no draft (400,
-  `workflow-policy-invalid`, naming the missing fields): PUT it, in either
-  form, first. `revision` is sent by the client and must be the policy's
+  reason). A policy stored past the API in neither form takes no draft:
+  it is missing some of `initial_states`, `states` and `transitions`, or
+  all of them with none of `name`, `adopted` and `last_revision`. The POST
+  is refused (400, `workflow-policy-invalid`, naming the missing fields);
+  PUT the policy, in either form, first.
+  `revision` is sent by the client and must be the policy's
   `last_revision + 1` (the first is 1): a wrong or missing number is
-  refused, naming the expected one. The POST records the number as the
-  policy's `last_revision` (a new ETag for the policy), under the
-  `WorkflowPolicy` type lock, so a number is never reused, even once its
-  revision is deleted, and of two drafts racing for one number the second
-  is refused. Drafting changes no other write's outcome.
+  refused, naming the expected one. The POST also writes the policy: it
+  records the number as the policy's `last_revision` (a new ETag for the
+  policy). It does so under the `WorkflowPolicy` type lock, so a number is
+  never reused, even once its revision is deleted, and of two drafts racing
+  for one number the second is refused. Drafting changes no other write's
+  outcome.
 - **A revision cannot be changed**: every PUT of one is refused (400,
   `workflow-policy-invalid`, "a WorkflowPolicyRevision cannot be changed;
   draft a new revision").
 - **Deleting** a revision is refused while its policy adopts it (409,
   `workflow-policy-revision-in-use`), and allowed otherwise. Deleting a
   policy that has revisions is refused (409, `workflow-policy-in-use`,
-  naming how many). To remove a revisioned policy, PUT it with
+  naming how many); revisions in any context count, so one stored past the
+  API in another context blocks the delete too. To remove a revisioned policy, PUT it with
   `"adopted": null`, delete its revisions, then delete it.
 
 **Adopting** a revision is a PUT of the policy that changes `adopted`: to

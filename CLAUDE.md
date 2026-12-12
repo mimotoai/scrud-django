@@ -233,8 +233,9 @@ form (#62, README "Policy revisions and adoption"):
 `scrud_django/core/policy_revisions.py` holds the rules of drafting the
 immutable, numbered `WorkflowPolicyRevision`s and of the revisioned form,
 `scrud_django/core/adoption.py` the stranded-instance check (409, resources
-and governed own-model rows) of an adoption (a PUT changing `adopted`), run
-under the `WorkflowPolicy` type lock (`workflow.takes_policy_lock`), and
+and governed own-model rows) of an adoption (a PUT changing `adopted`, or converting a legacy policy), run
+under the `WorkflowPolicy` type lock (`workflow.lock_workflow_policy_type`,
+taken by `core.writes.serialized_policy_save`), and
 `workflow.workflow_policies_for` stays the one lookup, answering a
 revisioned policy by its adopted revision.
 
