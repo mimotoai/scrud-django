@@ -248,7 +248,14 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
       server-side may not, or that cannot be checked at all (any other error
       compiling it is reported, never raised): every write of its type in
       its contexts fails with ``ImproperlyConfigured`` (a 500) until it is
-      fixed or deleted;
+      fixed or deleted. A revisioned policy (``is_revisioned``) has no state
+      fields to check; E005 covers each stored ``WorkflowPolicyRevision``
+      whose state fields fail the same checks instead;
+    - ``scrud_django.E021`` for each revisioned policy whose ``adopted``
+      (when not absent or ``null``) names none of its own revisions in its
+      context (`adopted_revision`, the rule the policy lookup applies): its
+      type's writes there fail with ``ImproperlyConfigured`` until it adopts
+      one of them or ``null``;
     - ``scrud_django.W001`` for each policy stored with a list ``rbac_context``
       (before 0.12.0, or server-side). It applies in each of those contexts, and
       updating or deleting it needs rights in all of them.
@@ -259,9 +266,27 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
     from django.core.exceptions import ImproperlyConfigured
     from django.db.utils import OperationalError, ProgrammingError
 
+    from scrud_django.core.policy_revisions import adopted_revision
     from scrud_django.mixins.resource_mixin import rbac_contexts_of
     from scrud_django.models import Resource
-    from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI, WorkflowPolicy
+    from scrud_django.workflow import (
+        WORKFLOW_POLICY_REVISION_TYPE_URI,
+        WORKFLOW_POLICY_TYPE_URI,
+        WorkflowPolicy,
+        is_revisioned,
+        state_fields_of,
+    )
+
+    def problem_with(fields):
+        """Why `fields` fail WorkflowPolicy's checks, or None."""
+        try:
+            WorkflowPolicy(fields)
+        except ImproperlyConfigured as error:
+            return f"does not pass WorkflowPolicy's checks: {error}"
+        except Exception as error:  # noqa: BLE001
+            # Never fail `check --database` or `migrate` on one policy.
+            return f"could not be checked: {type(error).__name__}: {error}"
+        return None
 
     found = []
     for alias in databases or ():
@@ -271,6 +296,11 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
             stored = list(
                 Resource.objects.using(alias)
                 .filter(resource_type__type_uri=WORKFLOW_POLICY_TYPE_URI)
+                .order_by("pk")
+            )
+            revisions = list(
+                Resource.objects.using(alias)
+                .filter(resource_type__type_uri=WORKFLOW_POLICY_REVISION_TYPE_URI)
                 .order_by("pk")
             )
         except (OperationalError, ProgrammingError) as error:
@@ -309,13 +339,8 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                 else f"in contexts {contexts!r}"
             )
             problem = None
-            try:
-                WorkflowPolicy(content)
-            except ImproperlyConfigured as error:
-                problem = f"does not pass WorkflowPolicy's checks: {error}"
-            except Exception as error:  # noqa: BLE001
-                # Never fail `check --database` or `migrate` on one policy.
-                problem = f"could not be checked: {type(error).__name__}: {error}"
+            if not is_revisioned(content):
+                problem = problem_with(content)
             if problem is not None:
                 found.append(
                     checks.Error(
@@ -331,8 +356,46 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                         id="scrud_django.E005",
                     )
                 )
+            adopted = content.get("adopted")
+            if (
+                is_revisioned(content)
+                and adopted is not None
+                and adopted_revision(policy.pk, content, alias) is None
+            ):
+                found.append(
+                    checks.Error(
+                        f"WorkflowPolicy pk {policy.pk} for {type_uri!r} {where} "
+                        f"adopts revision {adopted!r}, which it does not have.",
+                        hint=(
+                            "PUT it adopting one of its revisions (or null); "
+                            "until then its type's writes there fail with "
+                            "ImproperlyConfigured."
+                        ),
+                        id="scrud_django.E021",
+                    )
+                )
             if isinstance(content.get("rbac_context"), (list, tuple)):
                 listed.append(policy)
+        for revision in revisions:
+            content = revision.content if isinstance(revision.content, dict) else {}
+            problem = problem_with(state_fields_of(content))
+            if problem is not None:
+                found.append(
+                    checks.Error(
+                        f"WorkflowPolicyRevision pk {revision.pk} (revision "
+                        f"{content.get('revision')} of policy "
+                        f"{content.get('policy')}) {problem}",
+                        hint=(
+                            "Revisions cannot be changed: delete it (through "
+                            "the API or ResourceRegistration.delete; not while "
+                            "its policy adopts it) and draft a new one. Until "
+                            "then, if its policy adopts it, every write of the "
+                            "policy's type in its contexts fails with "
+                            "ImproperlyConfigured (a 500)."
+                        ),
+                        id="scrud_django.E005",
+                    )
+                )
         for (type_uri, context), pks in by_type_and_context.items():
             if len(pks) > 1:
                 found.append(
