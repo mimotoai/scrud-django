@@ -54,7 +54,6 @@ from scrud_django.exceptions import (
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import Resource, ResourceContext, ResourceType
 from scrud_django.models.resource import locking_by_key
-from scrud_django.registration import latest_revision_first
 from scrud_django.workflow import (
     WorkflowPolicy,
     default_workflow_policy_for,
@@ -185,12 +184,13 @@ def stranded_resources(
     a mapping, or lacks what a condition reads, is in none), in key order,
     as ``{"key": str, "href": str | None, "states": list[str]}``: its key,
     its detail URL on the API serving `request` (``None`` when none
-    reverses, or that API version serves the type under no slug), and the names of the states it is in, sorted.
+    reverses, or that API version serves the type under no slug), and the
+    names of the states it is in, sorted.
 
     The candidates are the resources of every ``ResourceType`` row of
     `type_uri` (an IRI may have several: follow-up
-    ``type-registration-race``), linked through the one the type is read by
-    (``scrud_django.registration.latest_revision_first``), selected as
+    ``type-registration-race``), each linked through its own row (the
+    slug its item route finds it under), selected as
     ``scrud_django.workflow.stored_policies_in`` selects a context's
     policies: by their ``ResourceContext`` rows, and by
     their content when those rows may be stale (no row at all, a list
@@ -200,18 +200,15 @@ def stranded_resources(
     locked, its contexts compared again exactly (``rbac_contexts_of``)."""
     # An IRI may have several rows (follow-up ``type-registration-race``),
     # resources stored under any of them; compared again exactly (MySQL's
-    # collations ignore case). The first is the one the type is read by
-    # (``get_resource_type_for_iri``), for the links.
-    type_rows = [
-        row
-        for row in latest_revision_first(
-            ResourceType.objects.using(using).filter(type_uri=type_uri)
-        )
+    # collations ignore case). Each resource is linked through its own row,
+    # under which its item route finds it (as ``core.my_work`` links).
+    type_rows = {
+        row.pk: row
+        for row in ResourceType.objects.using(using).filter(type_uri=type_uri)
         if row.type_uri == type_uri
-    ]
+    }
     if not type_rows:
         return
-    resource_type = type_rows[0]
     rows = ResourceContext.objects.filter(resource=OuterRef("pk"))
     in_context = Exists(rows.filter(rbac_context=context)) | ~Exists(rows)
     # A list (as JSON text; a string starting with "[" too).
@@ -222,7 +219,7 @@ def stranded_resources(
         in_context |= Q(content__rbac_context=None)
     keys = list(
         Resource._base_manager.using(using)
-        .filter(in_context, resource_type__in=[row.pk for row in type_rows])
+        .filter(in_context, resource_type__in=list(type_rows))
         .order_by("pk")
         .values_list("pk", flat=True)
     )
@@ -235,7 +232,9 @@ def stranded_resources(
                 continue
             yield {
                 "key": str(resource.pk),
-                "href": _href(resource_type, resource.pk, request),
+                "href": _href(
+                    type_rows[resource.resource_type_id], resource.pk, request
+                ),
                 "states": sorted(states),
             }
 

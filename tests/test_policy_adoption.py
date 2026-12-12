@@ -523,21 +523,39 @@ def test_adoption_refused_lists_stranded(front_end):
 def test_resources_under_every_row_of_the_type_are_checked(front_end):
     """An IRI may have several ``ResourceType`` rows (follow-up
     ``type-registration-race``): the resources stored under each are
-    checked, and linked through the row the type is read by (the latest
-    revision, the oldest of those), whatever row stores them."""
+    checked, and each is linked through its own row, where its item route
+    finds it."""
     row, policy = revisioned_flow(front_end, REVISION_1)
     store(row, "draft")
+    lost = store(row, "lost")
     twin = ResourceType.objects.get(pk=row.pk)
     twin.pk = None
     twin.slug = "policy-adoption-twins"
     twin.save()
-    lost = store(twin, "lost")
+    twin_lost = store(twin, "lost")
 
     response = put_policy(front_end, policy, adopted=1)
 
     assert response.status_code == 409, response.content
-    assert response.json()["stranded"] == [entry(front_end, lost)]
+    twin_url = api_url(
+        front_end,
+        "family-detail",
+        kwargs={"type_slug": twin.slug, "slug": twin_lost.pk},
+    )
+    stranded = response.json()["stranded"]
+    assert stranded == [
+        entry(front_end, lost),
+        {
+            "key": str(twin_lost.pk),
+            "href": "http://testserver" + twin_url,
+            "states": [],
+        },
+    ]
     assert adopted_of(policy) is None
+    # Each link finds its resource.
+    client = admin()
+    for found in stranded:
+        assert client.get(found["href"]).status_code == 200, found
 
 
 @pytest.mark.django_db
