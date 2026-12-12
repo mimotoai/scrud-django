@@ -1215,7 +1215,11 @@ def write_transaction(using: str):
             yield lambda: transaction.set_rollback(True, using=using)
         return
     with ExitStack() as others:
-        depths = {alias: len(connections[alias].atomic_blocks) for alias in connections}
+        # A connection this thread has not used yet has no atomic block.
+        depths = {
+            connection.alias: len(connection.atomic_blocks)
+            for connection in connections.all(initialized_only=True)
+        }
         token = _ENCLOSING.set({**enclosures, using: _Enclosure(others, depths, set())})
         try:
             with transaction.atomic(using=using):
@@ -1243,7 +1247,7 @@ def enclosing(aliases, using: str):
                 continue
             atomic = transaction.atomic(using=alias)
             if enclosure is not None and (
-                len(connections[alias].atomic_blocks) == enclosure.depths.get(alias)
+                len(connections[alias].atomic_blocks) == enclosure.depths.get(alias, 0)
             ):
                 enclosure.stack.enter_context(atomic)
                 enclosure.opened.add(alias)
