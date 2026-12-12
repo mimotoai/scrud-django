@@ -25,7 +25,7 @@ from scrud_django import families as public
 from scrud_django.core.moves import Answer, actionable, may_act_on
 from scrud_django.core.signals import scrud_post_save
 from scrud_django.exceptions import HiddenWorkflowTransitionError
-from scrud_django.models import Resource
+from scrud_django.models import Resource, ResourceType
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
@@ -500,6 +500,27 @@ def test_adoption_refused_lists_stranded(front_end):
         ],
     }
     assert adopted_of(policy) == 1
+
+
+@pytest.mark.django_db
+def test_resources_under_every_row_of_the_type_are_checked(front_end):
+    """An IRI may have several ``ResourceType`` rows (follow-up
+    ``type-registration-race``): the resources stored under each are
+    checked, and linked through the row the type is read by (the latest
+    revision, the oldest of those), whatever row stores them."""
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    store(row, "draft")
+    twin = ResourceType.objects.get(pk=row.pk)
+    twin.pk = None
+    twin.slug = "policy-adoption-twins"
+    twin.save()
+    lost = store(twin, "lost")
+
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 409, response.content
+    assert response.json()["stranded"] == [entry(front_end, lost)]
+    assert adopted_of(policy) is None
 
 
 @pytest.mark.django_db
