@@ -748,6 +748,83 @@ def test_converting_a_legacy_policy_is_an_adoption(front_end):
     assert Resource.objects.get(pk=policy.pk).content == dict(legacy, last_revision=1)
 
 
+def a_legacy_policy_with_a_revision(front_end):
+    """`CHECKLIST` stored, a legacy policy for it in "org" (REVISION_1's
+    states), and its revision 1 (REVISION_2's states) drafted through the
+    API. Returns the type's row, the policy and its legacy content."""
+    row = store_defined_type(CHECKLIST, CHECKLIST_SLUG, SCHEMA, CONTEXT)
+    workflow_policy_resource_type()
+    legacy = {"resource_type": CHECKLIST, "rbac_context": "org", **REVISION_1}
+    policy = ResourceRegistration.register(dict(legacy), "workflow-policies")
+    response = draft(admin(), front_end, policy, 1, REVISION_2)
+    assert response.status_code == 201, response.content
+    return row, policy, legacy
+
+
+def converting_put(front_end, policy):
+    """An administrator's PUT converting the legacy `policy` to the
+    revisioned form, adopting nothing."""
+    stored = Resource.objects.get(pk=policy.pk)
+    converted = {
+        "resource_type": CHECKLIST,
+        "rbac_context": "org",
+        "name": "flow",
+        "last_revision": 1,
+    }
+    return admin().put(
+        policy_url(front_end, policy),
+        json.dumps(converted),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(stored.etag),
+    )
+
+
+@pytest.mark.django_db
+def test_converting_adopting_nothing_checks_the_default(front_end):
+    """Converting a legacy policy is an adoption whatever the revisioned
+    form adopts: adopting nothing, it puts the settings default in effect
+    in place of its own states, and is checked against it."""
+    row, policy, legacy = a_legacy_policy_with_a_revision(front_end)
+    store(row, "fresh")
+    draft_one = store(row, "draft")
+
+    with override_settings(
+        SCRUD_WORKFLOW={"DEFAULT_WORKFLOW_POLICIES": {CHECKLIST: FRESH_DEFAULT}}
+    ):
+        response = converting_put(front_end, policy)
+
+    assert response.status_code == 409, response.content
+    assert problem(response.json()) == {
+        "type": STRANDED,
+        "title": "Workflow revision would strand resources",
+        "status": 409,
+        "detail": (
+            f"The settings default for {CHECKLIST} leaves 1 resource of "
+            f"{CHECKLIST} in context 'org' in no state or in several: "
+            f"{draft_one.pk}."
+        ),
+        "revision": None,
+        "count": 1,
+        "stranded": [entry(front_end, draft_one)],
+    }
+    assert Resource.objects.get(pk=policy.pk).content == dict(legacy, last_revision=1)
+
+
+@pytest.mark.django_db
+def test_converting_adopting_nothing_without_a_default_is_not_checked(front_end, scans):
+    row, policy, _ = a_legacy_policy_with_a_revision(front_end)
+    store(row, "lost")
+
+    response = converting_put(front_end, policy)
+
+    assert response.status_code == 200, response.content
+    assert scans == []
+    content = Resource.objects.get(pk=policy.pk).content
+    assert content["name"] == "flow"
+    assert "states" not in content
+    assert adopted_of(policy) is None
+
+
 @pytest.mark.django_db
 def test_server_side_saves_are_not_checked(front_end, scans):
     """``ResourceRegistration`` writes skip the check, as they skip a
