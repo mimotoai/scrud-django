@@ -198,15 +198,15 @@ def in_my_work(client, front_end, resource):
     return wanted in [item["href"] for item in response.json()["items"]]
 
 
-def four_answers(user, front_end, resource):
-    """What the PUT moving `resource` to "review", ``may_act``,
+def four_answers(user, front_end, resource, to="review"):
+    """What the PUT moving `resource` to `to`, ``may_act``,
     ``actionable`` and my work answer `user` about it: the PUT's status,
     each exit's answer, whether ``actionable`` yields it, whether my work
     lists it."""
     client = logged_in(user)
     resource = Resource.objects.get(pk=resource.pk)
     return (
-        put_status(client, front_end, resource, "review"),
+        put_status(client, front_end, resource, to),
         {move.name: move.answer for move in may_act_on(user, resource).exits},
         [found.pk for found, _ in actionable(user, [resource])] == [resource.pk],
         in_my_work(client, front_end, resource),
@@ -218,7 +218,9 @@ def test_four_answers_follow_adoption(front_end):
     row, policy = revisioned_flow(front_end, REVISION_1, REVISION_2)
     adopt(front_end, policy, 1)
     resource = store(row)
+    in_review = store(row, "review")
     submitter, sender = granted("submit"), granted("send")
+    withdrawer = granted("withdraw")
 
     assert four_answers(submitter, front_end, resource) == (
         200,
@@ -232,8 +234,23 @@ def test_four_answers_follow_adoption(front_end):
         False,
         False,
     )
+    # Revision 1 has withdraw, out of "review".
+    assert four_answers(withdrawer, front_end, in_review, to="draft") == (
+        200,
+        {"withdraw": Answer.YES},
+        True,
+        True,
+    )
 
     adopt(front_end, policy, 2)
+
+    # Revision 2 has no exit out of "review": withdraw is gone.
+    assert four_answers(withdrawer, front_end, in_review, to="draft") == (
+        400,
+        {},
+        False,
+        False,
+    )
 
     assert four_answers(submitter, front_end, resource) == (
         400,
