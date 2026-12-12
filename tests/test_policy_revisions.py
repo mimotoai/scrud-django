@@ -361,12 +361,22 @@ def test_invalid_states_are_refused_as_a_policy_is(front_end, fields):
     policy = a_policy(front_end, rbac_context="acme")
     # The refusal of a policy with these state fields, in another context.
     with pytest.raises(WorkflowPolicyInvalidError) as policy_error:
-        validate_policy_write(dict(REFUSING_STATES, resource_type=TODO, **fields), None)
+        validate_policy_write(
+            dict(REFUSING_STATES, resource_type=TODO, **fields), None, None
+        )
 
     response = draft(admin(), front_end, policy, 1, **fields)
 
     assert assert_invalid(response)["detail"] == str(policy_error.value)
     assert revisions_of(policy.pk, "default") == []
+
+
+def test_validate_policy_write_needs_the_stored_content():
+    # A caller that leaves out the stored content of a PUT would get a
+    # create's checks (no fixed type and context, no way back allowed): it
+    # must say what is stored, None for a create.
+    with pytest.raises(TypeError):
+        validate_policy_write(dict(PERMISSIVE_POLICY), 1)
 
 
 @pytest.mark.django_db
@@ -1059,6 +1069,32 @@ def test_an_adopted_revision_cannot_be_deleted(front_end):
     assert put_policy(client, front_end, policy, adopted=None).status_code == 200
     assert delete(client, revision_url(front_end, first), first).status_code == 204
     assert revisions_of(policy.pk, "default") == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("how", ["elsewhere", "duplicate"])
+def test_only_the_revision_in_effect_is_kept_from_deletion(front_end, how):
+    # The revision a policy adopts is the one the lookup applies
+    # (`adopted_revision`): one of its number stored past the API in another
+    # context, or a later one of its number, is not, and may be deleted.
+    client = admin()
+    policy = a_revisioned_policy(front_end)
+    adopted = created(draft(client, front_end, policy, 1))
+    assert put_policy(client, front_end, policy, adopted=1).status_code == 200
+    other = ResourceRegistration.register(
+        draft_body(policy, 1, rbac_context="beta" if how == "elsewhere" else "acme"),
+        WORKFLOW_POLICY_REVISION_SLUG,
+    )
+
+    response = delete(client, revision_url(front_end, other), other)
+
+    assert response.status_code == 204, response.content
+    assert_conflict(
+        delete(client, revision_url(front_end, adopted), adopted),
+        REVISION_IN_USE,
+        "Revision 1",
+    )
+    assert revisions_of(policy.pk, "default") == [adopted]
 
 
 @pytest.mark.django_db

@@ -310,6 +310,17 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                 .filter(resource_type__type_uri=WORKFLOW_POLICY_REVISION_TYPE_URI)
                 .order_by("pk")
             )
+            # The revisioned policies whose adopted (not absent or null)
+            # names none of their revisions (E021), read here, where a
+            # database error is reported (W007) rather than raised.
+            missing_adopted = {
+                policy.pk
+                for policy in stored
+                if isinstance(policy.content, dict)
+                and is_revisioned(policy.content)
+                and policy.content.get("adopted") is not None
+                and adopted_revision(policy.pk, policy.content, alias) is None
+            }
         except (OperationalError, ProgrammingError) as error:
             found.append(
                 could_not_run(
@@ -385,11 +396,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                     )
                 )
             adopted = content.get("adopted")
-            if (
-                is_revisioned(content)
-                and adopted is not None
-                and adopted_revision(policy.pk, content, alias) is None
-            ):
+            if policy.pk in missing_adopted:
                 found.append(
                     checks.Error(
                         f"WorkflowPolicy pk {policy.pk} for {type_uri!r} {where} "

@@ -169,13 +169,16 @@ def check_policy_is_unique(content, pk=None):
 
 
 def validate_policy_write(
-    body: Mapping, stored_pk: int | None, stored: Mapping | None = None
+    body: Mapping, stored_pk: int | None, stored: Mapping | None
 ) -> None:
     """Refuse (`WorkflowPolicyInvalidError`, 400, with the reason as its
     ``detail``) a ``WorkflowPolicy`` write `body` (replacing the stored
     policy `stored_pk` whose content is `stored`, both ``None`` for a
-    create) whose ``rbac_context`` is present but not a string (a policy is
-    in exactly one context), that sets the server's ``last_revision``
+    create; `stored` is required, so that no caller leaves it out of a PUT
+    and gets a create's checks, and a stored policy whose content is not an
+    object is read as one with no field) whose ``rbac_context`` is present
+    but not a string (a policy is in exactly one context), that sets the
+    server's ``last_revision``
     (`scrud_django.core.policy_revisions.check_last_revision`), that
     changes the ``resource_type`` or ``rbac_context`` of a policy that is
     revisioned or has revisions
@@ -198,8 +201,11 @@ def validate_policy_write(
             "A WorkflowPolicy's rbac_context must be a string (one context), "
             f"not {body['rbac_context']!r}."
         )
-    if stored is not None and not isinstance(stored, Mapping):
-        # Stored past the API as no object: it has none of the fields.
+    if stored_pk is None:
+        stored = None
+    elif not isinstance(stored, Mapping):
+        # Stored past the API as no object (null included): it has none of
+        # the fields, the legacy form (`is_revisioned`).
         stored = {}
     check_last_revision(body, stored)
     check_type_and_context_kept(body, stored_pk, stored, write_db())

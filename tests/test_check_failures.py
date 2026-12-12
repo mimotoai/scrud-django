@@ -155,3 +155,33 @@ def test_a_database_check_skips_a_database_without_scrud_djangos_tables(check, c
         with connections["default"].execute_wrapper(scrud_tables_denied):
             found = check(None, databases=["default", "other"])
     assert found == [could_not_run(checked, DENIED)]
+
+
+@pytest.mark.django_db
+def test_the_adopted_revision_read_of_e021_warns_when_it_fails(monkeypatch):
+    # E021 reads each revisioned policy's adopted revision after the
+    # policies themselves; a database error there is W007 too, not a failed
+    # manage.py check.
+    from scrud_django.core import policy_revisions
+    from scrud_django.registration import ResourceRegistration
+
+    reverse("todos-list")
+    ResourceRegistration.register(
+        {"resource_type": "tests://ToDo", "name": "Review", "adopted": 1},
+        "workflow-policies",
+    )
+    check = scrud_checks.check_stored_workflow_policies
+    # Adopting a revision it does not have: E021, when it can be read.
+    assert [error.id for error in check(None, databases=["default"])] == [
+        "scrud_django.E021"
+    ]
+
+    def denied(*args, **kwargs):
+        raise ProgrammingError("permission denied for table")
+
+    monkeypatch.setattr(policy_revisions, "adopted_revision", denied)
+    found = check(None, databases=["default"])
+
+    assert found == [
+        could_not_run("scrud_django.E002, E003, E005, E021 and W001", DENIED)
+    ]

@@ -169,8 +169,8 @@ def record_revision(saved: Resource, using: str) -> None:
     (``ResourceRegistration.update_locked``: a new ETag, ``modified_at`` and
     reversion version, as for any write of the policy). A draft that a
     concurrent one took the number of since its validation, or whose policy
-    was deleted or moved to another context since, is refused (`WorkflowPolicyInvalidError`), rolling
-    the write back."""
+    was deleted or moved to another context since, is refused
+    (`WorkflowPolicyInvalidError`), rolling the write back."""
     content = saved.content
     found = policy_of_revision(content, using)
     # Read again with its row locked: the latest committed content, whatever
@@ -287,8 +287,9 @@ def refuse_delete(instance: Resource, using: str) -> None:
     ``WorkflowPolicy`` type lock on database `using`: a ``WorkflowPolicy``
     with revisions (`revisions_of`; `WorkflowPolicyInUseError`, naming how
     many: delete them first), and the ``WorkflowPolicyRevision`` its policy
-    adopts (`WorkflowPolicyRevisionInUseError`: adopt another, or none,
-    first). Any other resource is not refused. Run by
+    adopts (`adopted_revision`, the rule the policy lookup applies;
+    `WorkflowPolicyRevisionInUseError`: adopt another, or none, first).
+    Any other resource is not refused. Run by
     ``scrud_django.core.writes.destroy`` once the delete is authorized."""
     type_uri = instance.resource_type.type_uri
     if type_uri == WORKFLOW_POLICY_TYPE_URI:
@@ -314,8 +315,10 @@ def refuse_delete(instance: Resource, using: str) -> None:
         )
         if policy is None or not isinstance(policy.content, Mapping):
             return
-        adopted = policy.content.get("adopted")
-        if type(adopted) is int and adopted == number:
+        # The revision the lookup applies, by the one rule of adoption: not
+        # one of its number in another context, or a later one of it.
+        in_effect = adopted_revision(policy.pk, policy.content, using)
+        if in_effect is not None and in_effect.pk == instance.pk:
             raise WorkflowPolicyRevisionInUseError(
                 f"Revision {number} is adopted by its WorkflowPolicy; adopt "
                 "another revision, or none, before deleting it."
