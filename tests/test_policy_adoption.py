@@ -380,15 +380,6 @@ def test_states_hidden_without_read_on_the_revision(front_end, read):
 
 
 @pytest.mark.django_db
-def test_states_shown_with_read_on_both(front_end):
-    body, _ = refused_send(
-        front_end, WORKFLOW_POLICY_TYPE_URI, WORKFLOW_POLICY_REVISION_TYPE_URI
-    )
-
-    assert body["prior_state"] == "draft" and body["revision"] == 2, body
-
-
-@pytest.mark.django_db
 @pytest.mark.parametrize("past_the_api", ["no-such-revision", "other-context"])
 def test_adopting_no_revision_of_its_own_is_improperly_configured(
     front_end, past_the_api

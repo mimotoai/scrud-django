@@ -25,6 +25,10 @@ from scrud_django import ScrudServices, collection_type_uri_for, registration
 from scrud_django.core.lists import list_etag
 from scrud_django.drf.computed import computed_etag
 from scrud_django.models import Resource, ResourceType
+from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_SLUG,
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
+)
 
 from . import front_ends
 from .front_ends import (
@@ -822,6 +826,76 @@ def _shared_policy_cases():
     ]
 
 
+def _adopted_revision_cases():
+    """A note's refused PUT under a revisioned ``WorkflowPolicy`` adopting
+    revision 2 (#62): the error names the revision (``revision``) to a
+    writer who may read the policy and the revision, and is hidden from one
+    who may read the policy alone."""
+    state_fields = {
+        field: NOTE_POLICY[field]
+        for field in ("initial_states", "states", "transitions")
+    }
+
+    def setup(*read):
+        def setup(client):
+            registration.workflow_policy_revision_resource_type()
+            policy = registration.ResourceRegistration.register(
+                {"resource_type": WORKFLOW_NOTE_TYPE_URI, "rbac_context": "a"}
+                | {"name": "notes", "adopted": 2, "last_revision": 2},
+                "workflow-policies",
+            )
+            for number in (1, 2):
+                registration.ResourceRegistration.register(
+                    {"policy": str(policy.pk), "rbac_context": "a"}
+                    | {"revision": number, **state_fields},
+                    WORKFLOW_POLICY_REVISION_SLUG,
+                )
+            note = registration.ResourceRegistration.register(
+                dict(DRAFT), "workflow-notes"
+            )
+            refusing = {
+                "http.GET": [WORKFLOW_NOTE_TYPE_URI, *read],
+                "http.PUT": {
+                    WORKFLOW_NOTE_TYPE_URI: {
+                        "condition": {
+                            "operator": "scrud_workflow",
+                            "authorized_transitions": ["retract"],
+                        }
+                    }
+                },
+            }
+            _user(client, (refusing, "a"))
+            return {"item": note.pk, "policy": policy.pk}
+
+        return setup
+
+    path = "{mount}workflow-notes/{item}/"
+    return [
+        (
+            Case(
+                "workflow-put-refused-revision-readable",
+                "PUT",
+                path,
+                setup(WORKFLOW_POLICY, WORKFLOW_POLICY_REVISION_TYPE_URI),
+                body=dict(PUBLISHED),
+                headers=_etag("item"),
+            ),
+            400,
+        ),
+        (
+            Case(
+                "workflow-put-refused-revision-unreadable",
+                "PUT",
+                path,
+                setup(WORKFLOW_POLICY),
+                body=dict(PUBLISHED),
+                headers=_etag("item"),
+            ),
+            400,
+        ),
+    ]
+
+
 ITEM_CASES = [
     *_read_cases(PROFILE),
     *_read_cases(SCHEMA),
@@ -841,6 +915,27 @@ def test_item_routes_answer_alike(case, status):
 
     assert drf.status == status, drf
     assert drf == ninja
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [
+        pytest.param(case, status, id=case.id)
+        for case, status in _adopted_revision_cases()
+    ],
+)
+def test_adopted_revision_refusals_answer_alike(case, status):
+    drf, ninja = parity(case)
+
+    assert drf.status == status, drf
+    assert drf == ninja
+    body = json.loads(drf.body)
+    if case.id == "workflow-put-refused-revision-readable":
+        assert body["revision"] == 2, body
+        assert body["prior_state"] == "draft", body
+        assert "(revision 2 of the workflow policy)" in body["message"], body
+    else:
+        assert body["policy"] is None and "revision" not in body, body
 
 
 # The anonymous user's grants (``POLICY_FOR_UNAUTHENTICATED``): reading

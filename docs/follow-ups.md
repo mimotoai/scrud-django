@@ -6,6 +6,31 @@ kept by a decision, each saying what was decided and why, and those under
 issue or deferred bug here, above `# Decided`, as a section with an anchor
 (`<a id="short-slug"></a>` then `## short-slug: title`).
 
+<a id="adopted-revision-read-race"></a>
+## adopted-revision-read-race: a write can read a policy and its adopted revision across an un-adopt and a revision delete
+
+`workflow_policies_for` (`scrud_django/workflow.py`) reads a revisioned
+`WorkflowPolicy` (`stored_policies_in`) and then, in a second query, the
+revision it adopts (`core.policy_revisions.adopted_revision`). Neither read
+takes a lock, and ordinary writes do not take the `WorkflowPolicy` type
+lock. Suppose a concurrent transaction un-adopts the revision (or adopts
+another) and then deletes the old revision, and it commits between the two
+reads. On READ COMMITTED (PostgreSQL's default) the write then sees the
+policy as it was, still adopting N, and finds no revision N. The lookup
+raises `ImproperlyConfigured` ("adopts N, which is the number of none of
+its revisions"), and an ordinary instance write answers 500.
+
+Test: on PostgreSQL, patch `scrud_django.workflow._adopted_revision` so that
+before it reads, another connection commits a PUT of the policy with
+`adopted: null` followed by a DELETE of revision N. Then PUT an instance of
+the governed type in the policy's context. It answers 500 today. It should
+be decided under the policy's state at one point in time, either under
+revision N or under the settings default.
+
+Fixes to consider: read the revision in the same query as the policies (a
+join or subquery on `content__policy` and `content__revision`); or treat a
+missing adopted revision found after the policy as a retry of the lookup.
+
 <a id="family-describe-links"></a>
 ## family-describe-links: describe-mode hypermedia documents of family routes name no schema or context links
 
