@@ -10,11 +10,11 @@
     },
     "policy": {
       "type": "string",
-      "description": "The key of the WorkflowPolicy this is a revision of."
+      "description": "Required. The key of the WorkflowPolicy this is a revision of: its primary key as a string in decimal, with no leading zeros (\"42\", not 42 or \"042\")."
     },
     "revision": {
       "type": "integer",
-      "description": "The number of this revision among the policy's revisions."
+      "description": "Required. The number of this revision among the policy's revisions, sent by the client: the policy's last_revision plus one (1 for the policy's first revision)."
     },
     "initial_states": {
       "$ref": "#/definitions/StateDefinitionObject"
