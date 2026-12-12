@@ -175,7 +175,13 @@ def test_api_always_serves_the_built_in_types():
     client.force_login(
         User.objects.create(username="admin", is_staff=True, is_superuser=True)
     )
-    for slug in ("json-schema", "json-ld", "indexing-policies", "workflow-policies"):
+    for slug in (
+        "json-schema",
+        "json-ld",
+        "indexing-policies",
+        "workflow-policies",
+        "workflow-policy-revisions",
+    ):
         response = client.get(f"/ninja/{slug}/")
         assert response.status_code == 200, (slug, response.content)
 

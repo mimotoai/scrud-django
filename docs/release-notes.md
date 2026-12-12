@@ -1,5 +1,100 @@
 # Change Log
 
+## Unreleased
+
+Workflow policies with names, revisions and explicit adoption (#62). A
+policy stored today is in effect as before, and edits of it that pass
+today's checks are accepted as before, with these exceptions:
+
+* a legacy policy that has revisions cannot change its `resource_type` or
+  `rbac_context` (400);
+* a legacy body missing some of `initial_states`, `states` and
+  `transitions` (none of them included, when it has no `name`, `adopted`
+  or `last_revision` either) is refused with a 400
+  `workflow-policy-invalid` naming the missing fields, where the JSON
+  Schema refused it before (a 400 `json-invalid`): the schema now requires
+  only `resource_type`;
+* a policy stored past the API before #62 with a `name` and no state
+  fields, an empty policy refusing every write of its type in its context
+  until now, is read as revisioned with nothing adopted (the type's
+  settings default applies there, or no workflow); it cannot be told apart
+  from a revisioned policy, so no check reports it: draft a revision
+  holding its states and adopt it (a revisioned policy cannot be PUT back
+  into the legacy form);
+* see "Breaking changes" for `serialized_policy_save`, `save_checked`'s
+  `serialize` and `validate_policy_write`.
+
+### Added
+
+* **Revisioned workflow policies.** A `WorkflowPolicy` without
+  `initial_states`, `states` and `transitions` is in the revisioned form: a
+  `name`, its states in immutable `WorkflowPolicyRevision` resources (a new
+  built-in type, `workflow-policy-revisions/`, served by ninja and DRF), and
+  `adopted`, the number of the revision in effect (none: the type's settings
+  default applies). A revision is drafted by a POST whose `revision` is the
+  policy's `last_revision + 1` (server-owned: a policy PUT sends it as
+  stored), can never be changed (a PUT is a 400), and cannot be deleted
+  while adopted (409, `workflow-policy-revision-in-use`); a policy with
+  revisions cannot be deleted (409, `workflow-policy-in-use`); a revisioned
+  policy, or one that has revisions, cannot change its `resource_type` or
+  `rbac_context`. See the README, "Policy revisions and adoption".
+* **A policy without state fields takes no draft.** A revision cannot be
+  drafted for a policy stored past the API in neither form: one missing some
+  of `initial_states`, `states` and `transitions`, or all of them with none
+  of `name`, `adopted` and `last_revision` (400 `workflow-policy-invalid`,
+  naming the missing fields). Recording its `last_revision` would make one
+  with no state fields revisioned, adopting nothing, in place of the empty
+  policy refusing every write. PUT it, in either form, first.
+* **Adoption** is a PUT of the policy changing `adopted`, or converting a
+  legacy policy into the revisioned form. It is refused (409,
+  `workflow-policy-revision-stranded`, listing up to 100 of them and
+  counting all) when a resource of the policy's type in its context, or a
+  row of an app's own model governed under it (read on the database the
+  model is written on, its rows locked until the adoption commits; the two
+  databases do not commit atomically, follow-up
+  `adoption-cross-database-commit`), would be in no state or in several of
+  what it puts in effect, superusers included. From its commit the write
+  check, `may_act`, `actionable` and `my-work` follow the adopted revision.
+  Drafting needs `http.POST` on `WorkflowPolicyRevision`, adopting
+  `http.PUT` on `WorkflowPolicy`: two grants a role may hold apart.
+* **Workflow errors under a revisioned policy name the revision** (the
+  problem's `revision`, and its message), and show the policy's states only
+  to a writer who may read both the policy and the adopted revision.
+* **`scrud_django.E021`**, an Error: a revisioned policy whose `adopted`
+  names none of its own revisions in its context (stored past the API).
+  **`scrud_django.E005`** also reports a stored revision whose state fields
+  do not pass the policy checks.
+* **`scrud_django.W015`**, a Warning: a stored legacy policy lacking some of
+  `initial_states`, `states` and `transitions` (stored past the API; one
+  with none of them and none of the revisioned form's `name`, `adopted` and
+  `last_revision` included), which a write through the API needs. Such a
+  policy is in effect as stored and fails closed, a missing field read as
+  empty, as before (none of them: an empty policy refusing every write of
+  its type in its context); nothing reported it before. A Warning, it does
+  not fail `manage.py check` or `migrate`.
+
+### Breaking changes
+
+* **A DRF view overriding `serialized_policy_save`** (of
+  `scrud_django.drf.mixins.ResourceViewMixin`) is now called with the
+  keyword argument `prior=` (the content the write replaces), and for
+  `WorkflowPolicyRevision` writes as well as `WorkflowPolicy` ones: accept
+  it and pass it on (`super().serialized_policy_save(save, db, prior=prior)`),
+  or the write fails with a `TypeError`.
+* **A `serialize` callable passed to `scrud_django.core.writes.save_checked`**
+  is likewise called with `prior=` (the content `instance` had before the
+  save), and for `WorkflowPolicyRevision` saves as well as `WorkflowPolicy`
+  ones.
+* **`scrud_django.core.workflow.validate_policy_write(body, stored_pk,
+  stored)`** takes the stored content as a required third argument (`None`
+  with `stored_pk` `None` for a create): a two-argument call is a
+  `TypeError`, rather than checking a PUT as a create.
+
+### Changed
+
+* **The `scrud_django.W007` warning of the stored-policy checks** names
+  them as "scrud_django.E002, E003, E005, E021, W001 and W015".
+
 ## 0.21.0
 
 Requires django-scoped-rbac 0.14.0.

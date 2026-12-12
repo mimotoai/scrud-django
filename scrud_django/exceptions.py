@@ -337,6 +337,70 @@ class TypeFamilyInUseError(ScrudException):
         self.title = "Type family in use"
 
 
+class WorkflowPolicyInUseError(ScrudException):
+    """A delete of a ``WorkflowPolicy`` that still has revisions
+    (``WorkflowPolicyRevision`` resources): 409 Conflict, with the reason
+    (how many) as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "workflow_policy_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/workflow-policy-in-use"
+        self.title = "Workflow policy in use"
+
+
+class WorkflowPolicyRevisionInUseError(ScrudException):
+    """A delete of the ``WorkflowPolicyRevision`` its policy adopts: 409
+    Conflict, with the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "workflow_policy_revision_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = (
+            "https://api.openteams.com/http-problem/workflow-policy-revision-in-use"
+        )
+        self.title = "Workflow policy revision in use"
+
+
+class WorkflowRevisionStrandsError(ScrudException):
+    """An adoption of a ``WorkflowPolicy`` revision (or of none: the settings
+    default) that would leave instances of the policy's type in its context
+    in no state, or in several, of the policy it puts in effect: 409
+    Conflict (``scrud_django.core.adoption.check_adoption``). The body adds
+    ``revision`` (the number adopted, ``None`` for the settings default),
+    ``count`` (how many instances are stranded) and ``stranded`` (up to
+    ``STRANDED_CAP`` of them, each a mapping naming one)."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "workflow_policy_revision_stranded"
+
+    def __init__(
+        self, *, revision: int | None, count: int, stranded: list[dict], detail: str
+    ):
+        super().__init__(detail)
+        self.type = (
+            "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
+        )
+        self.title = "Workflow revision would strand resources"
+        self.revision = revision
+        self.count = count
+        self.stranded = stranded
+
+    def response_data(self, context):
+        data = super().response_data(context)
+        data["revision"] = self.revision
+        data["count"] = self.count
+        data["stranded"] = [dict(entry) for entry in self.stranded]
+        return data
+
+
 class UIComponentNameTakenError(ScrudException):
     """A UI component whose ``name`` another component already has: names are
     unique site-wide."""
@@ -958,10 +1022,21 @@ class ResourceInUseError(ScrudException):
 class StoredPolicyReference:
     """A stored ``WorkflowPolicy`` resource, as a workflow error names it: by its
     detail URL, never its content, which a writer refused because of it may not
-    be allowed to read."""
+    be allowed to read. A revisioned policy's names the revision in effect,
+    `revision` (the ``WorkflowPolicyRevision`` resource it adopts), by its
+    number (`revision_number`)."""
 
-    def __init__(self, resource):
+    def __init__(self, resource, revision=None):
         self.resource = resource
+        self.revision = revision
+
+    @property
+    def revision_number(self) -> int | None:
+        """The number of the adopted revision, or ``None`` (a policy in the
+        legacy form, or no revision given)."""
+        if self.revision is None:
+            return None
+        return self.revision.content.get("revision")
 
     def url(self, request=None):
         """The policy's detail URL (absolute given a `request`), on the API
@@ -988,7 +1063,8 @@ class StoredPolicyReference:
     def __eq__(self, other):
         """Equal to a reference to the same version of the same stored
         policy: its pk and etag (two reads of an unchanged policy, as a
-        checked and an unchecked decision of one write make)."""
+        checked and an unchecked decision of one write make). The revision
+        is not compared: adopting another changes the policy's etag."""
         if not isinstance(other, StoredPolicyReference):
             return NotImplemented
         return self._version() == other._version()
@@ -1000,7 +1076,10 @@ class StoredPolicyReference:
         return hash((StoredPolicyReference, self._version()))
 
     def __repr__(self):
-        return f"StoredPolicyReference(pk={self.resource.pk!r})"
+        number = self.revision_number
+        if number is None:
+            return f"StoredPolicyReference(pk={self.resource.pk!r})"
+        return f"StoredPolicyReference(pk={self.resource.pk!r}, revision={number!r})"
 
 
 class DefaultPolicyReference:
@@ -1054,15 +1133,28 @@ class WorkflowTransitionError(ScrudException):
         `message`, as it has always been. `reasons` are the messages of the
         requester's ``scrud_workflow`` conditions that refused the
         transition (spec 2026-12-06, §4), the body's ``reasons`` when there
-        are any (none: no ``reasons`` member, as before)."""
-        super().__init__(message if message is not None else self.title)
+        are any (none: no ``reasons`` member, as before).
+
+        Under a revisioned policy (a `StoredPolicyReference` with a
+        `revision_number`), the message (and with it ``detail``) ends by
+        naming the revision, and the body has its number as ``revision``."""
+        self.detail_is_policy = message is None
+        message = message if message is not None else self.title
+        number = (
+            policy.revision_number
+            if isinstance(policy, StoredPolicyReference)
+            else None
+        )
+        if number is not None:
+            message = f"{message} (revision {number} of the workflow policy)"
+        super().__init__(message)
         self.reasons = tuple(reasons)
         self.type = "http://api.openteams.com/http-problem/workflow-transition-invalid"
-        self.detail_is_policy = message is None
         self.policy = policy
+        self.revision = number
         self.prior_state = prior_state
         self.proposed_state = proposed_state
-        self.message = message if message is not None else self.title
+        self.message = message
 
     def policy_data(self, context):
         if isinstance(self.policy, StoredPolicyReference):
@@ -1077,6 +1169,8 @@ class WorkflowTransitionError(ScrudException):
         if self.detail_is_policy:
             data["detail"] = self.policy_data(context)
         data["policy"] = self.policy_data(context)
+        if self.revision is not None:
+            data["revision"] = self.revision
         data["prior_state"] = self.prior_state
         data["proposed_state"] = self.proposed_state
         data["message"] = self.message

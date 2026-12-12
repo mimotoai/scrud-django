@@ -39,9 +39,12 @@ from scrud_django.core.urls import note_api_routes, note_fixed_slugs
 from scrud_django.core.versions import check_version_label, serving_label
 from scrud_django.models import Resource, ResourceType
 from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_SLUG,
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_HELD,
     WORKFLOW_POLICY_TYPE_URI,
     lock_workflow_policy_type,
+    takes_policy_lock,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,8 +65,9 @@ def write_db(instance=None):
 
 
 def lock_if_workflow_policy(resource_type, using):
-    """When `resource_type` is ``WorkflowPolicy``, take
-    `lock_workflow_policy_type` on database `using`. Call it first inside the
+    """When `resource_type` is ``WorkflowPolicy`` or ``WorkflowPolicyRevision``
+    (`takes_policy_lock`), take `lock_workflow_policy_type` on database
+    `using`. Call it first inside the
     write's transaction on that same database (``transaction.atomic(using=
     write_db())``; ``select_for_update`` outside a transaction is an error on
     PostgreSQL). `ResourceRegistration`'s writes, and so the API's, then lock
@@ -89,7 +93,7 @@ def lock_if_workflow_policy(resource_type, using):
 
     A plain ``save()`` or ``delete()`` without a row lock of its own needs
     nothing: it takes this lock before the row."""
-    if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
+    if takes_policy_lock(resource_type.type_uri):
         lock_workflow_policy_type(using)
 
 
@@ -107,12 +111,13 @@ def type_locked(resource_type, using):
     for it, holding nothing it waits for, and ``FOR NO KEY UPDATE`` does not
     block PostgreSQL's (``FOR KEY SHARE``).
 
-    For ``WorkflowPolicy`` it is `lock_workflow_policy_type` (the same rows,
-    taken in the same order its writes take them), which then is not taken
-    again while the block runs."""
+    For ``WorkflowPolicy`` and ``WorkflowPolicyRevision``
+    (`takes_policy_lock`) it is `lock_workflow_policy_type` (the same rows,
+    taken in the same order their writes take them), which then is not
+    taken again while the block runs."""
     from django.db import connections
 
-    if resource_type.type_uri != WORKFLOW_POLICY_TYPE_URI:
+    if not takes_policy_lock(resource_type.type_uri):
         no_key = connections[using].features.has_select_for_no_key_update
         list(
             ResourceType.objects.using(using)
@@ -1091,6 +1096,8 @@ INDEXING_POLICY_RESOURCE_TYPE_ = None
 INDEXING_POLICY_REGISTRATION_ = None
 WORKFLOW_POLICY_RESOURCE_TYPE_ = None
 WORKFLOW_POLICY_REGISTRATION_ = None
+WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_ = None
+WORKFLOW_POLICY_REVISION_REGISTRATION_ = None
 
 
 def _static_document(name):
@@ -1137,6 +1144,19 @@ _WORKFLOW_POLICY_TYPE = MappingProxyType(
         "context_func": functools.partial(_static_document, "WorkflowPolicy-ld.json"),
     }
 )
+_WORKFLOW_POLICY_REVISION_TYPE = MappingProxyType(
+    {
+        "resource_type_uri": WORKFLOW_POLICY_REVISION_TYPE_URI,
+        "revision": "1",
+        "slug": WORKFLOW_POLICY_REVISION_SLUG,
+        "schema_func": functools.partial(
+            _static_document, "WorkflowPolicyRevision-schema.json"
+        ),
+        "context_func": functools.partial(
+            _static_document, "WorkflowPolicyRevision-ld.json"
+        ),
+    }
+)
 
 
 def register_json_schema_resource_type(force=False):
@@ -1181,6 +1201,19 @@ def workflow_policy_resource_type(force=False):
         )
         WORKFLOW_POLICY_RESOURCE_TYPE_ = WORKFLOW_POLICY_REGISTRATION_.resource_type
     return WORKFLOW_POLICY_RESOURCE_TYPE_
+
+
+def workflow_policy_revision_resource_type(force=False):
+    global WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_
+    global WORKFLOW_POLICY_REVISION_REGISTRATION_
+    if WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_ is None or force:
+        WORKFLOW_POLICY_REVISION_REGISTRATION_ = ResourceTypeRegistration(
+            **_WORKFLOW_POLICY_REVISION_TYPE, build_urls=False
+        )
+        WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_ = (
+            WORKFLOW_POLICY_REVISION_REGISTRATION_.resource_type
+        )
+    return WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_
 
 
 def register_json_file(file_contents_func, previous_revision, resource_type):
@@ -1296,6 +1329,12 @@ _BUILT_INS = MappingProxyType(
                 _WORKFLOW_POLICY_TYPE,
                 workflow_policy_resource_type,
                 "WORKFLOW_POLICY_REGISTRATION_",
+                None,
+            ),
+            _BuiltIn(
+                _WORKFLOW_POLICY_REVISION_TYPE,
+                workflow_policy_revision_resource_type,
+                "WORKFLOW_POLICY_REVISION_REGISTRATION_",
                 None,
             ),
         )

@@ -61,24 +61,21 @@ def lock_for_delete(queryset, using, type_uris=None):
     each row read, by key (read with the keys, for `ResourceQuerySet.delete`'s
     ``scrud_post_delete``).
 
-    The keys are read first, without a lock, and then locked by key, at most
-    `DELETE_BATCH_SIZE` a statement: a locking read of `queryset`'s own
-    query would lock every row it examines on MySQL and MariaDB (InnoDB), a
-    joined ``ResourceType`` row too (``filter(resource_type__slug=...)``),
-    which blocks every insert of a resource of that type. A row deleted in
-    between is not locked (nor deleted); one that came to match in between
-    is left alone, as by a delete that ran a moment earlier.
+    The keys are read first, without a lock, and then locked by key
+    (`locking_by_key`, which says why), at most `DELETE_BATCH_SIZE` a
+    statement. A row deleted in between is not locked (nor deleted); one
+    that came to match in between is left alone, as by a delete that ran a
+    moment earlier.
 
-    When a ``WorkflowPolicy`` resource is among them, the ``WorkflowPolicy``
-    type lock (`scrud_django.workflow.lock_workflow_policy_type`) is taken
-    first, as the API's writes of a policy take it before its row: deleting
-    a policy stamps a ``ResourceRemoval`` of its type, whose foreign key
+    When a ``WorkflowPolicy`` or ``WorkflowPolicyRevision`` resource is
+    among them (`scrud_django.workflow.takes_policy_lock`), the
+    ``WorkflowPolicy`` type lock
+    (`scrud_django.workflow.lock_workflow_policy_type`) is taken first, as
+    the API's writes of a policy take it before its row: deleting a policy
+    stamps a ``ResourceRemoval`` of its type, whose foreign key
     check on MySQL and MariaDB waits for that lock, and a delete holding the
     policy's row while it waited deadlocked with an API write of it."""
-    from scrud_django.workflow import (
-        WORKFLOW_POLICY_TYPE_URI,
-        lock_workflow_policy_type,
-    )
+    from scrud_django.workflow import lock_workflow_policy_type, takes_policy_lock
 
     rows = queryset.using(using).values_list("pk", "resource_type__type_uri")
     rows.query.select_for_update = False
@@ -87,19 +84,38 @@ def lock_for_delete(queryset, using, type_uris=None):
     found = dict(rows)
     if type_uris is not None:
         type_uris.update(found)
-    if WORKFLOW_POLICY_TYPE_URI in found.values():
+    if any(takes_policy_lock(type_uri) for type_uri in found.values()):
         lock_workflow_policy_type(using)
-    keys = sorted(found)
     locked = []
-    for start in range(0, len(keys), DELETE_BATCH_SIZE):
-        locked.extend(
-            Resource._base_manager.using(using)
-            .filter(pk__in=keys[start : start + DELETE_BATCH_SIZE])
+    for rows in locking_by_key(Resource, found, using, batch_size=DELETE_BATCH_SIZE):
+        locked.extend(rows.values_list("pk", flat=True))
+    return locked
+
+
+def locking_by_key(model, keys, using, *, batch_size):
+    """The querysets locking the rows of `model` whose primary keys are
+    among `keys`, on database `using` (``select_for_update``, until the
+    caller's transaction there ends), in primary key order, at most
+    `batch_size` keys a statement (a query parameter each), each locking
+    its rows when the caller evaluates it, in turn.
+
+    The caller reads the keys first, without a lock, and locks the rows by
+    key: a locking read of the query that found them would lock every row
+    it examines on MySQL and MariaDB (InnoDB), a joined row of another
+    table too (a ``ResourceType`` row, ``filter(resource_type__slug=...)``,
+    which blocks every insert of a resource of that type). Each statement
+    reads `model`'s table alone, through its base manager (no default
+    manager's filter or ``select_related``). Sorted, two lockers of
+    overlapping sets cannot deadlock on these rows. A row deleted since its
+    key was read is not locked."""
+    keys = sorted(keys)
+    for start in range(0, len(keys), batch_size):
+        yield (
+            model._base_manager.using(using)
+            .filter(pk__in=keys[start : start + batch_size])
             .order_by("pk")
             .select_for_update()
-            .values_list("pk", flat=True)
         )
-    return locked
 
 
 # The most keys one ``Collector`` pass of `delete_locked_keys` deletes (a
@@ -313,8 +329,9 @@ class Resource(ResourceMixin):
         ``objects.create()``): a new instance given an existing ``pk`` updates
         that row, and its old contexts must go.
 
-        A ``WorkflowPolicy`` resource takes the ``WorkflowPolicy`` type lock
-        first (`lock_workflow_policy_type_for`), as the API's writes of one do."""
+        A ``WorkflowPolicy`` or ``WorkflowPolicyRevision`` resource takes the
+        ``WorkflowPolicy`` type lock first (`lock_workflow_policy_type_for`),
+        as the API's writes of one do."""
         if raw:
             # check_raw_save (pre_save) and sync_raw_save (post_save).
             return super().save_base(
@@ -448,23 +465,20 @@ def resync_contexts(pk, using, *, repair=True):
     rows its content's, `sync_resource_contexts`, stamping the contexts it
     left), else ``None`` (in step, or deleted since).
 
-    A repair of a ``WorkflowPolicy`` resource takes the ``WorkflowPolicy``
-    type lock first (`scrud_django.workflow.lock_workflow_policy_type`), as
-    the API's writes of a policy do: the removal stamp it may insert checks
-    its foreign key against that type's row, which on MySQL and MariaDB
-    waits for that lock while the policy's row is held."""
-    from scrud_django.workflow import (
-        WORKFLOW_POLICY_TYPE_URI,
-        lock_workflow_policy_type,
-    )
+    A repair of a ``WorkflowPolicy`` (or ``WorkflowPolicyRevision``)
+    resource takes the ``WorkflowPolicy`` type lock first
+    (`scrud_django.workflow.lock_workflow_policy_type`), as the API's
+    writes of a policy do: the removal stamp it may insert checks its
+    foreign key against that type's row, which on MySQL and MariaDB waits
+    for that lock while the policy's row is held."""
+    from scrud_django.workflow import lock_workflow_policy_type, takes_policy_lock
 
     with transaction.atomic(using=using):
-        if repair and (
+        if repair and takes_policy_lock(
             Resource.objects.using(using)
             .filter(pk=pk)
             .values_list("resource_type__type_uri", flat=True)
             .first()
-            == WORKFLOW_POLICY_TYPE_URI
         ):
             lock_workflow_policy_type(using)
         resource = (
@@ -582,17 +596,15 @@ def upsert_removal(connection, resource_type_id, context, when):
 def lock_workflow_policy_type_for(resource, using):
     """Take the ``WorkflowPolicy`` type lock
     (`scrud_django.workflow.lock_workflow_policy_type`) on database `using`,
-    in the caller's transaction, when `resource` is a ``WorkflowPolicy``,
+    in the caller's transaction, when `resource` is a ``WorkflowPolicy`` or
+    a ``WorkflowPolicyRevision`` (`scrud_django.workflow.takes_policy_lock`),
     before its row is written. The API's writes of a policy take that lock
     before the policy's row; a write that left a context stamps its removal,
     a ``ResourceRemoval`` of the ``WorkflowPolicy`` type, whose foreign key
     check on MySQL and MariaDB waits for that lock: a write that held the
     row first deadlocked with an API write of the policy. The type is the
     one cached on `resource`, else read on `using`."""
-    from scrud_django.workflow import (
-        WORKFLOW_POLICY_TYPE_URI,
-        lock_workflow_policy_type,
-    )
+    from scrud_django.workflow import lock_workflow_policy_type, takes_policy_lock
 
     field = Resource.resource_type.field
     if field.is_cached(resource):
@@ -605,7 +617,7 @@ def lock_workflow_policy_type_for(resource, using):
             .values_list("type_uri", flat=True)
             .first()
         )
-    if type_uri == WORKFLOW_POLICY_TYPE_URI:
+    if takes_policy_lock(type_uri):
         lock_workflow_policy_type(using)
 
 

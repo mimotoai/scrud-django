@@ -73,6 +73,11 @@ from scrud_django.core.decisions import (
     snapshot_prior,
 )
 from scrud_django.core.facts import the_writes_checks
+from scrud_django.core.policy_revisions import (
+    check_last_revision,
+    check_type_and_context_kept,
+    validate_revisioned_policy,
+)
 from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
@@ -81,10 +86,14 @@ from scrud_django.exceptions import (
 )
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import Resource
+from scrud_django.registration import write_db
 from scrud_django.workflow import (
+    LEGACY_STATE_FIELDS,
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
     default_workflow_policy_for,
+    is_revisioned,
     stored_policies_in,
     workflow_policies_for,
 )
@@ -159,23 +168,82 @@ def check_policy_is_unique(content, pk=None):
             )
 
 
-def validate_policy_write(body: Mapping, stored_pk: int | None) -> None:
+def validate_policy_write(
+    body: Mapping, stored_pk: int | None, stored: Mapping | None
+) -> None:
     """Refuse (`WorkflowPolicyInvalidError`, 400, with the reason as its
     ``detail``) a ``WorkflowPolicy`` write `body` (replacing the stored
-    policy `stored_pk`, ``None`` for a create) that fails `WorkflowPolicy`'s
-    checks, whose ``rbac_context`` is present but not a string (a policy is
-    in exactly one context), or that would be a second stored policy for its
-    type in its context (`check_policy_is_unique`)."""
+    policy `stored_pk` whose content is `stored`, both ``None`` for a
+    create; `stored` is required, so that no caller leaves it out of a PUT
+    and gets a create's checks, and a stored policy whose content is not an
+    object is read as one with no field) whose ``rbac_context`` is present
+    but not a string (a policy is in exactly one context), that sets the
+    server's ``last_revision``
+    (`scrud_django.core.policy_revisions.check_last_revision`), that
+    changes the ``resource_type`` or ``rbac_context`` of a policy that is
+    revisioned or has revisions
+    (`scrud_django.core.policy_revisions.check_type_and_context_kept`), or
+    that would be a second stored policy for its type in its context
+    (`check_policy_is_unique`); and, by its form (#62,
+    ``scrud_django.workflow.is_revisioned``):
+
+    - in the legacy form, one with ``adopted`` (both forms at once), one
+      without all of ``initial_states``, ``states`` and ``transitions``,
+      one replacing a revisioned policy (there is no way back), or one
+      failing `WorkflowPolicy`'s checks;
+    - in the revisioned form, one failing
+      `scrud_django.core.policy_revisions.validate_revisioned_policy` (its
+      revisions read on `write_db`).
+
+    It never changes `body`."""
     if "rbac_context" in body and not isinstance(body["rbac_context"], str):
         raise WorkflowPolicyInvalidError(
             "A WorkflowPolicy's rbac_context must be a string (one context), "
             f"not {body['rbac_context']!r}."
         )
+    if stored_pk is None:
+        stored = None
+    elif not isinstance(stored, Mapping):
+        # Stored past the API as no object (null included): it has none of
+        # the fields, the legacy form (`is_revisioned`).
+        stored = {}
+    check_last_revision(body, stored)
+    check_type_and_context_kept(body, stored_pk, stored, write_db())
+    if is_revisioned(body):
+        validate_revisioned_policy(body, stored_pk, stored, write_db())
+    else:
+        _validate_legacy_policy(body, stored)
+    check_policy_is_unique(body, stored_pk)
+
+
+def _validate_legacy_policy(body: Mapping, stored: Mapping | None) -> None:
+    """Refuse (`WorkflowPolicyInvalidError`) the ``WorkflowPolicy`` write
+    `body` in the legacy form (replacing the stored content `stored`,
+    ``None`` for a create) with ``adopted``, without one of
+    `LEGACY_STATE_FIELDS`, replacing a revisioned policy, or failing
+    `WorkflowPolicy`'s checks."""
+    if "adopted" in body:
+        raise WorkflowPolicyInvalidError(
+            "A WorkflowPolicy has its own initial_states, states and "
+            "transitions (the legacy form) or adopts one of its revisions "
+            "(adopted), not both."
+        )
+    missing = [field for field in LEGACY_STATE_FIELDS if field not in body]
+    if missing:
+        raise WorkflowPolicyInvalidError(
+            "A WorkflowPolicy with state fields of its own (the legacy form) "
+            "needs all of initial_states, states and transitions; missing: "
+            f"{', '.join(missing)}."
+        )
+    if stored is not None and is_revisioned(stored):
+        raise WorkflowPolicyInvalidError(
+            "A revisioned WorkflowPolicy cannot be put back into the legacy "
+            "form; draft a revision and adopt it."
+        )
     try:
         WorkflowPolicy(body)
     except ImproperlyConfigured as e:
         raise WorkflowPolicyInvalidError(str(e)) from e
-    check_policy_is_unique(body, stored_pk)
 
 
 # An alias of `NULL_CONTENT`, its earlier name (re-exported by
@@ -496,6 +564,10 @@ def errors_hidden_unless_readable(workflow_policy, request, prior=None, readable
     - a stored policy they may not read (``http.GET`` on ``WorkflowPolicy``
       in none of its contexts): the resource may be in a context of someone
       else's;
+    - for a revisioned policy, the revision it adopts, whose states the
+      error names, when they may not read it (``http.GET`` on
+      ``WorkflowPolicyRevision`` in none of its contexts): neither type's
+      grants show the other's content;
     - for an update (a `prior`), the stored resource, when `readable` says
       they may not read it: the error's prior state, its message and which
       error it is all tell the stored state, which a grant to write (one
@@ -506,14 +578,17 @@ def errors_hidden_unless_readable(workflow_policy, request, prior=None, readable
     try:
         yield
     except WorkflowTransitionError as e:
-        stored = workflow_policy.resource
-        if stored is not None and not may_read_in_context(
-            request,
-            WORKFLOW_POLICY_TYPE_URI,
-            content_of(stored),
-            stored.rbac_contexts,
+        for type_uri, stored in (
+            (WORKFLOW_POLICY_TYPE_URI, workflow_policy.resource),
+            (
+                WORKFLOW_POLICY_REVISION_TYPE_URI,
+                getattr(workflow_policy, "revision", None),
+            ),
         ):
-            raise HiddenWorkflowTransitionError() from e
+            if stored is not None and not may_read_in_context(
+                request, type_uri, content_of(stored), stored.rbac_contexts
+            ):
+                raise HiddenWorkflowTransitionError() from e
         if prior is not None and readable is not None and not readable():
             raise HiddenWorkflowTransitionError() from e
         raise

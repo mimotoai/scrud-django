@@ -541,9 +541,10 @@ def load_for_read(
 
     With `lock_using`, the row is read on that database with
     ``select_for_update()`` (call it inside a transaction there), after the
-    ``WorkflowPolicy`` type lock when `resource_type` is that type
+    ``WorkflowPolicy`` type lock when `resource_type` is ``WorkflowPolicy``
+    or ``WorkflowPolicyRevision``
     (`scrud_django.registration.lock_if_workflow_policy`), as every write of
-    a policy takes them: a policy's row locked first deadlocks with another
+    either takes them: a policy's row locked first deadlocks with another
     writer holding the type lock and waiting for the row. Else the row is
     read as the router reads.
 

@@ -7,6 +7,15 @@
   "resource_type": {
     "@id": "openteams:ResourceTypeReference"
   },
+  "name": {
+    "@id": "openteams:PolicyName"
+  },
+  "adopted": {
+    "@id": "openteams:AdoptedRevision"
+  },
+  "last_revision": {
+    "@id": "openteams:LastRevision"
+  },
   "initial_states": {
     "@id": "openteams:InitialStates",
     "@type": "openteams:States",

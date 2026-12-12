@@ -351,6 +351,7 @@ def _register_types():
         resource_types.json_resource_types()
         resource_types.hooked_resource_types()
     registration.workflow_policy_resource_type()
+    registration.workflow_policy_revision_resource_type()
     # The built-in TypeFamily and TypeDefinition types, with their hooks, and
     # the computed my-work type, served beside them.
     from scrud_django.families import family_type_specs, my_work_type_spec
@@ -444,6 +445,8 @@ REGISTRATION_CACHES = [
     "INDEXING_POLICY_REGISTRATION_",
     "WORKFLOW_POLICY_RESOURCE_TYPE_",
     "WORKFLOW_POLICY_REGISTRATION_",
+    "WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_",
+    "WORKFLOW_POLICY_REVISION_REGISTRATION_",
 ]
 
 
