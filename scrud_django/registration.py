@@ -39,6 +39,8 @@ from scrud_django.core.urls import note_api_routes, note_fixed_slugs
 from scrud_django.core.versions import check_version_label, serving_label
 from scrud_django.models import Resource, ResourceType
 from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_SLUG,
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_HELD,
     WORKFLOW_POLICY_TYPE_URI,
     lock_workflow_policy_type,
@@ -1091,6 +1093,8 @@ INDEXING_POLICY_RESOURCE_TYPE_ = None
 INDEXING_POLICY_REGISTRATION_ = None
 WORKFLOW_POLICY_RESOURCE_TYPE_ = None
 WORKFLOW_POLICY_REGISTRATION_ = None
+WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_ = None
+WORKFLOW_POLICY_REVISION_REGISTRATION_ = None
 
 
 def _static_document(name):
@@ -1137,6 +1141,19 @@ _WORKFLOW_POLICY_TYPE = MappingProxyType(
         "context_func": functools.partial(_static_document, "WorkflowPolicy-ld.json"),
     }
 )
+_WORKFLOW_POLICY_REVISION_TYPE = MappingProxyType(
+    {
+        "resource_type_uri": WORKFLOW_POLICY_REVISION_TYPE_URI,
+        "revision": "1",
+        "slug": WORKFLOW_POLICY_REVISION_SLUG,
+        "schema_func": functools.partial(
+            _static_document, "WorkflowPolicyRevision-schema.json"
+        ),
+        "context_func": functools.partial(
+            _static_document, "WorkflowPolicyRevision-ld.json"
+        ),
+    }
+)
 
 
 def register_json_schema_resource_type(force=False):
@@ -1181,6 +1198,19 @@ def workflow_policy_resource_type(force=False):
         )
         WORKFLOW_POLICY_RESOURCE_TYPE_ = WORKFLOW_POLICY_REGISTRATION_.resource_type
     return WORKFLOW_POLICY_RESOURCE_TYPE_
+
+
+def workflow_policy_revision_resource_type(force=False):
+    global WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_
+    global WORKFLOW_POLICY_REVISION_REGISTRATION_
+    if WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_ is None or force:
+        WORKFLOW_POLICY_REVISION_REGISTRATION_ = ResourceTypeRegistration(
+            **_WORKFLOW_POLICY_REVISION_TYPE, build_urls=False
+        )
+        WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_ = (
+            WORKFLOW_POLICY_REVISION_REGISTRATION_.resource_type
+        )
+    return WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_
 
 
 def register_json_file(file_contents_func, previous_revision, resource_type):
@@ -1296,6 +1326,12 @@ _BUILT_INS = MappingProxyType(
                 _WORKFLOW_POLICY_TYPE,
                 workflow_policy_resource_type,
                 "WORKFLOW_POLICY_REGISTRATION_",
+                None,
+            ),
+            _BuiltIn(
+                _WORKFLOW_POLICY_REVISION_TYPE,
+                workflow_policy_revision_resource_type,
+                "WORKFLOW_POLICY_REVISION_REGISTRATION_",
                 None,
             ),
         )

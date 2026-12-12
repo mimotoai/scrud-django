@@ -50,7 +50,13 @@ SCHEMA = {
 
 # The built-in types `scrud_django.drf.urls` registers, by slug, and the module
 # attributes `registration` caches them in.
-BUILT_IN_SLUGS = ["json-schema", "json-ld", "indexing-policies", "workflow-policies"]
+BUILT_IN_SLUGS = [
+    "json-schema",
+    "json-ld",
+    "indexing-policies",
+    "workflow-policies",
+    "workflow-policy-revisions",
+]
 BUILT_IN_CACHES = [
     "JSON_SCHEMA_REGISTRATION_",
     "JSON_SCHEMA_RESOURCE_TYPE_",
@@ -60,6 +66,8 @@ BUILT_IN_CACHES = [
     "INDEXING_POLICY_REGISTRATION_",
     "WORKFLOW_POLICY_RESOURCE_TYPE_",
     "WORKFLOW_POLICY_REGISTRATION_",
+    "WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_",
+    "WORKFLOW_POLICY_REVISION_REGISTRATION_",
 ]
 
 

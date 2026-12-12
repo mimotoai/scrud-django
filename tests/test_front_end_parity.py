@@ -4398,3 +4398,43 @@ def test_my_work_answers_alike(case, status, my_work_family):
         assert items[0]["exits"] == [
             {"name": "submit", "to": "awaiting", "answer": "yes"}
         ], items
+
+
+# The built-in WorkflowPolicyRevision type (#62), served as WorkflowPolicy is.
+REVISION_PATH = "{mount}workflow-policy-revisions/"
+
+
+def _stored_revision(client):
+    revision = registration.ResourceRegistration.register(
+        {
+            "policy": "note",
+            "revision": 1,
+            "initial_states": {"draft": "true"},
+            "states": {},
+            "transitions": {},
+        },
+        "workflow-policy-revisions",
+    )
+    _user(client, superuser=True)
+    return {"item": revision.pk}
+
+
+def _admin_only(client):
+    _user(client, superuser=True)
+    return {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case("revisions-list-empty", "GET", REVISION_PATH, _admin_only),
+        Case("revisions-list", "GET", REVISION_PATH, _stored_revision),
+        Case("revisions-item", "GET", REVISION_PATH + "{item}/", _stored_revision),
+    ],
+    ids=lambda case: case.id,
+)
+def test_policy_revision_routes_answer_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 200, drf
+    assert drf == ninja

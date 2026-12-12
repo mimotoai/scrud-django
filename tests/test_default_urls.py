@@ -81,6 +81,7 @@ def admin(client):
         "/api/json-ld/",
         "/api/indexing-policies/",
         "/api/workflow-policies/",
+        "/api/workflow-policy-revisions/",
         "/api/ui-components/",
         "/api/ui-stylesheets/",
         "/api/ui-branches/",

@@ -32,6 +32,14 @@ CEL_ENVIRONMENT = new_environment({})
 logger = logging.getLogger("scrud_django.workflow")
 
 WORKFLOW_POLICY_TYPE_URI = "http://api.openteams.com/json-ld/WorkflowPolicy"
+# The built-in type of a policy's revisions: the state fields of a policy,
+# kept under a (policy, revision) pair.
+WORKFLOW_POLICY_REVISION_TYPE_URI = (
+    "http://api.openteams.com/json-ld/WorkflowPolicyRevision"
+)
+WORKFLOW_POLICY_REVISION_SLUG = "workflow-policy-revisions"
+# The fields of a policy a revision holds.
+STATE_FIELDS = ("initial_states", "states", "transitions", "restrict_update")
 
 # The transitions scrud-django names itself. A policy may not define a
 # transition with their prefix, `RESERVED_TRANSITION_PREFIX`.
