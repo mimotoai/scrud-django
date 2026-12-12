@@ -25,7 +25,7 @@ from scrud_django import families as public
 from scrud_django.core.moves import Answer, actionable, may_act_on
 from scrud_django.core.signals import scrud_post_save
 from scrud_django.exceptions import HiddenWorkflowTransitionError
-from scrud_django.models import Resource, ResourceType
+from scrud_django.models import Resource, ResourceContext, ResourceType
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
@@ -610,6 +610,64 @@ def test_non_mapping_content_is_stranded(front_end):
     assert body["detail"].endswith(
         f"in context '' in no state or in several: {listed.pk}, {fieldless.pk}."
     ), body["detail"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stale", ["no-rows", "moved-in"])
+def test_resources_whose_context_rows_are_stale_are_checked(front_end, stale):
+    """The candidates are selected by their ``ResourceContext`` rows and,
+    as those may be stale (``QuerySet.update()`` does not keep them), by
+    their content: a resource with no rows at all, or moved into the
+    policy's context by an update while its rows name another, is checked
+    by its content."""
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    store(row, "draft")
+    if stale == "no-rows":
+        lost = store(row, "lost")
+        ResourceContext.objects.filter(resource=lost).delete()
+    else:
+        lost = store_content(row, {"rbac_context": "elsewhere", "state": "lost"})
+        Resource.objects.filter(pk=lost.pk).update(
+            content={"rbac_context": "org", "state": "lost"}
+        )
+        assert list(
+            ResourceContext.objects.filter(resource=lost).values_list(
+                "rbac_context", flat=True
+            )
+        ) == ["elsewhere"]
+
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 409, response.content
+    assert response.json()["stranded"] == [entry(front_end, lost)]
+    assert adopted_of(policy) is None
+
+
+@pytest.mark.django_db
+def test_a_resource_moved_into_the_default_context_is_checked(front_end):
+    """A policy in the default context (no ``rbac_context``) checks a
+    resource whose content names no ``rbac_context``, even when its rows,
+    stale, name another context."""
+    row = store_defined_type(CHECKLIST, CHECKLIST_SLUG, SCHEMA, CONTEXT)
+    workflow_policy_resource_type()
+    policy = ResourceRegistration.register(
+        {"resource_type": CHECKLIST, "name": "flow"}, "workflow-policies"
+    )
+    response = admin().post(
+        api_url(front_end, f"{WORKFLOW_POLICY_REVISION_SLUG}-list"),
+        json.dumps({"policy": str(policy.pk), "revision": 1, **REVISION_1}),
+        content_type="application/json",
+    )
+    assert response.status_code == 201, response.content
+    store_content(row, {"state": "draft"})
+    lost = store_content(row, {"rbac_context": "elsewhere", "state": "lost"})
+    Resource.objects.filter(pk=lost.pk).update(content={"state": "lost"})
+
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 409, response.content
+    assert response.json()["stranded"] == [entry(front_end, lost)]
+    assert adopted_of(policy) is None
 
 
 @pytest.mark.django_db
