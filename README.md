@@ -2824,19 +2824,18 @@ ninja and DRF alike):
 ```
 
 - **Drafting** is a POST. `policy` is the key of a stored `WorkflowPolicy`
-  (either form) as a canonical string (its primary key, `"42"`; not `42`
-  or `"042"`), and `rbac_context` must be that policy's (absent is the
-  default context, `""`); otherwise it is refused (400), alike for a key no
-  policy has and for a policy in another context. Its state fields pass the
-  checks a legacy policy's do (400, `workflow-policy-invalid`, with the
-  reason). A policy stored past the API in neither form takes no draft:
-  it is missing some of `initial_states`, `states` and `transitions`, or
-  all of them with none of `name`, `adopted` and `last_revision`. The POST
-  is refused (400, `workflow-policy-invalid`, naming the missing fields);
-  PUT the policy, in either form, first.
-  `revision` is sent by the client and must be the policy's
-  `last_revision + 1` (the first is 1): a wrong or missing number is
-  refused, naming the expected one. The POST also writes the policy: it
+  (either form) as a canonical string (its primary key, `"42"`; not `42` or
+  `"042"`), and `rbac_context` must be that policy's (absent is the default
+  context, `""`); otherwise it is refused (400), alike for a key no policy
+  has and for a policy in another context. Its state fields pass the checks
+  a legacy policy's do (400, `workflow-policy-invalid`, with the reason). A
+  policy stored past the API in neither form takes no draft: it is missing
+  some of `initial_states`, `states` and `transitions`, or all of them with
+  none of `name`, `adopted` and `last_revision`. The POST is refused (400,
+  `workflow-policy-invalid`, naming the missing fields); PUT the policy, in
+  either form, first. `revision` is sent by the client and must be the
+  policy's `last_revision + 1` (the first is 1): a wrong or missing number
+  is refused, naming the expected one. The POST also writes the policy: it
   records the number as the policy's `last_revision` (a new ETag for the
   policy). It does so under the `WorkflowPolicy` type lock, so a number is
   never reused, even once its revision is deleted, and of two drafts racing
@@ -2849,22 +2848,22 @@ ninja and DRF alike):
   `workflow-policy-revision-in-use`), and allowed otherwise. Deleting a
   policy that has revisions is refused (409, `workflow-policy-in-use`,
   naming how many); revisions in any context count, so one stored past the
-  API in another context blocks the delete too. To remove a revisioned policy, PUT it with
-  `"adopted": null`, delete its revisions, then delete it.
+  API in another context blocks the delete too. To remove a revisioned
+  policy, PUT it with `"adopted": null`, delete its revisions, then delete
+  it.
 
 **Adopting** a revision is a PUT of the policy that changes `adopted`: to
 another revision (later or earlier), or to `null`, which puts the settings
 default back in effect. An adoption is always a PUT: a revision names a
 stored policy, so none can exist for a policy being created, and a POST of a
 policy with a non-null `adopted` is refused (400). `adopted` must be the
-number of one of the policy's own revisions, in its context (400
-otherwise), whose states pass the policy checks (a revision stored past
-the API that does not, `scrud_django.E005`, is refused with a 400
-`workflow-policy-invalid` naming it). A PUT that leaves `adopted` as
-stored (renaming the policy) is no adoption. From the adoption's commit,
-the write check, `may_act`, `may_act_on`, `actionable` and `my-work/mine/`
-all answer by the adopted revision: they read it through the one policy
-lookup.
+number of one of the policy's own revisions, in its context (400 otherwise),
+whose states pass the policy checks (a revision stored past the API that
+does not, `scrud_django.E005`, is refused with a 400
+`workflow-policy-invalid` naming it). A PUT that leaves `adopted` as stored
+(renaming the policy) is no adoption. From the adoption's commit, the write
+check, `may_act`, `may_act_on`, `actionable` and `my-work/mine/` all answer
+by the adopted revision: they read it through the one policy lookup.
 
 An adoption is refused when it would strand an instance: in the write's
 transaction, every instance of the policy's `resource_type` in its

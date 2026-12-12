@@ -20,11 +20,12 @@ adopts (`adopted_revision`) decides writes, through the policy lookup
 
 It also holds the rules a ``WorkflowPolicy`` write follows because of its
 revisions: the revisioned form's (`validate_revisioned_policy`: a name, no
-state fields, ``adopted`` naming one of its revisions; its type and context
-fixed are `check_type_and_context_kept`'s, which
-``scrud_django.core.workflow.validate_policy_write`` runs beside it), the server-owned ``last_revision`` (`check_last_revision`), and
-the delete refusals of a policy with revisions and of an adopted revision
-(`refuse_delete`)."""
+state fields, ``adopted`` naming one of its revisions), the server-owned
+``last_revision`` (`check_last_revision`), and the delete refusals of a
+policy with revisions and of an adopted revision
+(`refuse_delete`). ``scrud_django.core.workflow.validate_policy_write`` runs
+`check_type_and_context_kept` beside the revisioned form's rules to keep a
+policy's type and context fixed."""
 
 from collections.abc import Mapping
 

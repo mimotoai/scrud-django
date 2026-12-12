@@ -37,27 +37,25 @@ today's checks are accepted as before, with these exceptions:
   while adopted (409, `workflow-policy-revision-in-use`); a policy with
   revisions cannot be deleted (409, `workflow-policy-in-use`); a revisioned
   policy, or one that has revisions, cannot change its `resource_type` or
-  `rbac_context`. See the README, "Policy revisions
-  and adoption".
+  `rbac_context`. See the README, "Policy revisions and adoption".
 * **A policy without state fields takes no draft.** A revision cannot be
-  drafted for a policy stored past the API in neither form: one missing
-  some of `initial_states`, `states` and `transitions`, or all of them with
-  none of `name`, `adopted` and `last_revision` (400
-  `workflow-policy-invalid`, naming the missing fields). Recording its
-  `last_revision` would make one with no state fields revisioned, adopting
-  nothing, in place of the empty policy refusing every write. PUT it, in
-  either form, first.
+  drafted for a policy stored past the API in neither form: one missing some
+  of `initial_states`, `states` and `transitions`, or all of them with none
+  of `name`, `adopted` and `last_revision` (400 `workflow-policy-invalid`,
+  naming the missing fields). Recording its `last_revision` would make one
+  with no state fields revisioned, adopting nothing, in place of the empty
+  policy refusing every write. PUT it, in either form, first.
 * **Adoption** is a PUT of the policy changing `adopted`, or converting a
-  legacy policy into the revisioned form. It is refused
-  (409, `workflow-policy-revision-stranded`, listing up to 100 of them and
+  legacy policy into the revisioned form. It is refused (409,
+  `workflow-policy-revision-stranded`, listing up to 100 of them and
   counting all) when a resource of the policy's type in its context, or a
   row of an app's own model governed under it (read on the database the
   model is written on, its rows locked until the adoption commits; the two
   databases do not commit atomically, follow-up
-  `adoption-cross-database-commit`), would be in no state or in
-  several of what it puts in effect, superusers included. From its commit
-  the write check, `may_act`, `actionable` and `my-work` follow the adopted
-  revision. Drafting needs `http.POST` on `WorkflowPolicyRevision`, adopting
+  `adoption-cross-database-commit`), would be in no state or in several of
+  what it puts in effect, superusers included. From its commit the write
+  check, `may_act`, `actionable` and `my-work` follow the adopted revision.
+  Drafting needs `http.POST` on `WorkflowPolicyRevision`, adopting
   `http.PUT` on `WorkflowPolicy`: two grants a role may hold apart.
 * **Workflow errors under a revisioned policy name the revision** (the
   problem's `revision`, and its message), and show the policy's states only
