@@ -203,12 +203,19 @@ def stranded_rows(
     in no context (``contexts_for`` gives none) is under the settings
     default only and is not checked.
 
-    Own models have no context index: each model's rows are scanned through
-    its default manager, kept when their ``contexts_for`` includes
-    `context` (or raises), then locked by key
+    Own models have no context index: the keys come from a scan of each
+    model's rows through its ``_default_manager`` (so a row its filter
+    hides is not checked), kept when their ``contexts_for`` includes
+    `context` (or raises); the rows are then locked by key and read again
+    through its ``_base_manager``
     (``scrud_django.models.resource.locking_by_key``, `LOCK_BATCH_SIZE` at a
-    time), and each is checked on the row as locked, its contexts read
-    again."""
+    time: the model's table alone, no joins, no ``select_related`` or
+    annotation of the default manager), and each is checked on the row as
+    locked, its contexts read again. So ``state_of`` and ``contexts_for``
+    must not rely on the default manager's annotations: the locked row has
+    none (one read raises ``AttributeError``, and the row is stranded with
+    it); a related row the default manager would join is loaded lazily, a
+    query each."""
     for model, governed in governed_models(type_uri):
         rows = model._default_manager.using(using)
         keys = [

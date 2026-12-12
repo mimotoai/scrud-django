@@ -742,3 +742,116 @@ def test_a_revision_deleted_since_the_validation_is_refused(front_end, monkeypat
         "or null; not 1."
     )
     assert adopted_of(policy) is None
+
+
+# Authorization (spec §5): drafting and adopting are granted on two types, so
+# a role may hold one without the other; a policy over ``WorkflowPolicy``
+# governs adoption as it governs any write of its type.
+
+
+def draft(client, front_end, policy, number, fields=REVISION_1):
+    """`client`'s POST of revision `number` of `policy`, `fields` its states."""
+    return client.post(
+        api_url(front_end, f"{WORKFLOW_POLICY_REVISION_SLUG}-list"),
+        json.dumps(
+            {"policy": str(policy.pk), "rbac_context": "org", "revision": number}
+            | fields
+        ),
+        content_type="application/json",
+    )
+
+
+@pytest.mark.django_db
+def test_drafter_cannot_adopt(front_end):
+    _, policy = revisioned_flow(front_end, REVISION_1)
+    drafter = logged_in(
+        user_with(
+            (
+                {
+                    "http.GET": [WORKFLOW_POLICY_REVISION_TYPE_URI],
+                    "http.POST": [WORKFLOW_POLICY_REVISION_TYPE_URI],
+                },
+                "org",
+            )
+        )
+    )
+
+    refused = put_policy(front_end, policy, drafter, adopted=1)
+
+    assert refused.status_code == 403, refused.content
+    assert adopted_of(policy) is None
+    drafted = draft(drafter, front_end, policy, 2, REVISION_2)
+    assert drafted.status_code == 201, drafted.content
+    assert Resource.objects.get(pk=policy.pk).content["last_revision"] == 2
+
+
+@pytest.mark.django_db
+def test_adopter_cannot_draft(front_end):
+    _, policy = revisioned_flow(front_end, REVISION_1)
+    adopter = logged_in(user_with(({"http.PUT": [WORKFLOW_POLICY_TYPE_URI]}, "org")))
+
+    refused = draft(adopter, front_end, policy, 2, REVISION_2)
+
+    assert refused.status_code == 403, refused.content
+    assert Resource.objects.get(pk=policy.pk).content["last_revision"] == 1
+    adopted = put_policy(front_end, policy, adopter, adopted=1)
+    assert adopted.status_code == 200, adopted.content
+    assert adopted_of(policy) == 1
+
+
+# A legacy policy whose type is ``WorkflowPolicy``: a policy in "org" is idle
+# until it adopts a revision, then live.
+POLICY_OVER_POLICIES = {
+    "resource_type": WORKFLOW_POLICY_TYPE_URI,
+    "rbac_context": "org",
+    "initial_states": {"idle": "adopted == null"},
+    "states": {"live": "adopted != null"},
+    "transitions": {"go_live": {"from": "idle", "to": "live"}},
+}
+
+
+def adopter_making(*transitions):
+    """A user who may, in "org", PUT a ``WorkflowPolicy`` making
+    `transitions` (``scrud_workflow``)."""
+    return user_with(
+        (
+            {
+                "http.PUT": {
+                    WORKFLOW_POLICY_TYPE_URI: {
+                        "condition": {
+                            "operator": "scrud_workflow",
+                            "authorized_transitions": list(transitions),
+                        }
+                    }
+                }
+            },
+            "org",
+        )
+    )
+
+
+@pytest.mark.django_db
+def test_a_policy_over_policies_governs_adoption(front_end):
+    _, policy = revisioned_flow(front_end, REVISION_1)
+    # Idle: its ``adopted`` is null, as the policy over it reads it.
+    ResourceRegistration.update(
+        content=dict(Resource.objects.get(pk=policy.pk).content, adopted=None),
+        register_type="workflow-policies",
+        slug=str(policy.pk),
+    )
+    ResourceRegistration.register(dict(POLICY_OVER_POLICIES), "workflow-policies")
+
+    refused = put_policy(
+        front_end, policy, logged_in(adopter_making("__SAME_STATE__")), adopted=1
+    )
+
+    assert refused.status_code == 400, refused.content
+    assert refused.json()["type"] == TRANSITION_INVALID
+    assert adopted_of(policy) is None
+
+    adopted = put_policy(
+        front_end, policy, logged_in(adopter_making("go_live")), adopted=1
+    )
+
+    assert adopted.status_code == 200, adopted.content
+    assert adopted_of(policy) == 1

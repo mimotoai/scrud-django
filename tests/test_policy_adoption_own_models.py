@@ -15,6 +15,7 @@ in "org" whose revisions an administrator drafts and adopts through the API."""
 import json
 
 import pytest
+from django.db import DatabaseError
 from django.test import Client
 from django.urls import get_resolver
 from django.utils.http import quote_etag
@@ -248,6 +249,31 @@ def test_a_raising_contexts_for_is_stranded_with_its_error(front_end, registry):
         entry(broken, error="LookupError"),
         entry(seven, error="TypeError"),
     ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("raising", ["state_of", "contexts_for"])
+def test_a_database_error_is_raised_not_reported(front_end, registry, raising):
+    """A ``DatabaseError`` from ``state_of`` or ``contexts_for`` is no
+    stranded row: it is raised, failing the adoption (a 500 outside the
+    tests, which propagate it), not refused as the 409 naming stranded rows;
+    the adoption changes nothing."""
+    policy = article_flow(front_end, REVISION_1)
+    article("draft")
+    article("draft", title="broken")
+
+    def broken(row):
+        if row.title == "broken":
+            raise DatabaseError("the database went away")
+        hook = article_state if raising == "state_of" else article_contexts
+        return hook(row)
+
+    governing_article(registry, **{raising: broken})
+
+    with pytest.raises(DatabaseError, match="the database went away"):
+        put_policy(front_end, policy, adopted=1)
+
+    assert adopted_of(policy) is None
 
 
 @pytest.mark.django_db
