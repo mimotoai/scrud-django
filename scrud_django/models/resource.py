@@ -70,8 +70,9 @@ def lock_for_delete(queryset, using, type_uris=None):
     When a ``WorkflowPolicy`` or ``WorkflowPolicyRevision`` resource is
     among them (`scrud_django.workflow.takes_policy_lock`), the
     ``WorkflowPolicy`` type lock
-    (`scrud_django.workflow.lock_workflow_policy_type`) is taken first, as the API's writes of a policy take it before its row: deleting
-    a policy stamps a ``ResourceRemoval`` of its type, whose foreign key
+    (`scrud_django.workflow.lock_workflow_policy_type`) is taken first, as
+    the API's writes of a policy take it before its row: deleting a policy
+    stamps a ``ResourceRemoval`` of its type, whose foreign key
     check on MySQL and MariaDB waits for that lock, and a delete holding the
     policy's row while it waited deadlocked with an API write of it."""
     from scrud_django.workflow import lock_workflow_policy_type, takes_policy_lock
@@ -465,10 +466,11 @@ def resync_contexts(pk, using, *, repair=True):
     left), else ``None`` (in step, or deleted since).
 
     A repair of a ``WorkflowPolicy`` (or ``WorkflowPolicyRevision``)
-    resource takes the ``WorkflowPolicy`` type lock first (`scrud_django.workflow.lock_workflow_policy_type`), as
-    the API's writes of a policy do: the removal stamp it may insert checks
-    its foreign key against that type's row, which on MySQL and MariaDB
-    waits for that lock while the policy's row is held."""
+    resource takes the ``WorkflowPolicy`` type lock first
+    (`scrud_django.workflow.lock_workflow_policy_type`), as the API's
+    writes of a policy do: the removal stamp it may insert checks its
+    foreign key against that type's row, which on MySQL and MariaDB waits
+    for that lock while the policy's row is held."""
     from scrud_django.workflow import lock_workflow_policy_type, takes_policy_lock
 
     with transaction.atomic(using=using):

@@ -3,7 +3,19 @@
 ## Unreleased
 
 Workflow policies with names, revisions and explicit adoption (#62). A
-policy stored today, and every edit of it, works as before.
+policy stored today is in effect as before, and edits of it that pass
+today's checks are accepted as before, with these exceptions:
+
+* a legacy policy that has revisions cannot change its `resource_type` or
+  `rbac_context` (400);
+* a legacy body missing some of `initial_states`, `states` and
+  `transitions` (none of them included, when it has no `name`, `adopted`
+  or `last_revision` either) is refused with a 400
+  `workflow-policy-invalid` naming the missing fields, where the JSON
+  Schema refused it before (a 400 `json-invalid`): the schema now requires
+  only `resource_type`;
+* see "Breaking changes" for `serialized_policy_save`, `save_checked`'s
+  `serialize` and `validate_policy_write`.
 
 ### Added
 
@@ -33,7 +45,14 @@ policy stored today, and every edit of it, works as before.
 * **`scrud_django.E021`**, an Error: a revisioned policy whose `adopted`
   names none of its own revisions in its context (stored past the API).
   **`scrud_django.E005`** also reports a stored revision whose state fields
-  do not pass the policy checks.
+  do not pass the policy checks, and a stored legacy policy lacking some of
+  `initial_states`, `states` and `transitions` (stored past the API; one
+  with none of them and none of the revisioned form's `name`, `adopted` and
+  `last_revision` included), which a write through the API needs. Such a
+  policy is in effect as stored, a missing field read as empty, as before
+  (none of them: an empty policy refusing every write of its type in its
+  context); it was not reported before, and now fails `manage.py check
+  --database` (and `migrate`'s checks) until it is fixed or deleted.
 
 ### Breaking changes
 
@@ -43,6 +62,14 @@ policy stored today, and every edit of it, works as before.
   `WorkflowPolicyRevision` writes as well as `WorkflowPolicy` ones: accept
   it and pass it on (`super().serialized_policy_save(save, db, prior=prior)`),
   or the write fails with a `TypeError`.
+* **A `serialize` callable passed to `scrud_django.core.writes.save_checked`**
+  is likewise called with `prior=` (the content `instance` had before the
+  save), and for `WorkflowPolicyRevision` saves as well as `WorkflowPolicy`
+  ones.
+* **`scrud_django.core.workflow.validate_policy_write(body, stored_pk,
+  stored)`** takes the stored content as a required third argument (`None`
+  with `stored_pk` `None` for a create): a two-argument call is a
+  `TypeError`, rather than checking a PUT as a create.
 
 ### Changed
 

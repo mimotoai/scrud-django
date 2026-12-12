@@ -79,13 +79,98 @@ v1 (spec `2026-12-11-workflow-policy-revisions-design`, "Calls to check" 8:
 adopting is the deliberate act, and the README warns); a scan or a warning
 is a possible follow-up.
 
-Test: a revisioned policy in "org" adopting a revision with transition
-`submit`, a role assigned in "org" whose `http.PUT` grant is conditioned on
-`scrud_workflow` with `authorized_transitions: ["submit"]`, and a second
-revision renaming `submit` to `send`. Adopt the second revision. It answers
+Test: a revisioned policy for the todo type (`tests://ToDo`) in "org"
+adopting a revision with transition `submit`, a role assigned in "org"
+whose `http.PUT` grant on the governed todo type (not on `WorkflowPolicy`)
+is conditioned on `scrud_workflow` with `authorized_transitions:
+["submit"]`, and a second revision renaming `submit` to `send`. Adopt the second revision. It answers
 200 today and says nothing of the grant. A fix would report the grants (in
 the response, a log record or a system check) that name a transition of
 none of the policies in effect in their contexts.
+
+<a id="server-side-revision-numbering"></a>
+## server-side-revision-numbering: a revision stored server-side does not advance its policy's last_revision
+
+A `WorkflowPolicyRevision` drafted through the API records its number as
+its policy's `last_revision` (`core.policy_revisions.record_revision`,
+under the type lock). One stored server-side
+(`ResourceRegistration.register`, `loaddata`) does not: the policy's
+`last_revision` stays where it was, so the next API draft is told to send
+the same number and is accepted, leaving two revisions of the policy with
+one number in its context. `adopted_revision` then silently picks the one
+with the lowest primary key (`revisions_of` orders by pk), for the lookup,
+the adoption check and `refuse_delete` alike, and nothing reports it.
+
+Test: draft revision 1 of a policy through the API, then
+`ResourceRegistration.register` revision 2 of it with refusing states (the
+policy's `last_revision` stays 1), then draft revision 2 through the API
+with permissive states, which answers 201. Two revisions numbered 2 exist,
+and adopting 2 applies the server-side one. A fix to consider: a Warning
+database check reporting a policy with two revisions of one number in its
+context, or with a revision numbered above its `last_revision`; or have
+`ResourceRegistration` record the number as the API does.
+
+<a id="revision-lookup-cost"></a>
+## revision-lookup-cost: every governed write loads all of a revisioned policy's revisions
+
+`workflow_policies_for` (`scrud_django/workflow.py`) answers a revisioned
+policy by its adopted revision, read through
+`core.policy_revisions.adopted_revision`, which loads every revision of the
+policy
+(`revisions_of`: full content, through a filter on the JSON
+`content__policy`, which no index covers) and picks the adopted one in
+Python. So every write of a governed type in the policy's context (and
+every `may_act`, `actionable` and `my-work` answer) scans the revision
+type's resources and reads all of the policy's revisions, a cost that grows
+with the number of revisions drafted and with every policy's revisions in
+the table.
+
+Test: draft 200 revisions of a policy, adopt the last, and count the
+queries and rows of one PUT of a governed instance
+(`CaptureQueriesContext`): the revision read returns 200 rows today. It
+should read one (filter on `content__revision` too, or index the pair, or
+keep the adopted revision's key on the policy).
+
+<a id="adoption-waits-test"></a>
+## adoption-waits-test: no test shows an instance update racing an adoption waits for it
+
+`check_adoption` (`scrud_django/core/adoption.py`) reads the instances of
+the policy's type in its context with their rows locked, so that an update
+of one committing while the adoption checks waits and is then decided under
+the revision the adoption put in effect (README, "Policy revisions and
+adoption"). The suite tests the refusal, and that an own model's rows
+are read in locking batches, but no test runs the race itself, so a change that dropped the lock (or read the
+instances without it) would go unnoticed.
+
+Test: on PostgreSQL (SQLite has one writer), with a revisioned policy
+adopting revision 1, under which a todo is in state `open`, and a revision
+2 under which an update of it from `open` is refused: start an adoption of
+2 on one connection and pause it after `stranded_resources` has locked the
+rows (a patched `check_adoption` step waiting on an event); on another
+connection PUT the todo; check that the PUT is blocked (still running after
+a short wait), let the adoption commit, and assert that the PUT then
+answers as revision 2 decides (refused), not as revision 1.
+
+<a id="my-work-policy-readability"></a>
+## my-work-policy-readability: my-work and may_act show a policy's states without asking whether the requester may read it
+
+`my-work/mine/` (`core/my_work.py`) lists, for each instance, the `states`
+it is in and its `exits` (each named by its transition and target state),
+and `may_act` / `may_act_on` / `actionable` (`core/moves.py`) answer moves
+by transition and state names. They take those names from the policy in
+effect (a legacy policy, or a revisioned policy's adopted revision) without
+asking whether the requester may GET the policy or the revision, whereas a
+workflow error shows a policy's states only to a writer who may read it
+(and, revisioned, its adopted revision). This predates revisions: it is so
+for legacy policies too.
+
+Test: a role in "acme" with `http.GET` and `http.PUT` on the todo type only
+(no grant on `WorkflowPolicy` or `WorkflowPolicyRevision`), a policy for
+the todo type in "acme" whose state names say something (`awaiting_legal`),
+and a todo of the user's in it. GET `my-work/mine/`: its row names
+`awaiting_legal` today. Decide whether names a requester may not read
+should be withheld (as workflow errors withhold them), or whether state and
+transition names are not policy content, and document the decision.
 
 <a id="family-describe-links"></a>
 ## family-describe-links: describe-mode hypermedia documents of family routes name no schema or context links

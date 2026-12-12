@@ -2719,7 +2719,7 @@ revision is a `http.PUT` of the policy and changes, at once, what every
 `scrud_workflow` grant in the context allows, with no right on the governed
 type; and whoever may POST or DELETE a
 `http://api.openteams.com/json-ld/WorkflowPolicyRevision` in a context
-writes the states the next adoption there may put in effect. Treat those
+decides which states the next adoption there may put in effect. Treat those
 grants as administrative too.
 
 A policy's state conditions must be mutually exclusive: content is in the
@@ -2765,9 +2765,19 @@ A `WorkflowPolicy` is in one of two forms, told apart by its content:
   `initial_states`, `states` and `transitions` (all three; a body with only
   some of them is refused) and, optionally, `restrict_update` and a `name`.
   An edit takes effect at once, as it always has.
-- **Revisioned**: none of those three. Its states live in immutable
-  `WorkflowPolicyRevision` resources, and nothing changes what is in effect
-  but an explicit adoption.
+- **Revisioned**: none of those three, and at least one of `name`,
+  `adopted` and `last_revision` (in practice a `name`, which it needs). Its
+  states live in immutable `WorkflowPolicyRevision` resources, and nothing
+  changes what is in effect but an explicit adoption.
+
+Content with neither form's fields (`{"resource_type": ..., "rbac_context":
+...}` alone, or stored content that is not an object) is the legacy form:
+a POST or PUT of it is refused for its missing state fields (400), and one
+stored past the API (`ResourceRegistration`, `loaddata`) is in effect as an
+empty policy in which no content is in a state, refusing every write of its
+type in its context, as it always was; `manage.py check --database default`
+reports it (`scrud_django.E005`, as it does a legacy policy lacking some of
+the three).
 
 ```json
 {
@@ -2950,6 +2960,20 @@ policy only in a context that holds revisioned policies alone, or write
 conditions that cover the legacy form too (an `idle` of
 `adopted == null || initial_states != null` holds for a legacy policy:
 a missing property fails its side of `||` only).
+
+Drafting a revision also writes its policy, server-side: it records the
+revision's number as the policy's `last_revision`
+(`ResourceRegistration.update_locked`, under the type lock). That write is
+authorized by the draft's own grant (`http.POST` on
+`WorkflowPolicyRevision`) alone: a policy over `WorkflowPolicy`, as above,
+does not decide it. Where the policy's new content is in no state of it, or
+the write is no transition it allows (a `restrict_update` of `["live"]`
+above, for a live policy), the write is still made and only logged, at
+WARNING on the `scrud_django.workflow` logger, as any save that skipped
+the workflow check is. And it is a policy update to everything downstream:
+the outbox (when `WorkflowPolicy` is in `SCRUD_OUTBOX["TYPES"]`) records an
+update event for it, and `scrud_post_save` is sent for it, beside the
+revision's own create.
 
 Adopting a revision re-points everything that names a transition, as
 editing a legacy policy does: every `scrud_workflow` grant in the context
