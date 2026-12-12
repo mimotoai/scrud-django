@@ -70,6 +70,10 @@ from scrud_django.core.bodies import check_body
 from scrud_django.core.decisions import WorkflowDecision, applying
 from scrud_django.core.errors import precondition_answer
 from scrud_django.core.facts import record_write, write_scope
+from scrud_django.core.policy_revisions import (
+    record_revision,
+    validate_revision_write,
+)
 from scrud_django.core.requirements import (
     Requirement,
     asks_grants_itself,
@@ -103,10 +107,12 @@ from scrud_django.exceptions import (
     ResourceInUseError,
 )
 from scrud_django.models import Resource, ResourceType
-from scrud_django.registration import ResourceRegistration, type_locked
+from scrud_django.registration import ResourceRegistration, type_locked, write_db
 from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     lock_workflow_policy_type,
+    takes_policy_lock,
 )
 
 # The logger keeps its historical name: operators' log filters match it.
@@ -431,7 +437,10 @@ def validate_write(
     400), as DRF's serializer refuses it. Then, in the order DRF's serializer validators
     check it:
     its JSON Schema (`validate_schema`), then, for a ``WorkflowPolicy``, the
-    policy's own checks (`validate_policy_write`), then the workflow check
+    policy's own checks (`validate_policy_write`), for a
+    ``WorkflowPolicyRevision`` the revision's
+    (`scrud_django.core.policy_revisions.validate_revision_write`: every
+    update is refused), then the workflow check
     (`scrud_django.core.workflow.workflow_check`, given `stored`'s content
     as its ``prior``, `prior_of`, and `narrow` and `readable` as they are).
     Returns the workflow check's `WorkflowDecision` (the transition it
@@ -535,6 +544,8 @@ def validate_write(
     validate_schema(resource_type, body)
     if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
         validate_policy_write(body, stored.pk if stored is not None else None)
+    elif resource_type.type_uri == WORKFLOW_POLICY_REVISION_TYPE_URI:
+        validate_revision_write(body, stored, write_db())
     write: Create | Update
     if stored is None:
         write = Create(proposed=body)
@@ -654,18 +665,23 @@ def check_every_context_of_policy(
 
 
 def serialized_policy_save(save, using: str, *, lock=None):
-    """`save` for a ``WorkflowPolicy``: inside the write's transaction on
-    `using`, take the ``WorkflowPolicy`` type lock (`lock`, by default
-    `lock_workflow_policy_type`), save, and re-check that the saved policy
-    is the only one for its type in its contexts (`check_policy_is_unique`,
-    400 and rolled back otherwise). The validation's check ran before the
-    lock; a concurrent write of the same type and context committed since is
-    seen here."""
+    """`save` for a ``WorkflowPolicy`` or a ``WorkflowPolicyRevision``
+    (`takes_policy_lock`): inside the write's transaction on `using`, take
+    the ``WorkflowPolicy`` type lock (`lock`, by default
+    `lock_workflow_policy_type`), save, and re-check what the validation
+    checked before the lock, 400 and rolled back if a concurrent write
+    committed since changed it: that a saved policy is the only one for its
+    type in its contexts (`check_policy_is_unique`), that a saved revision's
+    number is its policy's next, which it then records on the policy
+    (`scrud_django.core.policy_revisions.record_revision`)."""
 
     def locked_save():
         (lock or lock_workflow_policy_type)(using)
         saved = save()
-        check_policy_is_unique(saved.content, saved.pk)
+        if saved.resource_type.type_uri == WORKFLOW_POLICY_REVISION_TYPE_URI:
+            record_revision(saved, using)
+        else:
+            check_policy_is_unique(saved.content, saved.pk)
         return saved
 
     return locked_save
@@ -723,8 +739,8 @@ def save_checked(
     saved resource as read back, through `queryset` (by default
     `resource_type`'s resources).
 
-    A ``WorkflowPolicy``'s save is serialised (`serialize`, by default
-    `serialized_policy_save`). The type's ``around_save`` hook
+    A ``WorkflowPolicy``'s or ``WorkflowPolicyRevision``'s save is serialised
+    (`serialize`, by default `serialized_policy_save`). The type's ``around_save`` hook
     (`write_hooks`), if any, wraps `save`, inside the transaction. Its
     ``after_write``, if any, runs in the same transaction once the saved
     resource passed its check (and the workflow check's mark is consumed),
@@ -811,7 +827,7 @@ def save_checked(
             recheck=recheck_saved,
             queryset=queryset,
         )
-        if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
+        if takes_policy_lock(resource_type.type_uri):
             run = (serialize or serialized_policy_save)(run, using)
         after_write = write_hooks(resource_type).after_write
         # The request's user acts for every save of the write: the one

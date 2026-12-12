@@ -11,6 +11,7 @@ from scoped_rbac.permissions import drf_error
 
 from scrud_django.core import workflow as core_workflow
 from scrud_django.core.decisions import context_transition
+from scrud_django.core.policy_revisions import validate_revision_write
 from scrud_django.core.workflow import (  # noqa: F401  (moved; re-exported)
     NULL_CONTENT,
     NULL_STORED_CONTENT,
@@ -51,7 +52,9 @@ from scrud_django.mixins.resource_mixin import (  # noqa: F401  (re-exported)
     rbac_contexts_of,
 )
 from scrud_django.models import ResourceType  # noqa: F401  (re-exported)
+from scrud_django.registration import write_db
 from scrud_django.workflow import (  # noqa: F401  (re-exported)
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
     default_workflow_policy_for,
@@ -119,6 +122,10 @@ class WorkflowValidator:
     is a 400 and is not stored. Policies stored before those checks existed
     (or server-side) are not rechecked on write; the database system check
     reports those that fail them (``scrud_django.E005``).
+
+    A ``WorkflowPolicyRevision`` is checked as it is drafted
+    (`validate_revision`): its policy, context, state fields and number; an
+    update of one is a 400.
     """
 
     requires_context = True
@@ -129,6 +136,8 @@ class WorkflowValidator:
         data = self.body_of(data, context)
         if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
             self.validate_policy(data, instance)
+        elif resource_type.type_uri == WORKFLOW_POLICY_REVISION_TYPE_URI:
+            self.validate_revision(data, instance)
         request = context.context.get("request")
         if instance is None:
             write = core_workflow.Create(proposed=data)
@@ -238,6 +247,12 @@ class WorkflowValidator:
         core_workflow.validate_policy_write(
             data, instance.pk if instance is not None else None
         )
+
+    def validate_revision(self, data, instance):
+        """`scrud_django.core.policy_revisions.validate_revision_write` of
+        the ``WorkflowPolicyRevision`` write `data` replacing `instance`
+        (``None`` for a create), read on `write_db`."""
+        validate_revision_write(data, instance, write_db())
 
     def transition_for(self, workflow_policy, data, instance, entering=False):
         """`scrud_django.core.decisions.context_transition` of `data` from

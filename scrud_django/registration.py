@@ -44,6 +44,7 @@ from scrud_django.workflow import (
     WORKFLOW_POLICY_TYPE_HELD,
     WORKFLOW_POLICY_TYPE_URI,
     lock_workflow_policy_type,
+    takes_policy_lock,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,8 +65,9 @@ def write_db(instance=None):
 
 
 def lock_if_workflow_policy(resource_type, using):
-    """When `resource_type` is ``WorkflowPolicy``, take
-    `lock_workflow_policy_type` on database `using`. Call it first inside the
+    """When `resource_type` is ``WorkflowPolicy`` or ``WorkflowPolicyRevision``
+    (`takes_policy_lock`), take `lock_workflow_policy_type` on database
+    `using`. Call it first inside the
     write's transaction on that same database (``transaction.atomic(using=
     write_db())``; ``select_for_update`` outside a transaction is an error on
     PostgreSQL). `ResourceRegistration`'s writes, and so the API's, then lock
@@ -91,7 +93,7 @@ def lock_if_workflow_policy(resource_type, using):
 
     A plain ``save()`` or ``delete()`` without a row lock of its own needs
     nothing: it takes this lock before the row."""
-    if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
+    if takes_policy_lock(resource_type.type_uri):
         lock_workflow_policy_type(using)
 
 
@@ -109,12 +111,13 @@ def type_locked(resource_type, using):
     for it, holding nothing it waits for, and ``FOR NO KEY UPDATE`` does not
     block PostgreSQL's (``FOR KEY SHARE``).
 
-    For ``WorkflowPolicy`` it is `lock_workflow_policy_type` (the same rows,
-    taken in the same order its writes take them), which then is not taken
-    again while the block runs."""
+    For ``WorkflowPolicy`` and ``WorkflowPolicyRevision``
+    (`takes_policy_lock`) it is `lock_workflow_policy_type` (the same rows,
+    taken in the same order their writes take them), which then is not
+    taken again while the block runs."""
     from django.db import connections
 
-    if resource_type.type_uri != WORKFLOW_POLICY_TYPE_URI:
+    if not takes_policy_lock(resource_type.type_uri):
         no_key = connections[using].features.has_select_for_no_key_update
         list(
             ResourceType.objects.using(using)

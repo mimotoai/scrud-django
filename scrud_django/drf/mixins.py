@@ -1506,12 +1506,14 @@ class ResourceViewMixin(
             raise drf_error(exc, request) from exc
 
     def serialized_policy_save(self, save, db):
-        """`save` for a ``WorkflowPolicy``: inside the write's transaction,
-        take `lock_workflow_policy_type`, save, and re-check that the saved
-        policy is the only one for its type in its contexts
-        (`check_policy_is_unique`, 400 and rolled back otherwise). The
-        validator's check ran before the lock; a concurrent write of the same
-        type and context committed since is seen here."""
+        """`save` for a ``WorkflowPolicy`` or a ``WorkflowPolicyRevision``:
+        inside the write's transaction, take `lock_workflow_policy_type`,
+        save, and re-check what the validator checked before the lock
+        (`scrud_django.core.writes.serialized_policy_save`: a policy the only
+        one for its type in its contexts, `check_policy_is_unique`; a
+        revision's number its policy's next, recorded on the policy), 400
+        and rolled back otherwise: a concurrent write committed since is
+        seen here."""
 
         return core_writes.serialized_policy_save(
             save, db, lock=lock_workflow_policy_type

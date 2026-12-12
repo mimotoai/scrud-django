@@ -648,11 +648,21 @@ STORED_POLICY_CACHE = CompiledPolicyCache()
 WORKFLOW_POLICY_TYPE_HELD = "_scrud_workflow_policy_type_held"
 
 
+def takes_policy_lock(type_uri):
+    """Whether a write of a resource of the type `type_uri` takes
+    `lock_workflow_policy_type`: a ``WorkflowPolicy``'s does, and a
+    ``WorkflowPolicyRevision``'s, so that a revision's numbering (and, with
+    it, a policy's adoption and deletion) is serialized with the policy
+    writes."""
+    return type_uri in (WORKFLOW_POLICY_TYPE_URI, WORKFLOW_POLICY_REVISION_TYPE_URI)
+
+
 def lock_workflow_policy_type(using):
     """Lock the ``WorkflowPolicy`` resource type's rows (``select_for_update``)
     on database `using`, inside the caller's transaction: ``WorkflowPolicy``
-    writes take it before they re-check uniqueness, so they run one at a
-    time. Where the database has it (PostgreSQL), the lock is ``FOR NO KEY
+    writes take it before they re-check uniqueness, and
+    ``WorkflowPolicyRevision`` writes before they re-check their number
+    (`takes_policy_lock`), so they run one at a time. Where the database has it (PostgreSQL), the lock is ``FOR NO KEY
     UPDATE``: it still excludes the next policy writer, but not the foreign
     key check (``FOR KEY SHARE``) of a ``ResourceRemoval`` row a concurrent
     delete of a policy inserts, which ``FOR UPDATE`` blocked into a

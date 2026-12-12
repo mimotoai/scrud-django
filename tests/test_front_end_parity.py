@@ -4404,16 +4404,20 @@ def test_my_work_answers_alike(case, status, my_work_family):
 REVISION_PATH = "{mount}workflow-policy-revisions/"
 
 
+REVISION = {
+    "policy": "note",
+    "revision": 1,
+    "initial_states": {"draft": "true"},
+    "states": {},
+    "transitions": {},
+}
+
+
 def _stored_revision(client):
+    # Stored server-side, which skips the write's checks: "note" is no
+    # policy's key.
     revision = registration.ResourceRegistration.register(
-        {
-            "policy": "note",
-            "revision": 1,
-            "initial_states": {"draft": "true"},
-            "states": {},
-            "transitions": {},
-        },
-        "workflow-policy-revisions",
+        dict(REVISION), "workflow-policy-revisions"
     )
     _user(client, superuser=True)
     return {"item": revision.pk}
@@ -4437,4 +4441,36 @@ def test_policy_revision_routes_answer_alike(case):
     drf, ninja = parity(case)
 
     assert drf.status == 200, drf
+    assert drf == ninja
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "revisions-put-same",
+            "PUT",
+            REVISION_PATH + "{item}/",
+            _stored_revision,
+            body=REVISION,
+            headers=_etag("item"),
+        ),
+        Case(
+            "revisions-put-changed",
+            "PUT",
+            REVISION_PATH + "{item}/",
+            _stored_revision,
+            body=dict(REVISION, states={"done": "true"}),
+            headers=_etag("item"),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_policy_revision_put_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 400, drf
+    assert json.loads(drf.body)["detail"] == (
+        "a WorkflowPolicyRevision cannot be changed; draft a new revision"
+    ), drf
     assert drf == ninja
