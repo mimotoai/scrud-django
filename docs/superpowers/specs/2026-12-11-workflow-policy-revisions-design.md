@@ -107,9 +107,10 @@ context) stays its own issue.
   conditions (`changed(stored, proposed, ['adopted'])`) or a policy over
   `WorkflowPolicy`; a grant without them gives both. Not chosen.
 - **B. Revisions as their own resources (chosen by the owner).** A new
-  built-in type `WorkflowPolicyRevision`, POST-only; the policy names the
+  built-in type `WorkflowPolicyRevision`, immutable; the policy names the
   adopted one; adopting is a PUT of the policy. Plain per-type grants separate
-  the two acts. Costs a new type, its routes, and delete and context rules.
+  the two acts. Costs a new type and its delete and context rules; the owner
+  then chose to serve it as a plain built-in with no endpoint of its own.
 - **C. `TypeDefinition`-style** (top-level states are the draft; the adopted
   revision read back from django-reversion history). Rejected: enforcement
   would depend on prunable audit history, and the policy one reads would not
@@ -162,7 +163,13 @@ today. `name` is allowed and optional.
 
 IRI `http://api.openteams.com/json-ld/WorkflowPolicyRevision`, slug
 `workflow-policy-revisions`, its own JSON Schema and JSON-LD context beside
-`WorkflowPolicy`'s, served wherever `WorkflowPolicy` is (ninja and DRF).
+`WorkflowPolicy`'s. It is a **plain built-in type, like `WorkflowPolicy`**
+**(owner, 2026-12-11)**: one more entry in `registration._BUILT_INS`, served
+by the ordinary built-in routes on ninja and DRF with no endpoint of its own
+and no write hooks. Its rules live in the core beside `WorkflowPolicy`'s:
+validation in `core.writes.validate_write` (beside `validate_policy_write`),
+the delete refusal in `core.writes.destroy`, and the locked re-check in
+`core.writes.serialized_policy_save`.
 
 ```json
 {
@@ -176,8 +183,10 @@ IRI `http://api.openteams.com/json-ld/WorkflowPolicyRevision`, slug
 }
 ```
 
-- **Methods**: GET, HEAD, POST, DELETE. A PUT is refused 405
-  (`TypeOptions.methods`): a revision is immutable once written.
+- **Immutable**: the item route serves PUT like any built-in's, and the
+  core refuses every PUT of a revision (400, `workflow-policy-invalid`,
+  "a WorkflowPolicyRevision cannot be changed; draft a new revision").
+  *(owner: no special endpoint, so 400 rather than 405)*
 - **POST** (in the write's transaction, under `lock_workflow_policy_type`, so
   numbering and adoption are serialized with policy writes):
   - `policy` must name a stored `WorkflowPolicy` (legacy or revisioned); 400
@@ -191,12 +200,16 @@ IRI `http://api.openteams.com/json-ld/WorkflowPolicyRevision`, slug
     state pair, reserved names, `restrict_update`), 400
     `workflow-policy-invalid` with the reason, exactly as a legacy policy's
     write is checked today.
-  - `revision` is assigned by the server: the next number for that policy,
-    starting at 1. **A number is never reused**, even after a delete (the
-    builder picks how: a server-owned counter on the policy that a PUT may not
-    change, or the highest ever assigned recorded elsewhere). A client value
-    that disagrees is refused (400) rather than silently replaced, as the
-    builder documents.
+  - `revision` is **sent by the client** and must be the policy's next
+    number, its `last_revision + 1` (absent `last_revision` counts as 0), so
+    the first is 1; anything else, or none, is refused (400 naming the
+    expected number). *(owner: a built-in has no hook to fill it in.)* The
+    policy's `last_revision` is a server-owned integer: the revision POST
+    sets it, on the policy row, in the same locked save, and a policy PUT
+    that omits it keeps the stored value while one that disagrees is refused
+    (400). So **a number is never reused**, even after a delete, and of two
+    drafts racing for one number the second is refused under the lock, as
+    optimistic concurrency would.
   - Drafting has no effect on any write.
 - **DELETE**: refused (409, `workflow-policy-revision-in-use`) while the
   policy adopts it; otherwise allowed. *(my call: drafts made in error can be
@@ -215,9 +228,11 @@ the revision type's grants.)*
 ### 3. Adoption and the stranded-instance check
 
 An **adoption** is any write of a revisioned policy that changes what is in
-effect for its type in its context:
+effect for its type in its context. It is always a PUT: a revision points
+at a stored policy, so no revision can exist for a policy being created,
+and a POST of a revisioned policy with a non-null `adopted` is refused
+(400). The adoptions:
 
-- a POST of a revisioned policy with `adopted` set;
 - a PUT that changes `adopted` (to another revision, earlier or later; or to
   `null`, which puts the settings default, if any, in effect);
 - the converting PUT of section 1.
@@ -396,7 +411,8 @@ policies is opened and linked from the README's "not yet" notes.
   `state_of` as stranded, and skips rows in another context.
 - Hidden errors: a writer who may GET the policy but not the adopted revision
   sees the error hidden.
-- Refusals: each 400 in sections 1–2; a PUT of a revision (405); deleting an
+- Refusals: each 400 in sections 1–2; a PUT of a revision (400); a draft
+  whose `revision` is not the next number (400, naming it); deleting an
   adopted revision and a policy with revisions (409); the stranded refusal
   with instances in no state and in several, its `count`, the cap, and
   that nothing changed; un-adopting to a default that would strand, and to
@@ -440,11 +456,9 @@ policies is opened and linked from the README's "not yet" notes.
 
 - The JSON Schemas and JSON-LD contexts of `WorkflowPolicyRevision` and the
   two-form `WorkflowPolicy`.
-- How revision numbers are kept from reuse (section 2).
 - Whether the lookup reads the adopted revision by join or by a second query.
-- Where the code lives (`core`, per CLAUDE.md; hooks in `TypeOptions` for the
-  revision type, as `TypeDefinition`'s are), and how the revision type is
-  registered beside the built-in `WorkflowPolicy`.
+- Where the code lives (`core`, per CLAUDE.md, beside `WorkflowPolicy`'s
+  rules).
 - The cap on `stranded` (proposed 100) and the error class names.
 - Task order, provided the lookup change (section 4) lands with adoption, not
   after.

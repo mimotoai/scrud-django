@@ -7,8 +7,9 @@ built-in `WorkflowPolicyRevision` type); a revision takes effect only when a
 PUT of the policy adopts it, refused (409) if any governed instance would be
 in no state or several under it.
 
-**Architecture:** Revisions are ordinary resources with write hooks
-(`TypeOptions`, as `TypeDefinition`'s are), POST-only. A policy in the new
+**Architecture:** Revisions are a plain built-in type like `WorkflowPolicy`
+(no endpoint or hooks of their own); their rules live in the core beside
+`WorkflowPolicy`'s, and they are immutable. A policy in the new
 "revisioned form" carries `name`, `adopted` and a server-owned
 `last_revision` instead of state fields. `workflow_policies_for` — the one
 lookup the write check, `core.decisions`, `core.moves` and `core.my_work`
@@ -73,18 +74,17 @@ safetydance.
 
 ---
 
-### Task 1: Serve the `WorkflowPolicyRevision` type (routes, documents, methods)
+### Task 1: Serve `WorkflowPolicyRevision` as a plain built-in type
 
 **Files:**
 - Create: `scrud_django/static/WorkflowPolicyRevision-schema.json`,
   `scrud_django/static/WorkflowPolicyRevision-ld.json`
-- Create: `scrud_django/policy_revisions.py` (public: the type's spec)
-- Create: `scrud_django/core/policy_revisions.py` (hooks; stubs in this task)
-- Create: `scrud_django/drf/policy_revisions.py` (DRF viewset and URLs)
-- Modify: `scrud_django/workflow.py` (constants), `scrud_django/ninja/api.py:457-462`
-  (serve the spec in every API), `scrud_django/drf/urls.py` (include the
-  routes before `family_urls()`), `scrud_django/drf/families.py` (extract the
-  served-methods logic into a mixin both viewsets use)
+- Modify: `scrud_django/workflow.py` (constants),
+  `scrud_django/registration.py:1129-1145` (a `_WORKFLOW_POLICY_REVISION_TYPE`
+  beside `_WORKFLOW_POLICY_TYPE`), `:1176-1185` (its
+  `workflow_policy_revision_resource_type(force=False)`, as
+  `workflow_policy_resource_type`), `:1273-1300` (its `_BuiltIn` in
+  `_BUILT_INS`, media type `None`)
 - Test: `tests/test_policy_revisions.py`, `tests/test_front_end_parity.py`
 
 **Interfaces:**
@@ -92,82 +92,87 @@ safetydance.
   `WORKFLOW_POLICY_REVISION_TYPE_URI = "http://api.openteams.com/json-ld/WorkflowPolicyRevision"`,
   `WORKFLOW_POLICY_REVISION_SLUG = "workflow-policy-revisions"`,
   `STATE_FIELDS = ("initial_states", "states", "transitions", "restrict_update")`.
-- Produces `scrud_django.policy_revisions.policy_revision_type_spec() -> TypeSpec`
-  (`json_resource_type_spec`, revision `"1"`,
-  `TypeOptions(methods=frozenset({"GET","HEAD","POST","DELETE"}),
-  prepare_write=..., after_write=..., before_destroy=..., ui_authorization="core")`),
-  built afresh per call like `families.family_type_specs`.
-- Produces in `scrud_django.core.policy_revisions` the hook signatures (bodies
-  in Task 2–3): `prepare_revision_write(request, resource_type, body, *, instance, using) -> Mapping`,
-  `after_revision_write(request, resource_type, saved, *, created, using) -> None`,
-  `before_revision_destroy(request, resource_type, instance, *, using) -> None`.
-- Produces `scrud_django.drf.served_methods.ServedMethodsMixin` (moved out of
-  `FamilyResourceViewSet`: `is_item_route`, `serves`, `check_permissions`,
-  `refuse_unserved`, `finalize_response`), and
-  `scrud_django.drf.policy_revisions.policy_revision_resource_type_urls() -> list`.
+- Produces `scrud_django.registration.workflow_policy_revision_resource_type(force=False) -> ResourceType`.
+- No new endpoint code: `built_in_type_specs()` (ninja's `api()`) and
+  `built_in_resource_type_urls()` (DRF) serve it from `_BUILT_INS`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/test_policy_revisions.py`,
   using the `front_end` fixture and a superuser client:
-  - `test_revision_routes_are_served`: `GET` the list at the slug
+  - `test_revision_routes_are_served`: `GET` the list at
     `workflow-policy-revisions` answers 200 with an empty list on both front
-    ends; the services catalog lists the type IRI.
-  - `test_a_revision_cannot_be_put`: a `PUT` to
-    `workflow-policy-revisions/<pk>/` answers 405 with
-    `Allow` not containing `PUT`, identically on both front ends.
-  - A parity case in `tests/test_front_end_parity.py` replaying a POST, GET
-    and the refused PUT.
+    ends; the services catalog lists the type IRI; its schema `Link` resolves.
+  - A parity case in `tests/test_front_end_parity.py` replaying a GET of the
+    list and of a revision stored with `ResourceRegistration`.
 - [ ] **Step 2: Run them, expect FAIL** —
   `uv run pytest tests/test_policy_revisions.py -q` (no such route).
 - [ ] **Step 3: Implement.** The schema: draft-04 like
   `WorkflowPolicy-schema.json`, properties `rbac_context` (string), `policy`
-  (string, the policy's key), `revision` (integer, server-assigned), and the
-  four state fields reusing that file's definitions (copy them; `$ref`s must
-  stay inside the document); required `policy`, `initial_states`, `states`,
+  (string, the policy's key), `revision` (integer), and the four state
+  fields reusing that file's definitions (copied; `$ref`s stay inside the
+  document); required `policy`, `revision`, `initial_states`, `states`,
   `transitions`; `additionalProperties: false`. The ld context mirrors
-  `WorkflowPolicy-ld.json`. ninja: add `policy_revision_type_spec()` beside
-  `*built_in_type_specs()` (served whatever `families` is). DRF: a
-  `WorkflowPolicyRevisionViewSet(ServedMethodsMixin, UIContentValidationMixin, ResourceViewSet)`
-  with `prepare_write = staticmethod(prepare_revision_write)`, registered as
-  `family_resource_type_urls` registers its viewsets; `FamilyResourceViewSet`
-  keeps its behaviour through the mixin (its tests must pass unchanged).
-  Hook stubs return `body` / do nothing.
-- [ ] **Step 4: Run** `uv run pytest tests/test_policy_revisions.py tests/test_front_end_parity.py tests/test_family_router_drf.py tests/test_family_router.py -q` — PASS.
-- [ ] **Step 5: Commit** — `feat(workflow): serve the WorkflowPolicyRevision type (#62)`.
+  `WorkflowPolicy-ld.json`. Check the tests that enumerate built-ins
+  (`grep -rn "_BUILT_INS\|built_in_type_specs\|indexing-policies" tests`)
+  and add the new slug where they list every built-in.
+- [ ] **Step 4: Run** `uv run pytest tests/test_policy_revisions.py tests/test_front_end_parity.py tests/test_type_registration.py tests/test_default_urls.py -q` — PASS.
+- [ ] **Step 5: Commit** — `feat(workflow): serve the WorkflowPolicyRevision built-in type (#62)`.
 
-### Task 2: Draft a revision — validation, numbering, the policy lock
+### Task 2: Draft a revision — validation, numbering, immutability, the lock
 
 **Files:**
-- Modify: `scrud_django/core/policy_revisions.py`,
-  `scrud_django/workflow.py` (`takes_policy_lock`),
-  `scrud_django/registration.py:64-130` (`lock_if_workflow_policy`,
-  `type_locked`), `scrud_django/models/resource.py:90` (delete lock),
-  `scrud_django/core/writes.py:814` (serialize revision saves under the lock)
+- Create: `scrud_django/core/policy_revisions.py`
+- Modify: `scrud_django/core/writes.py:536-537` (`validate_write` calls
+  `validate_revision_write` for the revision type),
+  `scrud_django/drf/validators.py:117-131,234-240` (DRF's
+  `WorkflowValidator` calls it too, as it calls `validate_policy`),
+  `scrud_django/core/writes.py:639-671,814` and
+  `scrud_django/drf/mixins.py:1495-1520` (revision saves serialized under the
+  policy type lock, with the locked re-check), `scrud_django/workflow.py`
+  (`takes_policy_lock`), `scrud_django/registration.py:64-130`
+  (`lock_if_workflow_policy`, `type_locked`),
+  `scrud_django/models/resource.py:90` (delete lock)
 - Test: `tests/test_policy_revisions.py`
 
 **Interfaces:**
-- Consumes Task 1's constants and hooks.
+- Consumes Task 1's constants.
 - Produces `scrud_django.workflow.takes_policy_lock(type_uri: str) -> bool`
   (true for `WorkflowPolicy` and `WorkflowPolicyRevision`); every place that
   today compares against `WORKFLOW_POLICY_TYPE_URI` *to decide whether to take
   `lock_workflow_policy_type`* calls it instead.
-- Produces `policy_of_revision(body: Mapping, using) -> Resource` (the stored
-  policy the body's `policy` names; `WorkflowPolicyInvalidError` naming
-  `policy` otherwise) and
-  `revisions_of(policy_pk: int, using) -> list[Resource]` (by pk order) in
-  `scrud_django.core.policy_revisions`.
-- Produces the policy's server-owned `last_revision` (int): set by
-  `after_revision_write` on the policy row in the write's transaction, via
-  `Resource.save()` on the row locked `select_for_update` (after the type
-  lock, never before it), so its ETag, `modified_at` and reversion history
-  change as for any write.
+- Produces in `scrud_django.core.policy_revisions`:
+  - `validate_revision_write(body: Mapping, stored: Resource | None, using: str) -> None`:
+    refuses (`WorkflowPolicyInvalidError`) any PUT (`stored` given), then a
+    POST whose `policy`, `rbac_context`, state fields or `revision` are
+    wrong. Pure: it never changes `body`.
+  - `policy_of_revision(body: Mapping, using: str) -> Resource` (the stored
+    policy the body's `policy` names, else `WorkflowPolicyInvalidError`
+    naming `policy`).
+  - `next_revision(policy: Resource) -> int` (`last_revision + 1`, absent 0).
+  - `revisions_of(policy_pk: int, using: str) -> list[Resource]` (pk order).
+  - `record_revision(saved: Resource, using: str) -> None`: in the locked
+    save, re-check that `saved.content["revision"] == next_revision(policy)`
+    on the policy row locked `select_for_update` (after the type lock), then
+    set the policy's `last_revision` to it through `Resource.save()`, so its
+    ETag, `modified_at` and reversion history change as for any write.
+    Raises `WorkflowPolicyInvalidError` (rolled back) when a concurrent draft
+    took the number.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `test_draft_numbers_from_one`: POST two revisions of one policy; their
-    `revision` is `1` then `2`; the policy's `last_revision` is `2`.
-  - `test_numbers_are_never_reused`: POST 1, 2, DELETE 2, POST → `3`.
-  - `test_a_client_revision_that_disagrees_is_refused`: body `revision: 7`
-    on the first draft → 400 `workflow-policy-invalid` naming `revision`;
-    `revision: 1` is accepted.
+  - `test_draft_numbers_from_one`: POST revision `1` then `2` of one policy →
+    201 each; the policy's `last_revision` is `2`.
+  - `test_the_number_must_be_the_next`: a first draft with `revision` `2`,
+    `0` or absent → 400 `workflow-policy-invalid` whose detail names the
+    expected `1`; both front ends.
+  - `test_numbers_are_never_reused`: POST 1, 2, DELETE 2; a POST with `2` →
+    400 naming `3`; with `3` → 201.
+  - `test_a_racing_draft_is_refused_under_the_lock`: as
+    `tests/test_policy_duplicates.py::test_a_racing_duplicate_is_refused_under_the_lock`
+    does, with validation patched out so two drafts carry `1`: the second
+    is 400 and only one revision exists.
+  - `test_a_revision_cannot_be_put`: any PUT of a stored revision (changed
+    or identical) → 400 `workflow-policy-invalid` with
+    "a WorkflowPolicyRevision cannot be changed; draft a new revision";
+    both front ends, plus a parity case.
   - `test_policy_must_be_a_stored_policy` (Review Focus 4): `policy` absent,
     `"abc"`, `"999999"`, and the key of a non-policy resource → 400 naming
     `policy` on both front ends.
@@ -175,22 +180,19 @@ safetydance.
     `rbac_context: "other"` or absent → 400 naming `rbac_context`.
   - `test_invalid_states_are_refused_as_a_policy_is`: an undefined state in a
     transition, a reserved transition name, a condition that does not compile
-    → 400 with the same message `validate_policy_write` gives today.
+    → 400 with the message `validate_policy_write` gives today.
   - `test_drafting_changes_no_write`: with a legacy policy in effect, a PUT
     of a governed resource is decided the same before and after drafting a
     revision that would refuse it.
   - `test_revision_writes_take_the_policy_type_lock`: wrap
-    `lock_workflow_policy_type` (as `tests/test_policy_duplicates.py` does)
-    and assert a revision POST and DELETE each call it once.
+    `lock_workflow_policy_type` and assert a revision POST and DELETE each
+    call it once.
 - [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement** `prepare_revision_write` (policy lookup,
-  context equality — absent means `""` — construct
-  `WorkflowPolicy({field: body[field] for field in STATE_FIELDS if field in body})`
-  and map `ImproperlyConfigured` to `WorkflowPolicyInvalidError`, assign
-  `revision = policy.last_revision + 1` (absent counts as 0) and store it in
-  `hook_state(request)` for `after_revision_write`), `after_revision_write`
-  (update `last_revision`), `takes_policy_lock` and its call sites. A PUT
-  never reaches the hooks (Task 1's 405).
+- [ ] **Step 3: Implement.** State fields are checked by constructing
+  `WorkflowPolicy({f: body[f] for f in STATE_FIELDS if f in body})`, mapping
+  `ImproperlyConfigured` to `WorkflowPolicyInvalidError`. A revision's
+  `rbac_context` absent means `""`. Server-side `ResourceRegistration`
+  writes skip validation, as they do for policies.
 - [ ] **Step 4: Run** `uv run pytest tests/test_policy_revisions.py tests/test_policy_duplicates.py tests/test_delete_locking.py -q` — PASS.
 - [ ] **Step 5: Commit** — `feat(workflow): draft numbered, immutable policy revisions (#62)`.
 
@@ -202,8 +204,10 @@ safetydance.
   stored content), `scrud_django/core/writes.py:537` and the DRF validator's
   call (`scrud_django/drf/validators.py`) to pass it,
   `scrud_django/core/writes.py:1048-1095` (`destroy`: refuse a policy with
-  revisions), `scrud_django/core/policy_revisions.py`
-  (`before_revision_destroy`), `scrud_django/exceptions.py`
+  revisions and an adopted revision, as `validate_write` special-cases
+  `WorkflowPolicy`), `scrud_django/core/policy_revisions.py`
+  (`refuse_delete(instance: Resource, using: str) -> None`, called there for
+  both types), `scrud_django/exceptions.py`
 - Test: `tests/test_policy_revisions.py`
 
 **Interfaces:**
