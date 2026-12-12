@@ -89,6 +89,7 @@ from scrud_django.models import Resource
 from scrud_django.registration import write_db
 from scrud_django.workflow import (
     LEGACY_STATE_FIELDS,
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
     default_workflow_policy_for,
@@ -557,6 +558,10 @@ def errors_hidden_unless_readable(workflow_policy, request, prior=None, readable
     - a stored policy they may not read (``http.GET`` on ``WorkflowPolicy``
       in none of its contexts): the resource may be in a context of someone
       else's;
+    - for a revisioned policy, the revision it adopts, whose states the
+      error names, when they may not read it (``http.GET`` on
+      ``WorkflowPolicyRevision`` in none of its contexts): neither type's
+      grants show the other's content;
     - for an update (a `prior`), the stored resource, when `readable` says
       they may not read it: the error's prior state, its message and which
       error it is all tell the stored state, which a grant to write (one
@@ -567,14 +572,17 @@ def errors_hidden_unless_readable(workflow_policy, request, prior=None, readable
     try:
         yield
     except WorkflowTransitionError as e:
-        stored = workflow_policy.resource
-        if stored is not None and not may_read_in_context(
-            request,
-            WORKFLOW_POLICY_TYPE_URI,
-            content_of(stored),
-            stored.rbac_contexts,
+        for type_uri, stored in (
+            (WORKFLOW_POLICY_TYPE_URI, workflow_policy.resource),
+            (
+                WORKFLOW_POLICY_REVISION_TYPE_URI,
+                getattr(workflow_policy, "revision", None),
+            ),
         ):
-            raise HiddenWorkflowTransitionError() from e
+            if stored is not None and not may_read_in_context(
+                request, type_uri, content_of(stored), stored.rbac_contexts
+            ):
+                raise HiddenWorkflowTransitionError() from e
         if prior is not None and readable is not None and not readable():
             raise HiddenWorkflowTransitionError() from e
         raise

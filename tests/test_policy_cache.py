@@ -19,8 +19,10 @@ from scrud_django.models import Resource
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
+    workflow_policy_revision_resource_type,
 )
 from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_SLUG,
     CompiledPolicyCache,
     WorkflowPolicy,
     workflow_policy_for,
@@ -206,3 +208,81 @@ def test_the_cache_is_safe_across_threads():
 def test_workflow_policy_for_uses_the_module_cache():
     assert isinstance(workflow.STORED_POLICY_CACHE, CompiledPolicyCache)
     assert workflow.STORED_POLICY_CACHE.maxsize == workflow.STORED_POLICY_CACHE_SIZE
+
+
+def store_revisioned_policy(*revisions):
+    """A revisioned policy for `TODO` in "p" adopting nothing, and each of
+    `revisions` (state fields) stored for it, numbered from 1, all
+    server-side. Returns the policy."""
+    workflow_policy_resource_type()
+    workflow_policy_revision_resource_type()
+    policy = store_policy({"resource_type": TODO, "rbac_context": "p", "name": "f"})
+    for number, fields in enumerate(revisions, start=1):
+        ResourceRegistration.register(
+            {
+                "policy": str(policy.pk),
+                "rbac_context": "p",
+                "revision": number,
+                **fields,
+            },
+            WORKFLOW_POLICY_REVISION_SLUG,
+        )
+    return policy
+
+
+def adopt(policy, number):
+    stored = Resource.objects.get(pk=policy.pk)
+    ResourceRegistration.update(
+        content=dict(stored.content, adopted=number),
+        register_type="workflow-policies",
+        slug=str(policy.pk),
+    )
+
+
+@pytest.mark.django_db
+def test_adopting_another_revision_compiles_it(compiled):
+    reverse("todos-list")
+    one = dict(PERMISSIVE_POLICY, initial_states={"one": "true"})
+    two = dict(PERMISSIVE_POLICY, initial_states={"two": "true"})
+    del one["resource_type"], two["resource_type"]
+    policy = store_revisioned_policy(one, two)
+    adopt(policy, 1)
+    compiled.clear()
+
+    first = workflow_policy_for(TODO, "p")
+    again = workflow_policy_for(TODO, "p")
+
+    assert compiled == [one]  # compiled once: re-reading it is a hit
+    assert (first.policy, again.policy) == (one, one)
+    assert first.resource.pk == policy.pk
+    assert first.revision.content["revision"] == 1
+    assert first.state_expressions is again.state_expressions
+
+    adopt(policy, 2)
+    compiled.clear()
+    adopted = workflow_policy_for(TODO, "p")
+    workflow_policy_for(TODO, "p")
+
+    assert compiled == [two]  # a miss, then a hit
+    assert adopted.policy == two and adopted.revision.content["revision"] == 2
+    assert adopted.reference.revision_number == 2
+
+
+def test_the_cache_keys_a_revision_by_its_own_version(compiled):
+    cache = CompiledPolicyCache(maxsize=4)
+    policy = a_resource(1, {"resource_type": TODO, "name": "f", "adopted": 1})
+    revision = a_resource(2, dict(policy_content("a"), policy="1", revision=1))
+    cache.get(policy, revision)
+    cache.get(policy, revision)
+    assert len(compiled) == 1
+    cache.get(policy, a_resource(2, revision.content, etag="f"))
+    assert len(compiled) == 2
+    # The same revision version of another policy version: compiled again.
+    cache.get(a_resource(1, policy.content, etag="g"), revision)
+    assert len(compiled) == 3
+    # Same versions but other state fields (a save that kept the ETag).
+    changed = a_resource(2, dict(policy_content("b"), policy="1", revision=1))
+    found = cache.get(policy, changed)
+    assert list(found.initial_state_expressions) == ["b"]
+    assert (found.resource, found.revision) == (policy, changed)
+    assert len(compiled) == 4

@@ -13,8 +13,9 @@ take, ``takes_policy_lock``), where `record_revision` checks the number
 again on the policy's locked row and records it there as the policy's
 ``last_revision``: of two drafts racing for one number the second is
 refused, and a number is never reused, even once its revision is deleted.
-Drafting a revision changes no other write: nothing reads a revision to
-decide one yet.
+Drafting a revision changes no other write: only the revision its policy
+adopts (`adopted_revision`) decides writes, through the policy lookup
+(``scrud_django.workflow.workflow_policies_for``).
 
 It also holds the rules a ``WorkflowPolicy`` write follows because of its
 revisions: the revisioned form's (`validate_revisioned_policy`: a name, no
@@ -36,11 +37,11 @@ from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import Resource, ResourceType
 from scrud_django.registration import ResourceRegistration
 from scrud_django.workflow import (
-    STATE_FIELDS,
     WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
     is_revisioned,
+    state_fields_of,
 )
 
 # The detail of a refused PUT of a revision.
@@ -66,7 +67,7 @@ def validate_revision_write(body: Mapping, stored: Resource | None, using: str) 
         raise WorkflowPolicyInvalidError(UNCHANGEABLE)
     policy = policy_of_revision(body, using)
     try:
-        WorkflowPolicy({field: body[field] for field in STATE_FIELDS if field in body})
+        WorkflowPolicy(state_fields_of(body))
     except ImproperlyConfigured as e:
         raise WorkflowPolicyInvalidError(str(e)) from e
     _check_number(body, next_revision(policy))
@@ -128,6 +129,34 @@ def revisions_of(policy_pk: int, using: str) -> list[Resource]:
         # Compared again exactly: MariaDB compares content as padded text.
         if isinstance(revision.content, dict) and revision.content.get("policy") == key
     ]
+
+
+def adopted_revision(
+    policy_pk: int, policy_body: Mapping, using: str
+) -> Resource | None:
+    """The revision of the stored ``WorkflowPolicy`` `policy_pk` that its
+    content `policy_body` adopts, read on database `using`: the one of its
+    revisions (`revisions_of`) in `policy_body`'s context whose
+    ``revision`` is ``adopted``, both ints (a bool is no number). ``None``
+    when ``adopted`` is absent or ``null``, or names none of them.
+
+    The one rule of what a policy adopts: an API write's ``adopted`` must
+    name one (`validate_revisioned_policy`), and the policy lookup
+    (``scrud_django.workflow.workflow_policies_for``) applies the one it
+    names. A revision stored past the API in another context is not one of
+    its revisions: adopting it would apply it outside its context."""
+    adopted = policy_body.get("adopted")
+    if type(adopted) is not int:
+        return None
+    for revision in revisions_of(policy_pk, using):
+        number = revision.content.get("revision")
+        if (
+            type(number) is int
+            and number == adopted
+            and _in_its_context(revision, policy_body)
+        ):
+            return revision
+    return None
 
 
 def record_revision(saved: Resource, using: str) -> None:
@@ -307,15 +336,7 @@ def _check_adopted(body: Mapping, stored_pk: int | None, using: str) -> None:
             f"its adopted must be null or left out, not {adopted!r}. Draft a "
             "revision, then adopt it."
         )
-    numbers = {
-        number
-        for revision in revisions_of(stored_pk, using)
-        # A revision stored past the API in another context is not one of
-        # its revisions: adopting it would apply it outside its context.
-        if _in_its_context(revision, body)
-        and type(number := revision.content.get("revision")) is int
-    }
-    if type(adopted) is int and adopted in numbers:
+    if adopted_revision(stored_pk, body, using) is not None:
         return
     raise WorkflowPolicyInvalidError(
         "A WorkflowPolicy's adopted must be the number of one of its revisions, "
