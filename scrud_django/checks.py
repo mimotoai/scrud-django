@@ -248,9 +248,15 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
       server-side may not, or that cannot be checked at all (any other error
       compiling it is reported, never raised): every write of its type in
       its contexts fails with ``ImproperlyConfigured`` (a 500) until it is
-      fixed or deleted. A revisioned policy (``is_revisioned``) has no state
-      fields to check; E005 covers each stored ``WorkflowPolicyRevision``
-      whose state fields fail the same checks instead;
+      fixed or deleted. It also reports a policy in the legacy form
+      (``is_revisioned``: one with state fields, or one stored past the API
+      with neither form's fields) lacking some of ``initial_states``,
+      ``states`` and ``transitions``, which a write through the API needs:
+      it is in effect as stored, a missing field read as empty (none of
+      them: every write of its type in its contexts is refused). A
+      revisioned policy has no state fields to check; E005 covers each
+      stored ``WorkflowPolicyRevision`` whose state fields fail the same
+      checks instead;
     - ``scrud_django.E021`` for each revisioned policy whose ``adopted``
       (when not absent or ``null``) names none of its own revisions in its
       context (`adopted_revision`, the rule the policy lookup applies): its
@@ -270,6 +276,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
     from scrud_django.mixins.resource_mixin import rbac_contexts_of
     from scrud_django.models import Resource
     from scrud_django.workflow import (
+        LEGACY_STATE_FIELDS,
         WORKFLOW_POLICY_REVISION_TYPE_URI,
         WORKFLOW_POLICY_TYPE_URI,
         WorkflowPolicy,
@@ -352,6 +359,27 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                             "on this migrated database: until then every write "
                             "of its type in its contexts fails with "
                             "ImproperlyConfigured (a 500)."
+                        ),
+                        id="scrud_django.E005",
+                    )
+                )
+            elif not is_revisioned(content) and (
+                missing := [f for f in LEGACY_STATE_FIELDS if f not in content]
+            ):
+                found.append(
+                    checks.Error(
+                        f"WorkflowPolicy pk {policy.pk} for {type_uri!r} {where} "
+                        f"lacks {', '.join(missing)}: a policy with state fields "
+                        "of its own (the legacy form) needs all of "
+                        "initial_states, states and transitions.",
+                        hint=(
+                            "PUT it with all three (or in the revisioned form, "
+                            "with a name), or delete it (through the API or "
+                            "ResourceRegistration.delete) on this migrated "
+                            "database: until then it is in effect as stored, and "
+                            "a missing field is read as empty (none: no content "
+                            "is in a state, and every write of its type in its "
+                            "contexts is refused)."
                         ),
                         id="scrud_django.E005",
                     )

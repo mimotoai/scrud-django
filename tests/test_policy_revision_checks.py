@@ -77,6 +77,48 @@ def test_a_legacy_policy_without_state_fields_is_still_e005():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "fields, missing",
+    [
+        ({}, "initial_states, states, transitions"),
+        ({"restrict_update": []}, "initial_states, states, transitions"),
+        ({"initial_states": {"any": "true"}, "states": {}}, "transitions"),
+    ],
+    ids=["none", "restrict-update-only", "one-missing"],
+)
+def test_a_legacy_policy_lacking_state_fields_is_e005(fields, missing):
+    # Neither form's fields (stored past the API), or some state fields
+    # only: the legacy form, in effect, refusing what its missing fields
+    # would have allowed (with none, every write of its type there).
+    policy = store_policy({"resource_type": TODO, "rbac_context": "acme", **fields})
+    [error] = found("scrud_django.E005")
+    assert error.msg == (
+        f"WorkflowPolicy pk {policy.pk} for {TODO!r} in context 'acme' lacks "
+        f"{missing}: a policy with state fields of its own (the legacy form) "
+        "needs all of initial_states, states and transitions."
+    )
+    assert error.hint == (
+        "PUT it with all three (or in the revisioned form, with a name), or "
+        "delete it (through the API or ResourceRegistration.delete) on this "
+        "migrated database: until then it is in effect as stored, and a missing "
+        "field is read as empty (none: no content is in a state, and every "
+        "write of its type in its contexts is refused)."
+    )
+    assert error.level == checks.ERROR
+
+
+@pytest.mark.django_db
+def test_a_policy_not_an_object_is_e003_as_before():
+    policy = store_policy({"resource_type": TODO})
+    Resource.objects.filter(pk=policy.pk).update(content=["not", "an", "object"])
+    assert [error.msg for error in found("scrud_django.E003")] == [
+        f"WorkflowPolicy pk {policy.pk} has resource_type None; it must be a type "
+        "URI (a string)."
+    ]
+    assert found("scrud_django.E005") == []
+
+
+@pytest.mark.django_db
 def test_a_revisioned_policy_is_not_e005_for_lacking_state_fields():
     store_policy(revisioned())
     assert found("scrud_django.E005") == []

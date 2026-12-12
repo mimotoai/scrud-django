@@ -124,7 +124,11 @@ context) stays its own issue.
 `transitions`, optional `restrict_update`. Edits take effect immediately, as
 today. `name` is allowed and optional.
 
-**Revisioned form** (new): no top-level state fields.
+**Revisioned form** (new): no top-level state fields, and at least one of
+`name`, `adopted` and `last_revision`. Content with neither form's fields
+(`{}` past the API, or content that is not an object) stays legacy: an
+empty policy refusing every write it governs, as before (final review of
+#62, so that every stored policy works unchanged, Goal 5).
 
 ```json
 {

@@ -590,10 +590,20 @@ def assert_conflict(response, problem, *fragments):
 
 def test_is_revisioned():
     assert is_revisioned(REVISIONED)
-    assert is_revisioned({"resource_type": TODO, "restrict_update": []})
+    # No state fields, and one of the revisioned form's own fields.
+    for field, value in (("name", "flow"), ("adopted", None), ("last_revision", 0)):
+        assert is_revisioned({"resource_type": TODO, field: value}), field
     assert not is_revisioned(PERMISSIVE_POLICY)
     for field in LEGACY_FIELDS:
         assert not is_revisioned({"resource_type": TODO, field: {}})
+    # Neither form's fields: the legacy form, an empty policy refusing every
+    # write, as it was before revisions (#62). So is a restrict_update alone.
+    assert not is_revisioned({})
+    assert not is_revisioned({"resource_type": TODO, "rbac_context": "acme"})
+    assert not is_revisioned({"resource_type": TODO, "restrict_update": []})
+    # Content stored past the API that is not an object.
+    for content in (["name"], "name", None, 7):
+        assert not is_revisioned(content), content
 
 
 @pytest.mark.django_db
@@ -651,12 +661,119 @@ def test_a_legacy_policy_needs_all_three_state_fields(front_end, missing):
     ids=["absent", "empty", "null", "number"],
 )
 def test_name_is_required_in_the_revisioned_form(front_end, name, detail):
-    body = {"resource_type": TODO, "name": name}
+    # adopted makes it the revisioned form when the name is absent.
+    body = {"resource_type": TODO, "adopted": None, "name": name}
     body = {key: value for key, value in body.items() if value is not ABSENT}
 
     response = post_policy(admin(), front_end, body)
 
     assert_refused(response, "name", detail)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("context", [ABSENT, "acme"])
+def test_a_body_with_neither_forms_fields_is_the_legacy_form(front_end, context):
+    # No state fields and none of name, adopted and last_revision: the
+    # legacy form, refused for its missing state fields (not for a name).
+    body = {"resource_type": TODO, "rbac_context": context}
+    body = {key: value for key, value in body.items() if value is not ABSENT}
+
+    response = post_policy(admin(), front_end, body)
+
+    assert_refused(response, "initial_states", missing_state_fields(*LEGACY_FIELDS))
+    assert not Resource.objects.filter(
+        resource_type__type_uri="http://api.openteams.com/json-ld/WorkflowPolicy"
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_an_empty_body_is_refused_by_the_schema(front_end):
+    response = post_policy(admin(), front_end, {})
+
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["type"] == JSON_INVALID
+
+
+def a_writer(context, *methods):
+    """A client signed in as a user (not a superuser, whose writes no policy
+    refuses) granted `methods` on the test type in `context`."""
+    writer = UserFactory()
+    role = Role(
+        definition={method: [TODO] for method in methods},
+        etag=uuid4().hex,
+        modified_at=now(),
+    )
+    role.save()
+    RoleAssignment(
+        user=writer,
+        role=role,
+        rbac_context=context,
+        etag=uuid4().hex,
+        modified_at=now(),
+    ).save()
+    client = Client()
+    client.force_login(writer)
+    return client
+
+
+# A policy stored past the API with none of either form's fields.
+NEITHER_FORM = {"resource_type": TODO, "rbac_context": "acme"}
+
+
+@pytest.mark.django_db
+def test_a_stored_policy_without_state_fields_refuses_every_write(front_end):
+    # As before revisions (#62): an empty policy, in effect, in which no
+    # content is a state; not a revisioned one adopting nothing (which would
+    # leave the type's settings default, here a permissive one, in effect).
+    api_url(front_end, "todos-list")  # the test types' routes, registered
+    policy = ResourceRegistration.register(dict(NEITHER_FORM), "workflow-policies")
+    todo = ResourceRegistration.register(
+        dict(NOT_STARTED, rbac_context="acme"), "todos"
+    )
+    client = a_writer("acme", "http.GET", "http.POST", "http.PUT")
+
+    ((context, in_effect),) = workflow_policies_for(TODO, ["acme"])
+
+    assert (context, in_effect.resource.pk, in_effect.revision) == (
+        "acme",
+        policy.pk,
+        None,
+    )
+    assert in_effect.state_expressions == {}
+    posted = client.post(
+        api_url(front_end, "todos-list"),
+        json.dumps(dict(NOT_STARTED, rbac_context="acme")),
+        content_type="application/json",
+    )
+    stored = Resource.objects.get(pk=todo.pk)
+    put = client.put(
+        api_url(front_end, "todos-detail", args=[todo.pk]),
+        json.dumps(dict(stored.content, title="changed")),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(stored.etag),
+    )
+    assert (posted.status_code, put.status_code) == (400, 400), (
+        posted.content,
+        put.content,
+    )
+    assert Resource.objects.get(pk=todo.pk).content == stored.content
+    assert Resource.objects.filter(resource_type__type_uri=TODO).count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stored", [NEITHER_FORM, ["not", "an", "object"]], ids=repr)
+def test_a_legacy_put_repairs_a_stored_policy_of_neither_form(front_end, stored):
+    # Stored past the API: content that is not an object is read as having
+    # no field, the legacy form, so a legacy PUT may replace it (there is no
+    # revisioned policy it would put back).
+    policy = a_policy(front_end, rbac_context="acme")
+    Resource.objects.filter(pk=policy.pk).update(content=stored)
+    body = dict(PERMISSIVE_POLICY, rbac_context="acme")
+
+    response = put_policy(admin(), front_end, policy, body)
+
+    assert response.status_code == 200, response.content
+    assert stored_content(policy) == body
 
 
 @pytest.mark.django_db

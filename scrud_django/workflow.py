@@ -42,16 +42,28 @@ WORKFLOW_POLICY_REVISION_SLUG = "workflow-policy-revisions"
 STATE_FIELDS = ("initial_states", "states", "transitions", "restrict_update")
 # The state fields a policy in the legacy form has, all three (`is_revisioned`).
 LEGACY_STATE_FIELDS = ("initial_states", "states", "transitions")
+# The fields of a policy in the revisioned form only, one of which it has
+# (`is_revisioned`).
+REVISIONED_FIELDS = ("name", "adopted", "last_revision")
 
 
-def is_revisioned(content: Mapping) -> bool:
+def is_revisioned(content) -> bool:
     """Whether the ``WorkflowPolicy`` content `content` is in the revisioned
-    form (#62): it has none of ``initial_states``, ``states`` and
+    form (#62): an object with none of ``initial_states``, ``states`` and
     ``transitions`` (`LEGACY_STATE_FIELDS`), its states being kept in its
     revisions, ``WorkflowPolicyRevision`` resources, and ``adopted`` naming
-    the one in effect. A policy with any of them is in the legacy form,
-    whose states are its own and take effect as they are written."""
-    return not any(field in content for field in LEGACY_STATE_FIELDS)
+    the one in effect, and with at least one of ``name``, ``adopted`` and
+    ``last_revision`` (`REVISIONED_FIELDS`). Any other content is in the
+    legacy form, whose states are its own and take effect as they are
+    written: one with state fields, and one stored past the API with
+    neither form's fields (``{}``, or content that is not an object), an
+    empty policy in which no content is a state, refusing every write it
+    governs, as it was before revisions."""
+    return (
+        isinstance(content, Mapping)
+        and not any(field in content for field in LEGACY_STATE_FIELDS)
+        and any(field in content for field in REVISIONED_FIELDS)
+    )
 
 
 def state_fields_of(content: Mapping) -> dict:
@@ -701,8 +713,9 @@ def lock_workflow_policy_type(using):
     on database `using`, inside the caller's transaction: ``WorkflowPolicy``
     writes take it before they re-check uniqueness, and
     ``WorkflowPolicyRevision`` writes before they re-check their number
-    (`takes_policy_lock`), so they run one at a time. Where the database has it (PostgreSQL), the lock is ``FOR NO KEY
-    UPDATE``: it still excludes the next policy writer, but not the foreign
+    (`takes_policy_lock`), so they run one at a time. Where the database
+    has it (PostgreSQL), the lock is ``FOR NO KEY UPDATE``: it still
+    excludes the next policy writer, but not the foreign
     key check (``FOR KEY SHARE``) of a ``ResourceRemoval`` row a concurrent
     delete of a policy inserts, which ``FOR UPDATE`` blocked into a
     deadlock. (SQLite ignores the lock: one writer holds the whole database.
@@ -736,8 +749,11 @@ def workflow_policy_for(resource_type, context):
     effect as the revision it adopts
     (``scrud_django.core.policy_revisions.adopted_revision``), compiled from
     that revision's state fields, its ``resource`` still the policy and its
-    ``revision`` that revision; one adopting none is not in effect. Without one, it is the settings default for
-    the type (`default_workflow_policy_for`). A policy stored in one context
+    ``revision`` that revision; one adopting none is not in effect. A
+    policy with neither form's fields (stored past the API) is in the
+    legacy form, an empty policy refusing every write it governs. Without
+    one, it is the settings default for the type
+    (`default_workflow_policy_for`). A policy stored in one context
     never applies in another. Several stored policies for the type in
     `context` (stored before policies were unique, or past the API) raise
     ``ImproperlyConfigured``: none of them is picked, so the writes they

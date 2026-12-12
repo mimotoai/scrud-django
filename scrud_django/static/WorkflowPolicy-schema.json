@@ -2,7 +2,7 @@
   "$id": "http://api.openteams.com/json-schema/WorkflowPolicy",
   "$schema": "http://json-schema.org/draft-04/schema",
   "title": "Workflow Policy",
-  "description": "The Workflow Policy for scrud-django ResourceType. In one of two forms: legacy, with initial_states, states and transitions (all three) of its own, in effect as written; or revisioned, with none of them and a name, its states kept in WorkflowPolicyRevision resources and adopted naming the one in effect.",
+  "description": "The Workflow Policy for scrud-django ResourceType. In one of two forms: legacy, with initial_states, states and transitions (all three) of its own, in effect as written; or revisioned, with none of them and a name (any of name, adopted and last_revision marks the form), its states kept in WorkflowPolicyRevision resources and adopted naming the one in effect. Content with neither form's fields is the legacy form.",
   "properties": {
     "rbac_context": {
       "type": "string",
