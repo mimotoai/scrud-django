@@ -2941,10 +2941,15 @@ A role granted `http.PUT` on `WorkflowPolicy` with
 `"authorized_transitions": ["go_live"]` may then adopt a first revision of
 an idle policy; one granted only `["__SAME_STATE__"]` is refused (400,
 `workflow-transition-invalid`). A condition reading a property the content
-lacks matches nothing, so the governed policies send `"adopted": null`
-rather than leave it out; such a policy governs itself too, and its own
-content, which has no `adopted`, is in no state, so only a superuser can
-update it.
+lacks matches nothing, so a revisioned policy in that context must send
+`"adopted": null` rather than leave it out. A legacy-form policy cannot
+send `adopted` at all (a body with both is refused), so in that context
+every legacy-form policy is in no state, this one included (it governs
+itself): only a superuser can create or update one there. Use such a
+policy only in a context that holds revisioned policies alone, or write
+conditions that cover the legacy form too (an `idle` of
+`adopted == null || initial_states != null` holds for a legacy policy:
+a missing property fails its side of `||` only).
 
 Adopting a revision re-points everything that names a transition, as
 editing a legacy policy does: every `scrud_workflow` grant in the context
