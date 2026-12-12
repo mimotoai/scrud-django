@@ -524,6 +524,26 @@ def test_resources_under_every_row_of_the_type_are_checked(front_end):
 
 
 @pytest.mark.django_db
+def test_an_instance_no_route_of_the_serving_version_links_has_no_href(monkeypatch):
+    """A stranded resource whose type the API version serving the request
+    serves under no slug (``type_reverse`` raises ``LookupError``) is
+    named with no link, as one no route reverses, not a 500."""
+    from types import SimpleNamespace
+
+    from scrud_django.core import adoption
+    from scrud_django.core import urls as core_urls
+    from scrud_django.core.versions import serving_as
+
+    monkeypatch.setattr(core_urls, "_code_declared", lambda resource_type: True)
+    resource_type = SimpleNamespace(
+        type_uri="https://policy-adoption.test/types/Unserved", slug="unserved"
+    )
+
+    with serving_as("policy-adoption-unserved"):
+        assert adoption._href(resource_type, 1, None) is None
+
+
+@pytest.mark.django_db
 def test_cap_and_count(front_end):
     from scrud_django.core.adoption import STRANDED_CAP
 

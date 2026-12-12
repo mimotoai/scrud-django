@@ -164,7 +164,7 @@ def stranded_resources(
     a mapping, or lacks what a condition reads, is in none), in key order,
     as ``{"key": str, "href": str | None, "states": list[str]}``: its key,
     its detail URL on the API serving `request` (``None`` when none
-    reverses), and the names of the states it is in, sorted.
+    reverses, or that API version serves the type under no slug), and the names of the states it is in, sorted.
 
     The candidates are the resources of every ``ResourceType`` row of
     `type_uri` (an IRI may have several: follow-up
@@ -308,12 +308,14 @@ def _row_in_context(governed, row, context) -> bool:
 
 def _href(resource_type, key, request) -> str | None:
     """The detail URL of `resource_type`'s item `key` on the API serving
-    `request`, or ``None`` when none reverses."""
+    `request`, or ``None`` when none reverses (``NoReverseMatch``) or the
+    API version serving it serves the type under no slug
+    (``LookupError``)."""
     from scrud_django.core.urls import type_reverse
 
     try:
         return type_reverse(resource_type, "detail", key=key, request=request)
-    except NoReverseMatch:
+    except (NoReverseMatch, LookupError):
         return None
 
 

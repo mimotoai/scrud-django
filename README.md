@@ -2895,7 +2895,8 @@ has committed (the two do not commit atomically: `docs/follow-ups.md`,
 }
 ```
 
-- `stranded` names each instance by key, with its link and the states of
+- `stranded` names each instance by key, with its link (`null` when the
+  API serving the adoption has no route for its type) and the states of
   the adopted policy it is in (`[]` for none), resources first, up to 100;
   `count` counts them all. A row of an own model also names its `model`
   (`app_label.Model`) and has no link (`href` `null`: scrud cannot reverse an
