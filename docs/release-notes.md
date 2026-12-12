@@ -1,5 +1,21 @@
 # Change Log
 
+## 0.21.0
+
+Requires django-scoped-rbac 0.14.0.
+
+### Changed
+
+* **django-scoped-rbac 0.14.0 or later**, whose policy engine runs without
+  Django. Its public import paths are unchanged for scrud-django. What applies
+  here: role IRIs come from builders its app registers when ready (DRF's, then
+  ninja's, each only if installed and importable), so either front end gets
+  role IRIs without importing scoped-rbac's front-end modules first; a
+  malformed `OPERATORS`, `CEL_FUNCTIONS` or `CONDITIONAL_LIST_MAX_ROWS` raises
+  `scoped_rbac.config.ConfigurationError`, still an `ImproperlyConfigured`; and
+  `register_operator` and `register_cel_function` take effect even after the
+  settings were first read.
+
 ## 0.20.1
 
 Requires django-scoped-rbac 0.13.2 (#69).
