@@ -227,7 +227,16 @@ checked decision to the save, `applying` and `take_pending`; `Resource.save` and
 and the receivers logging unchecked saves of governed models) and
 `scrud_django/ninja/workflow.py` (`workflow_check` and `ModelWorkflow`, which
 composes with scoped-rbac's ninja blocks). `tests/own_models.py` is the tested
-router the README shows (`tests/test_readme_own_models.py`).
+router the README shows (`tests/test_readme_own_models.py`). A stored
+`WorkflowPolicy` is in the legacy form (states of its own) or the revisioned
+form (#62, README "Policy revisions and adoption"):
+`scrud_django/core/policy_revisions.py` holds the rules of drafting the
+immutable, numbered `WorkflowPolicyRevision`s and of the revisioned form,
+`scrud_django/core/adoption.py` the stranded-instance check (409, resources
+and governed own-model rows) of an adoption (a PUT changing `adopted`), run
+under the `WorkflowPolicy` type lock (`workflow.takes_policy_lock`), and
+`workflow.workflow_policies_for` stays the one lookup, answering a
+revisioned policy by its adopted revision.
 
 The operation's facts that grant conditions read (#60) live in
 `scrud_django/core/facts.py` (read its docstring): scoped-rbac's

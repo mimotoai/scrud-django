@@ -81,9 +81,9 @@ urlpatterns = [
   `registration.json_resource_type_spec(...)` and
   `registration.computed_resource_type_spec(...)`; it serves them and always
   the built-in types (`json-schema/`, `json-ld/`, `indexing-policies/`,
-  `workflow-policies/`: every type's Links name its schema and context
-  resources there), with the service catalog (`services/`), scoped-rbac's
-  role routes and the collection documents. With `ui_types` (the default)
+  `workflow-policies/`, `workflow-policy-revisions/`: every type's Links
+  name its schema and context resources there), with the service catalog
+  (`services/`), scoped-rbac's role routes and the collection documents. With `ui_types` (the default)
   it also serves the UI app's types when `scrud_django.ui` is installed
   (`ui-components/`, `ui-stylesheets/`, `ui-css/`, `ui-js/`, `ui-branches/`,
   `ui-branch-versions/`, `ui-pushes/`, with their write and read behaviour)
@@ -751,7 +751,8 @@ def destroy_article(request, pk: str, obj):
   defer the same, to their object check on the row as locked.
 * The policies for a model are `WorkflowPolicy` resources whose `resource_type`
   is the model's IRI, or `SCRUD_WORKFLOW["DEFAULT_WORKFLOW_POLICIES"]`, as for
-  a scrud type (see Workflow policies). The system checks E002, E003, E005 and
+  a scrud type (see Workflow policies; a revisioned policy's adoption checks
+  the model's rows too). The system checks E002, E003, E005, E021 and
   W001 cover them, and W006 accepts a governed model's IRI.
 * A save of a governed model outside `save_checked` (the admin, the shell, a
   management command, an endpoint that forgot the check) is not refused: each
@@ -1857,9 +1858,9 @@ Run the database at READ COMMITTED, the supported transaction isolation level
 unless `OPTIONS["isolation_level"]` says otherwise). `manage.py check --database
 <alias>`, with the alias your router gives for `Resource` writes (and
 `migrate` of it), warns about another (`scrud_django.W002`). The database
-checks (`W003`-`W006`, and `E002`, `E003`, `E005` and `W001` for stored
-workflow policies) report nothing on a database whose scrud_django
-migrations are not all applied, so that `migrate` can run, nor on one where
+checks (`W003`-`W006`, and `E002`, `E003`, `E005`, `E021` and `W001` for
+stored workflow policies and their revisions) report nothing on a database
+whose scrud_django migrations are not all applied, so that `migrate` can run, nor on one where
 your routers' `allow_migrate` keeps scrud_django's tables out (an analytics
 database); one that fails reading a migrated database (a missing grant, a
 schema out of step with the migrations) warns `scrud_django.W007`, naming
@@ -1884,9 +1885,10 @@ MySQL and MariaDB:
 ### Registering resource types
 
 Both front ends serve the built-in types (JSON Schemas, JSON-LD contexts,
-indexing and workflow policies). On ninja, a type of your own is a
-`registration.json_resource_type_spec(...)` (the same arguments as below,
-but `viewset_class` and `indexing_policy_resource`) passed to your own
+indexing and workflow policies, workflow policy revisions). On ninja, a
+type of your own is a `registration.json_resource_type_spec(...)` (the
+same arguments as below, but `viewset_class` and
+`indexing_policy_resource`) passed to your own
 `scrud_django.ninja.api(types=[...])`, which takes the place of
 `scrud_django.urls` (see [The API (django-ninja)](#the-api-django-ninja)).
 On DRF (`scrud_django.drf.urls`, the `drf` extra), register each type of
@@ -2380,8 +2382,12 @@ scrud-django writes a resource, its context rows and its removal stamps in one
 transaction there, and the `scrud_django.E004` system check reports a split.
 Routing these models by instance hint is not supported.
 
-Server code that writes a `WorkflowPolicy` resource should go through
-`ResourceRegistration`. Code that locks a policy's row itself
+Server code that writes a `WorkflowPolicy` or `WorkflowPolicyRevision`
+resource should go through `ResourceRegistration`, which skips the API's
+checks of both (the stranded-instance check of an adoption included) and
+leaves a policy's `last_revision` as it is when it registers a revision:
+set it on the policy too, or the next revision drafted through the API
+takes the same number. Code that locks a policy's row itself
 (`Resource.objects.select_for_update()`) and then saves or deletes it must
 call `scrud_django.registration.lock_if_workflow_policy` in the same
 transaction, on every database, **before** the `select_for_update()`: the
@@ -2707,7 +2713,14 @@ that context allows (its `authorized_transitions` name transitions). Treat
 `http.POST`, `http.PUT` and `http.DELETE` on
 `http://api.openteams.com/json-ld/WorkflowPolicy` as administrative grants;
 no deployment-wide workflow invariant can be enforced through the defaults
-(`docs/follow-ups.md`, `policy-defaults-are-fallbacks`).
+(`docs/follow-ups.md`, `policy-defaults-are-fallbacks`). The same holds for
+a revisioned policy (see "Policy revisions and adoption" below): adopting a
+revision is a `http.PUT` of the policy and changes, at once, what every
+`scrud_workflow` grant in the context allows, with no right on the governed
+type; and whoever may POST or DELETE a
+`http://api.openteams.com/json-ld/WorkflowPolicyRevision` in a context
+writes the states the next adoption there may put in effect. Treat those
+grants as administrative too.
 
 A policy's state conditions must be mutually exclusive: content is in the
 one state whose condition it meets. The order of the conditions decides
@@ -2743,6 +2756,213 @@ alone, without `is_active`, while the workflow requires an active user
 (`docs/follow-ups.md`, `superuser-is-active`). A grant conditioned on
 `scrud_workflow` that names `__OVERRIDE__` gives anyone else nothing: only a
 superuser's write is ever an override.
+
+#### Policy revisions and adoption
+
+A `WorkflowPolicy` is in one of two forms, told apart by its content:
+
+- **Legacy** (every policy stored before revisions existed): its own
+  `initial_states`, `states` and `transitions` (all three; a body with only
+  some of them is refused) and, optionally, `restrict_update` and a `name`.
+  An edit takes effect at once, as it always has.
+- **Revisioned**: none of those three. Its states live in immutable
+  `WorkflowPolicyRevision` resources, and nothing changes what is in effect
+  but an explicit adoption.
+
+```json
+{
+  "rbac_context": "acme",
+  "resource_type": "https://checklists.example/types/acme/mr-checklist",
+  "name": "review-approve",
+  "last_revision": 2,
+  "adopted": 2
+}
+```
+
+- `name` is required, a non-empty string. It names the policy to people;
+  the one-policy-per-type-per-context rule is unchanged.
+- `adopted` is the number of the revision in effect, or `null` (or absent)
+  for none. A revisioned policy adopting none is not in effect: its type
+  falls back to its settings default in that context (none: no workflow),
+  as if no policy were stored. It still counts as that type's policy there.
+- `last_revision` is the server's: the number of the policy's last revision
+  drafted. A POST of a policy that sends one is refused, and a PUT must send
+  it exactly as stored (left out when the policy has none): GET the policy,
+  change what you mean to, and PUT it back.
+- A body with state fields and `adopted` both is refused, as is
+  `restrict_update` in the revisioned form (its revisions hold it): 400,
+  `workflow-policy-invalid`, with the reason.
+- A policy that has revisions (in either form) cannot change its
+  `resource_type` or `rbac_context` (400): its revisions were drafted for
+  them. A revisioned policy cannot be PUT back into the legacy form (400).
+
+Revisions are resources of the built-in type
+`http://api.openteams.com/json-ld/WorkflowPolicyRevision` (slug
+`workflow-policy-revisions`, served beside `workflow-policies/` by every API,
+ninja and DRF alike):
+
+```json
+{
+  "rbac_context": "acme",
+  "policy": "42",
+  "revision": 3,
+  "initial_states": {"filling": "!submitted"},
+  "states": {"awaiting_approval": "submitted && !has(review.decision)"},
+  "transitions": {"submit": {"from": "filling", "to": "awaiting_approval"}},
+  "restrict_update": ["awaiting_approval"]
+}
+```
+
+- **Drafting** is a POST. `policy` is the key of a stored `WorkflowPolicy`
+  (either form) as a canonical string (its primary key, `"42"`; not `42`
+  or `"042"`), and `rbac_context` must be that policy's (absent is the
+  default context, `""`); otherwise it is refused (400), alike for a key no
+  policy has and for a policy in another context. Its state fields pass the
+  checks a legacy policy's do (400, `workflow-policy-invalid`, with the
+  reason). `revision` is sent by the client and must be the policy's
+  `last_revision + 1` (the first is 1): a wrong or missing number is
+  refused, naming the expected one. The POST records the number as the
+  policy's `last_revision` (a new ETag for the policy), under the
+  `WorkflowPolicy` type lock, so a number is never reused, even once its
+  revision is deleted, and of two drafts racing for one number the second
+  is refused. Drafting changes no other write's outcome.
+- **A revision cannot be changed**: every PUT of one is refused (400,
+  `workflow-policy-invalid`, "a WorkflowPolicyRevision cannot be changed;
+  draft a new revision").
+- **Deleting** a revision is refused while its policy adopts it (409,
+  `workflow-policy-revision-in-use`), and allowed otherwise. Deleting a
+  policy that has revisions is refused (409, `workflow-policy-in-use`,
+  naming how many). To remove a revisioned policy, PUT it with
+  `"adopted": null`, delete its revisions, then delete it.
+
+**Adopting** a revision is a PUT of the policy that changes `adopted`: to
+another revision (later or earlier), or to `null`, which puts the settings
+default back in effect. An adoption is always a PUT: a revision names a
+stored policy, so none can exist for a policy being created, and a POST of a
+policy with a non-null `adopted` is refused (400). `adopted` must be the
+number of one of the policy's own revisions, in its context (400
+otherwise). A PUT that leaves `adopted` as stored (renaming the policy) is
+no adoption. From the adoption's commit, the write check, `may_act`,
+`may_act_on`, `actionable` and `my-work/mine/` all answer by the adopted
+revision: they read it through the one policy lookup.
+
+An adoption is refused when it would strand an instance: in the write's
+transaction, every instance of the policy's `resource_type` in its
+`rbac_context` must be in exactly one state (initial or not) of what the
+adoption puts in effect (the revision; for `null`, the settings default,
+with no check when there is none). Content in no state could not be updated
+afterwards, and content in several would be refused as ambiguous. The
+instances are the type's resources whose contexts include the policy's, and
+the rows of each of an app's own models governed under the type's IRI
+(`govern`, see
+[Your own models with workflow (ninja)](#your-own-models-with-workflow-ninja))
+whose `contexts_for` includes it, read through its `state_of`; a row in no
+context is under the settings default only and is not checked. The instances are read with their rows locked, so
+an update of one waits for the adoption and is then decided under what it
+put in effect. The refusal is a 409:
+
+```json
+{
+  "type": "https://api.openteams.com/http-problem/workflow-policy-revision-stranded",
+  "title": "Workflow revision would strand resources",
+  "status": 409,
+  "detail": "Revision 3 of workflow policy 'review-approve' leaves 3 resources of https://checklists.example/types/acme/mr-checklist in context 'acme' in no state or in several: 41, 57, checklists.Step 9.",
+  "revision": 3,
+  "count": 3,
+  "stranded": [
+    {"key": "41", "href": "https://example.com/api/acme-mr-checklist/41/", "states": []},
+    {"key": "57", "href": "https://example.com/api/acme-mr-checklist/57/", "states": ["approved", "rejected"]},
+    {"model": "checklists.Step", "key": "9", "href": null, "states": [], "error": "KeyError"}
+  ]
+}
+```
+
+- `stranded` names each instance by key, with its link and the states of
+  the adopted policy it is in (`[]` for none), resources first, up to 100;
+  `count` counts them all. A row of an own model also names its `model`
+  (`app_label.Model`) and has no link (`href` `null`: scrud cannot reverse an
+  app's own routes); when its `state_of` or `contexts_for` raised, it is
+  stranded in no state with `error`, the exception's class name (it could
+  not be written either). A database error is raised, not reported.
+- The refusal names the instances whatever the adopter may read: adoption
+  is administrative, as a `TypeDefinition`'s schema check is.
+- It applies to superusers too: it is an integrity check, not workflow
+  authorization, which superusers override (#31).
+- Server-side writes (`ResourceRegistration`) skip it, as they skip a
+  policy's validation.
+- A create (or a move into the context) committing while an adoption checks
+  is not seen (`docs/follow-ups.md`, `adoption-create-race`), and a write
+  racing an un-adopt followed by a delete of the revision can fail
+  (`adopted-revision-read-race`).
+
+**Converting** a legacy policy: POST its revisions (their `policy` naming
+it, in its context), then PUT the policy in the revisioned form, with its
+`resource_type`, `rbac_context`, a `name`, `last_revision` as stored, and
+`adopted`. That PUT is an adoption and is checked as one.
+
+Workflow errors under a revisioned policy name the revision: the problem's
+`revision` is its number and its message ends "(revision N of the workflow
+policy)"; `ContextDecision.policy` (a `StoredPolicyReference`, its URL the
+policy's) carries the revision too (`revision`, `revision_number`) to
+receivers and actions. An error shows the policy and its states only to a
+writer who may GET both the policy and the adopted revision; to anyone else
+it is hidden, as it is from a writer who may not read a legacy policy, on
+ninja and DRF alike.
+
+Drafting and adopting are granted on two types, so a role may hold one
+without the other, with no conditions needed. Each grant is asked in the
+policy's `rbac_context`:
+
+| Act | Grant |
+|---|---|
+| Create a policy (either form) | `http.POST` on `WorkflowPolicy` |
+| Draft a revision | `http.POST` on `WorkflowPolicyRevision` |
+| Adopt (or un-adopt) a revision, convert a policy | `http.PUT` on `WorkflowPolicy` |
+| Remove a draft | `http.DELETE` on `WorkflowPolicyRevision` |
+| Delete a policy | `http.DELETE` on `WorkflowPolicy` |
+
+No right on the governed type is needed for any of them. Finer rules use
+what exists: grant conditions (`changed(stored, proposed, ['adopted'])` on a
+`http.PUT`), or a `WorkflowPolicy` whose `resource_type` is
+`http://api.openteams.com/json-ld/WorkflowPolicy` (or `...WorkflowPolicyRevision`)
+with `scrud_workflow` grants on its transitions. For instance, in "org":
+
+```json
+{
+  "resource_type": "http://api.openteams.com/json-ld/WorkflowPolicy",
+  "rbac_context": "org",
+  "initial_states": {"idle": "adopted == null"},
+  "states": {"live": "adopted != null"},
+  "transitions": {"go_live": {"from": "idle", "to": "live"}}
+}
+```
+
+A role granted `http.PUT` on `WorkflowPolicy` with
+`"authorized_transitions": ["go_live"]` may then adopt a first revision of
+an idle policy; one granted only `["__SAME_STATE__"]` is refused (400,
+`workflow-transition-invalid`). A condition reading a property the content
+lacks matches nothing, so the governed policies send `"adopted": null`
+rather than leave it out; such a policy governs itself too, and its own
+content, which has no `adopted`, is in no state, so only a superuser can
+update it.
+
+Adopting a revision re-points everything that names a transition, as
+editing a legacy policy does: every `scrud_workflow` grant in the context
+(a grant naming a transition the revision lacks, renamed or dropped, then
+allows nothing), and every `on_transition` action (see "Workflow actions";
+one keyed by a name the revision renames stops firing for it). Adoption
+does not scan roles for such grants (`docs/follow-ups.md`,
+`adoption-grant-scan`): check them before adopting.
+
+`manage.py check --database <alias>` reports a stored revision whose state
+fields fail the policy checks (`scrud_django.E005`, naming the revision and
+its policy) and a revisioned policy whose `adopted` names none of its own
+revisions in its context, as one stored past the API can
+(`scrud_django.E021`): until it is fixed, every write of its type in that
+context fails with `ImproperlyConfigured` (a 500), as with two policies
+there. A policy applies to one type: one flow for several types, or for a
+type family, is not supported yet, nor are several policies for one type in
+one context (#40).
 
 ### Workflow actions
 
@@ -2887,7 +3107,11 @@ more: `transition`, the name, and `contexts`, a tuple of the contexts where
 that transition was taken. The reserved names `__INITIALIZE__`,
 `__SAME_STATE__` and `__OVERRIDE__` may be keys. A transition a write leaves a
 context by fires like any other (`decision.get(context).leaving` is true
-there). A `scrud_post_save` sent without a `decision` (third-party code)
+there). Actions are keyed by name, looked up in whichever policy decided
+the write: when an edit of a legacy policy, or the adoption of a revision
+(see "Policy revisions and adoption"), renames or drops a transition, its
+action stops firing for it in that context, and one keyed by the new name
+fires instead. A `scrud_post_save` sent without a `decision` (third-party code)
 runs no `on_transition` action. As for the other actions, one that raises is
 logged (as `on_transition[<name>]`) and never fails the write.
 

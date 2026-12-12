@@ -1,5 +1,54 @@
 # Change Log
 
+## Unreleased
+
+Workflow policies with names, revisions and explicit adoption (#62). A
+policy stored today, and every edit of it, works as before.
+
+### Added
+
+* **Revisioned workflow policies.** A `WorkflowPolicy` without
+  `initial_states`, `states` and `transitions` is in the revisioned form: a
+  `name`, its states in immutable `WorkflowPolicyRevision` resources (a new
+  built-in type, `workflow-policy-revisions/`, served by ninja and DRF), and
+  `adopted`, the number of the revision in effect (none: the type's settings
+  default applies). A revision is drafted by a POST whose `revision` is the
+  policy's `last_revision + 1` (server-owned: a policy PUT sends it as
+  stored), can never be changed (a PUT is a 400), and cannot be deleted
+  while adopted (409, `workflow-policy-revision-in-use`); a policy with
+  revisions cannot be deleted (409, `workflow-policy-in-use`) nor change
+  its `resource_type` or `rbac_context`. See the README, "Policy revisions
+  and adoption".
+* **Adoption** is a PUT of the policy changing `adopted`. It is refused
+  (409, `workflow-policy-revision-stranded`, listing up to 100 of them and
+  counting all) when a resource of the policy's type in its context, or a
+  row of an app's own model governed under it, would be in no state or in
+  several of what it puts in effect, superusers included. From its commit
+  the write check, `may_act`, `actionable` and `my-work` follow the adopted
+  revision. Drafting needs `http.POST` on `WorkflowPolicyRevision`, adopting
+  `http.PUT` on `WorkflowPolicy`: two grants a role may hold apart.
+* **Workflow errors under a revisioned policy name the revision** (the
+  problem's `revision`, and its message), and show the policy's states only
+  to a writer who may read both the policy and the adopted revision.
+* **`scrud_django.E021`**, an Error: a revisioned policy whose `adopted`
+  names none of its own revisions in its context (stored past the API).
+  **`scrud_django.E005`** also reports a stored revision whose state fields
+  do not pass the policy checks.
+
+### Breaking changes
+
+* **A DRF view overriding `serialized_policy_save`** (of
+  `scrud_django.drf.mixins.ResourceViewMixin`) is now called with the
+  keyword argument `prior=` (the content the write replaces), and for
+  `WorkflowPolicyRevision` writes as well as `WorkflowPolicy` ones: accept
+  it and pass it on (`super().serialized_policy_save(save, db, prior=prior)`),
+  or the write fails with a `TypeError`.
+
+### Changed
+
+* **The `scrud_django.W007` warning of the stored-policy checks** names
+  them as "scrud_django.E002, E003, E005, E021 and W001".
+
 ## 0.21.0
 
 Requires django-scoped-rbac 0.14.0.

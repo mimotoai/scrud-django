@@ -44,8 +44,11 @@ holds: an instance created under the old policy, committing between the
 check's scan and the adoption's commit, is not seen, and may be stranded
 under the new one (its next write refused as in no state, or in several).
 The same holds for a resource moved into the policy's context in that
-window: it was not a candidate when the keys were read. Locking the governed
-type's row, as `registration.type_locked` does for conditional creates,
+window: it was not a candidate when the keys were read. It holds for the
+rows of an app's own models governed under the policy's type too
+(`stranded_rows`): a row inserted, or moved into the context, after the
+scan read the model's keys is neither locked nor checked. Locking the
+governed type's row, as `registration.type_locked` does for conditional creates,
 would not close it: that lock is `FOR NO KEY UPDATE` on PostgreSQL, which
 does not block the `FOR KEY SHARE` of a create's foreign key check on the
 type row.
@@ -56,6 +59,33 @@ lacks; meanwhile adopt that revision on another connection, which answers
 200; then let the create commit. The instance is stranded today. It should
 either wait for the adoption and be decided under the new revision, or make
 the adoption refuse it.
+
+The same test with a governed own model (`tests.Article` under
+`tests://Article`, created through `ModelWorkflow.write` or
+`checked_save`) strands the row the same way.
+
+<a id="adoption-grant-scan"></a>
+## adoption-grant-scan: adoption does not report grants naming dropped transitions
+
+Adopting a `WorkflowPolicy` revision (`scrud_django/core/adoption.py`)
+re-points every `scrud_workflow` grant in the policy's context: a grant's
+`authorized_transitions` are names, looked up in whichever policy is in
+effect, so a grant naming a transition the adopted revision lacks (dropped,
+or renamed) then allows nothing, and an `on_transition` action keyed by such
+a name stops firing. The adoption checks the instances
+(`check_adoption`), but not scoped-rbac's roles: it neither refuses nor
+reports the grants it leaves naming no transition. This was decided for
+v1 (spec `2026-12-11-workflow-policy-revisions-design`, "Calls to check" 8:
+adopting is the deliberate act, and the README warns); a scan or a warning
+is a possible follow-up.
+
+Test: a revisioned policy in "org" adopting a revision with transition
+`submit`, a role assigned in "org" whose `http.PUT` grant is conditioned on
+`scrud_workflow` with `authorized_transitions: ["submit"]`, and a second
+revision renaming `submit` to `send`. Adopt the second revision. It answers
+200 today and says nothing of the grant. A fix would report the grants (in
+the response, a log record or a system check) that name a transition of
+none of the policies in effect in their contexts.
 
 <a id="family-describe-links"></a>
 ## family-describe-links: describe-mode hypermedia documents of family routes name no schema or context links
