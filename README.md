@@ -2860,10 +2860,11 @@ policy with a non-null `adopted` is refused (400). `adopted` must be the
 number of one of the policy's own revisions, in its context (400
 otherwise), whose states pass the policy checks (a revision stored past
 the API that does not, `scrud_django.E005`, is refused with a 400
-`workflow-policy-invalid` naming it). A PUT that leaves `adopted` as stored (renaming the policy) is
-no adoption. From the adoption's commit, the write check, `may_act`,
-`may_act_on`, `actionable` and `my-work/mine/` all answer by the adopted
-revision: they read it through the one policy lookup.
+`workflow-policy-invalid` naming it). A PUT that leaves `adopted` as
+stored (renaming the policy) is no adoption. From the adoption's commit,
+the write check, `may_act`, `may_act_on`, `actionable` and `my-work/mine/`
+all answer by the adopted revision: they read it through the one policy
+lookup.
 
 An adoption is refused when it would strand an instance: in the write's
 transaction, every instance of the policy's `resource_type` in its

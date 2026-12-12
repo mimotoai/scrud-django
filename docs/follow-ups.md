@@ -83,7 +83,10 @@ or `after_write` hook writing there) is rolled back while the policy's write
 stands. The policy's rollback does not roll the other back either: when the
 write answers an error without raising (a 409 rolled back through
 `write_transaction`'s `rollback()`), the other transaction commits what was
-written in it.
+written in it. And the other transaction is still open while the policy's
+database runs its `on_commit` callbacks: a callback opening a
+`transaction.atomic(using=<the other database>, durable=True)` block raises
+(`RuntimeError`, a durable block inside an atomic one).
 
 The locks are held past the policy's commit only when the outermost
 `write_transaction` on the policy's database is the write's (every API
