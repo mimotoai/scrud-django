@@ -243,9 +243,11 @@ class WorkflowValidator:
     def validate_policy(self, data, instance):
         """`scrud_django.core.workflow.validate_policy_write` of the
         ``WorkflowPolicy`` write `data` replacing `instance` (``None`` for a
-        create)."""
+        create), given its stored content."""
         core_workflow.validate_policy_write(
-            data, instance.pk if instance is not None else None
+            data,
+            instance.pk if instance is not None else None,
+            instance.content if instance is not None else None,
         )
 
     def validate_revision(self, data, instance):

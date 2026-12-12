@@ -40,6 +40,19 @@ WORKFLOW_POLICY_REVISION_TYPE_URI = (
 WORKFLOW_POLICY_REVISION_SLUG = "workflow-policy-revisions"
 # The fields of a policy a revision holds.
 STATE_FIELDS = ("initial_states", "states", "transitions", "restrict_update")
+# The state fields a policy in the legacy form has, all three (`is_revisioned`).
+LEGACY_STATE_FIELDS = ("initial_states", "states", "transitions")
+
+
+def is_revisioned(content: Mapping) -> bool:
+    """Whether the ``WorkflowPolicy`` content `content` is in the revisioned
+    form (#62): it has none of ``initial_states``, ``states`` and
+    ``transitions`` (`LEGACY_STATE_FIELDS`), its states being kept in its
+    revisions, ``WorkflowPolicyRevision`` resources, and ``adopted`` naming
+    the one in effect. A policy with any of them is in the legacy form,
+    whose states are its own and take effect as they are written."""
+    return not any(field in content for field in LEGACY_STATE_FIELDS)
+
 
 # The transitions scrud-django names itself. A policy may not define a
 # transition with their prefix, `RESERVED_TRANSITION_PREFIX`.

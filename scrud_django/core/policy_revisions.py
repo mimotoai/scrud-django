@@ -14,13 +14,24 @@ again on the policy's locked row and records it there as the policy's
 ``last_revision``: of two drafts racing for one number the second is
 refused, and a number is never reused, even once its revision is deleted.
 Drafting a revision changes no other write: nothing reads a revision to
-decide one yet."""
+decide one yet.
+
+It also holds the rules a ``WorkflowPolicy`` write follows because of its
+revisions: the revisioned form's (`validate_revisioned_policy`: a name, no
+state fields, its type and context fixed, ``adopted`` naming one of its
+revisions), the server-owned ``last_revision`` (`check_last_revision`), and
+the delete refusals of a policy with revisions and of an adopted revision
+(`refuse_delete`)."""
 
 from collections.abc import Mapping
 
 from django.core.exceptions import ImproperlyConfigured
 
-from scrud_django.exceptions import WorkflowPolicyInvalidError
+from scrud_django.exceptions import (
+    WorkflowPolicyInUseError,
+    WorkflowPolicyInvalidError,
+    WorkflowPolicyRevisionInUseError,
+)
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import Resource, ResourceType
 from scrud_django.registration import ResourceRegistration
@@ -33,6 +44,11 @@ from scrud_django.workflow import (
 
 # The detail of a refused PUT of a revision.
 UNCHANGEABLE = "a WorkflowPolicyRevision cannot be changed; draft a new revision"
+# The greatest primary key of a resource (``Resource``'s ``AutoField``, a
+# 32-bit integer on every database), and its number of digits: a longer
+# string of digits is no key (`_is_key`), and is never converted to an int.
+MAX_KEY = 2**31 - 1
+MAX_KEY_DIGITS = len(str(MAX_KEY))
 
 
 def validate_revision_write(body: Mapping, stored: Resource | None, using: str) -> None:
@@ -151,14 +167,148 @@ def record_revision(saved: Resource, using: str) -> None:
     )
 
 
+def validate_revisioned_policy(
+    body: Mapping, stored_pk: int | None, stored: Mapping | None, using: str
+) -> None:
+    """Refuse (`WorkflowPolicyInvalidError`, naming the field) the
+    ``WorkflowPolicy`` write `body` in the revisioned form
+    (``scrud_django.workflow.is_revisioned``), replacing the stored policy
+    `stored_pk` whose content is `stored` (both ``None`` for a create),
+    unless it has no ``restrict_update`` (its revisions hold the state
+    fields), its ``name`` is a non-empty string, it keeps the stored
+    policy's ``resource_type`` and ``rbac_context`` (a policy converted from
+    the legacy form too: its revisions were drafted in its context), and its
+    ``adopted`` is absent, ``null`` or, on a PUT, the number of one of the
+    policy's own revisions on database `using` (`revisions_of`); a create
+    adopts none, as no revision can name a policy not yet stored. It never
+    changes `body`."""
+    if "restrict_update" in body:
+        raise WorkflowPolicyInvalidError(
+            "A revisioned WorkflowPolicy (one without initial_states, states "
+            "and transitions) has no restrict_update; its revisions hold it."
+        )
+    name = body.get("name")
+    if not isinstance(name, str) or not name:
+        sent = f"not {name!r}" if "name" in body else "it is missing"
+        raise WorkflowPolicyInvalidError(
+            "A revisioned WorkflowPolicy (one without initial_states, states "
+            f"and transitions) needs a name, a non-empty string; {sent}."
+        )
+    if stored is not None:
+        if body.get("resource_type") != stored.get("resource_type"):
+            raise WorkflowPolicyInvalidError(
+                "A revisioned WorkflowPolicy's resource_type cannot be changed."
+            )
+        if rbac_contexts_of(body) != rbac_contexts_of(stored):
+            raise WorkflowPolicyInvalidError(
+                "A revisioned WorkflowPolicy's rbac_context cannot be changed."
+            )
+    _check_adopted(body, stored_pk, using)
+
+
+def check_last_revision(body: Mapping, stored: Mapping | None) -> None:
+    """Refuse (`WorkflowPolicyInvalidError`, naming it) a ``WorkflowPolicy``
+    write `body` (of either form) that sets ``last_revision``, the number
+    of the policy's last revision drafted, which only drafting a revision
+    writes (`record_revision`): a create (`stored`, the stored content, is
+    ``None``) that sends one, and a PUT that does not send it exactly as
+    `stored` has it (left out when `stored` has none). It never changes
+    `body`."""
+    if stored is None:
+        if "last_revision" in body:
+            raise WorkflowPolicyInvalidError(
+                "A WorkflowPolicy's last_revision is set by drafting its "
+                "revisions; a new policy has none, so leave it out."
+            )
+        return
+    sent, kept = body.get("last_revision"), stored.get("last_revision")
+    if type(sent) is type(kept) and sent == kept:
+        return
+    raise WorkflowPolicyInvalidError(
+        "A WorkflowPolicy's last_revision is set by drafting its revisions; "
+        "send it as stored, unchanged (left out if it has none)."
+    )
+
+
+def refuse_delete(instance: Resource, using: str) -> None:
+    """Refuse the delete of `instance`, read with its row locked under the
+    ``WorkflowPolicy`` type lock on database `using`: a ``WorkflowPolicy``
+    with revisions (`revisions_of`; `WorkflowPolicyInUseError`, naming how
+    many: delete them first), and the ``WorkflowPolicyRevision`` its policy
+    adopts (`WorkflowPolicyRevisionInUseError`: adopt another, or none,
+    first). Any other resource is not refused. Run by
+    ``scrud_django.core.writes.destroy`` once the delete is authorized."""
+    type_uri = instance.resource_type.type_uri
+    if type_uri == WORKFLOW_POLICY_TYPE_URI:
+        count = len(revisions_of(instance.pk, using))
+        if count:
+            revisions = "revision" if count == 1 else "revisions"
+            raise WorkflowPolicyInUseError(
+                f"This WorkflowPolicy has {count} {revisions}; delete its "
+                "revisions before deleting it."
+            )
+    elif type_uri == WORKFLOW_POLICY_REVISION_TYPE_URI:
+        content = instance.content
+        if not isinstance(content, Mapping):
+            return
+        key, number = content.get("policy"), content.get("revision")
+        if not _is_key(key) or type(number) is not int:
+            return
+        # Read after the type lock its caller holds: the latest committed.
+        policy = (
+            Resource.objects.using(using)
+            .filter(pk=int(key), resource_type__type_uri=WORKFLOW_POLICY_TYPE_URI)
+            .first()
+        )
+        if policy is None or not isinstance(policy.content, Mapping):
+            return
+        adopted = policy.content.get("adopted")
+        if type(adopted) is int and adopted == number:
+            raise WorkflowPolicyRevisionInUseError(
+                f"Revision {number} is adopted by its WorkflowPolicy; adopt "
+                "another revision, or none, before deleting it."
+            )
+
+
+def _check_adopted(body: Mapping, stored_pk: int | None, using: str) -> None:
+    """Refuse (`WorkflowPolicyInvalidError`, naming it) the revisioned
+    policy `body`'s ``adopted`` unless it is absent, ``null``, or (a PUT of
+    the stored policy `stored_pk`) the number of one of its revisions on
+    database `using`. A bool is no number."""
+    adopted = body.get("adopted")
+    if adopted is None:
+        return
+    if stored_pk is None:
+        raise WorkflowPolicyInvalidError(
+            "A new WorkflowPolicy adopts no revision (none can name it yet): "
+            f"its adopted must be null or left out, not {adopted!r}. Draft a "
+            "revision, then adopt it."
+        )
+    numbers = {
+        number
+        for revision in revisions_of(stored_pk, using)
+        if type(number := revision.content.get("revision")) is int
+    }
+    if type(adopted) is int and adopted in numbers:
+        return
+    raise WorkflowPolicyInvalidError(
+        "A WorkflowPolicy's adopted must be the number of one of its revisions, "
+        f"or null; not {adopted!r}."
+    )
+
+
 def _is_key(key) -> bool:
     """Whether `key` is a primary key as `revisions_of` matches it: its
-    decimal digits, without leading zeros."""
+    decimal digits, without leading zeros, at most `MAX_KEY`. A longer
+    string of digits is not converted (Python refuses one over 4300
+    digits)."""
     return (
         isinstance(key, str)
         and key.isascii()
         and key.isdigit()
+        and len(key) <= MAX_KEY_DIGITS
         and key == str(int(key))
+        and int(key) <= MAX_KEY
     )
 
 

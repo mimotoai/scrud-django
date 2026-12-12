@@ -72,6 +72,7 @@ from scrud_django.core.errors import precondition_answer
 from scrud_django.core.facts import record_write, write_scope
 from scrud_django.core.policy_revisions import (
     record_revision,
+    refuse_delete,
     validate_revision_write,
 )
 from scrud_django.core.requirements import (
@@ -543,7 +544,11 @@ def validate_write(
         )
     validate_schema(resource_type, body)
     if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
-        validate_policy_write(body, stored.pk if stored is not None else None)
+        validate_policy_write(
+            body,
+            stored.pk if stored is not None else None,
+            stored.content if stored is not None else None,
+        )
     elif resource_type.type_uri == WORKFLOW_POLICY_REVISION_TYPE_URI:
         validate_revision_write(body, stored, write_db())
     write: Create | Update
@@ -1078,8 +1083,13 @@ def destroy(
     once a ``WorkflowPolicy`` is allowed in every context it applies to
     (`check_every_context_of_policy`, given `requirement`, `covered`,
     `type_iri` and `check`). One that a resource type uses (its schema,
-    context or indexing policy) is kept: `ResourceInUseError` (409). No
-    workflow check runs (follow-up ``delete-no-workflow-check``).
+    context or indexing policy) is kept: `ResourceInUseError` (409); so
+    are a ``WorkflowPolicy`` with revisions and the
+    ``WorkflowPolicyRevision`` its policy adopts (409,
+    `scrud_django.core.policy_revisions.refuse_delete`, once the delete is
+    authorized; both front ends' deletes of them hold the ``WorkflowPolicy``
+    type lock, taken before their row's). No workflow check runs (follow-up
+    ``delete-no-workflow-check``).
 
     It runs no object check: a caller loads `instance` through
     `scrud_django.core.resources.load_for_read` with ``method="DELETE"``
@@ -1112,6 +1122,9 @@ def destroy(
         type_iri=type_iri,
         check=check,
     )
+    if takes_policy_lock(resource_type.type_uri):
+        cache_resource_type(resource_type, instance)
+        refuse_delete(instance, using)
     # The request's user acts for the delete and for what its receivers and
     # after_destroy save.
     with acting_as(request_actor(request)):

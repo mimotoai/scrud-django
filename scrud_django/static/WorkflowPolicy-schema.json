@@ -2,7 +2,7 @@
   "$id": "http://api.openteams.com/json-schema/WorkflowPolicy",
   "$schema": "http://json-schema.org/draft-04/schema",
   "title": "Workflow Policy",
-  "description": "The Workflow Policy for scrud-django ResourceType.",
+  "description": "The Workflow Policy for scrud-django ResourceType. In one of two forms: legacy, with initial_states, states and transitions (all three) of its own, in effect as written; or revisioned, with none of them and a name, its states kept in WorkflowPolicyRevision resources and adopted naming the one in effect.",
   "properties": {
     "rbac_context": {
       "type": "string",
@@ -11,6 +11,19 @@
     "resource_type": {
       "type": "string",
       "description": "RDF Type URI for the Resource Type this workflow applies to."
+    },
+    "name": {
+      "type": "string",
+      "description": "The policy's name: required, and not empty, in the revisioned form; optional in the legacy form."
+    },
+    "adopted": {
+      "type": ["integer", "null"],
+      "description": "Revisioned form only: the number of the policy's revision in effect, or null (or absent) for none, when the type's settings default applies. A new policy adopts none."
+    },
+    "last_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Set by the server: the number of the policy's last revision drafted. A new policy has none; a PUT sends it as stored."
     },
     "initial_states": { "$ref": "#/definitions/StateDefinitionObject" },
     "states": { "$ref": "#/definitions/StateDefinitionObject" },
@@ -21,7 +34,7 @@
       "items": { "type": "string" }
     }
   },
-  "required": ["resource_type", "initial_states", "states", "transitions"],
+  "required": ["resource_type"],
   "definitions": {
     "StateDefinitionObject": {
       "type": "object",

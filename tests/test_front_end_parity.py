@@ -4524,3 +4524,67 @@ def test_a_policy_revision_draft_is_refused_alike(case):
         "number, 1; not 2."
     ), drf
     assert drf == ninja
+
+
+POLICY_PATH = "{mount}workflow-policies/"
+
+
+def _policy_and_revision(adopted):
+    """A revisioned policy in "acme" (adopting revision 1 when `adopted`)
+    and its revision 1, stored server-side; a superuser logged in."""
+
+    def setup(client):
+        policy = registration.ResourceRegistration.register(
+            {
+                "rbac_context": "acme",
+                "resource_type": "tests://ToDo",
+                "name": "flow",
+                "last_revision": 1,
+                **({"adopted": 1} if adopted else {}),
+            },
+            "workflow-policies",
+        )
+        revision = registration.ResourceRegistration.register(
+            dict(REVISION, policy=str(policy.pk), rbac_context="acme"),
+            "workflow-policy-revisions",
+        )
+        _user(client, superuser=True)
+        return {"policy": policy.pk, "revision": revision.pk}
+
+    return setup
+
+
+@pytest.mark.parametrize(
+    "case, problem",
+    [
+        (
+            Case(
+                "revisions-delete-adopted",
+                "DELETE",
+                REVISION_PATH + "{revision}/",
+                _policy_and_revision(adopted=True),
+                headers=_etag("revision"),
+            ),
+            "workflow-policy-revision-in-use",
+        ),
+        (
+            Case(
+                "policies-delete-with-revisions",
+                "DELETE",
+                POLICY_PATH + "{policy}/",
+                _policy_and_revision(adopted=False),
+                headers=_etag("policy"),
+            ),
+            "workflow-policy-in-use",
+        ),
+    ],
+    ids=lambda value: value.id if isinstance(value, Case) else None,
+)
+def test_policy_and_revision_deletes_are_refused_alike(case, problem):
+    drf, ninja = parity(case)
+
+    assert drf.status == 409, drf
+    assert json.loads(drf.body)["type"] == (
+        f"https://api.openteams.com/http-problem/{problem}"
+    ), drf
+    assert drf == ninja

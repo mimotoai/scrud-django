@@ -5,12 +5,16 @@ policy, its context, valid state fields, the policy's next number, checked
 again under the ``WorkflowPolicy`` type lock; never changed)."""
 
 import json
+import threading
+import time
 from contextlib import ExitStack
 from unittest import mock
 from uuid import uuid4
 
 import pytest
 from django.contrib.auth.models import User
+from django.db import connections
+from django.db.models.signals import pre_save
 from django.test import Client
 from django.utils.http import quote_etag
 from django.utils.timezone import now
@@ -27,14 +31,21 @@ from scrud_django.registration import ResourceRegistration
 from scrud_django.workflow import (
     WORKFLOW_POLICY_REVISION_SLUG,
     WORKFLOW_POLICY_REVISION_TYPE_URI,
+    is_revisioned,
     lock_workflow_policy_type,
+    workflow_policies_for,
 )
 
 from .factories import UserFactory
+from .fixtures import TWO_WRITERS, run_together
 from .front_ends import api_url, split_links
 
 TODO = "tests://ToDo"
 POLICY_INVALID = "https://api.openteams.com/http-problem/workflow-policy-invalid"
+POLICY_IN_USE = "https://api.openteams.com/http-problem/workflow-policy-in-use"
+REVISION_IN_USE = (
+    "https://api.openteams.com/http-problem/workflow-policy-revision-in-use"
+)
 UNCHANGEABLE = "a WorkflowPolicyRevision cannot be changed; draft a new revision"
 NOT_STARTED = {
     "title": "Buy milk",
@@ -280,7 +291,20 @@ def no_policy(key):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "which", ["absent", "abc", "999999", "not-a-policy", "padded", "0"]
+    "which",
+    [
+        "absent",
+        "abc",
+        "999999",
+        "not-a-policy",
+        "padded",
+        "0",
+        # Past the primary key's range (an AutoField), and past Python's
+        # limit on converting a digit string to an int.
+        "2147483648",
+        "9" * 5000,
+    ],
+    ids=lambda which: which if len(which) < 20 else f"{len(which)}-digits",
 )
 def test_policy_must_be_a_stored_policy(front_end, which):
     policy = a_policy(front_end, rbac_context="acme")
@@ -430,3 +454,439 @@ def test_server_side_revision_writes_take_the_policy_type_lock():
         lock.reset_mock()
         Resource.objects.get(pk=stored.pk).delete()
         assert lock.call_args_list == [mock.call("default")]
+
+
+# A policy in the revisioned form (#62): no state fields of its own.
+REVISIONED = {"rbac_context": "acme", "resource_type": TODO, "name": "review-approve"}
+LEGACY_FIELDS = ("initial_states", "states", "transitions")
+
+
+def a_revisioned_policy(front_end, **content):
+    """A revisioned policy stored server-side (unvalidated)."""
+    api_url(front_end, "todos-list")  # the test types' routes, registered
+    return ResourceRegistration.register(
+        dict(REVISIONED, **content), "workflow-policies"
+    )
+
+
+def policy_url(front_end, policy=None):
+    if policy is None:
+        return api_url(front_end, "workflow-policies-list")
+    return api_url(front_end, "workflow-policies-detail", args=[policy.pk])
+
+
+def post_policy(client, front_end, body):
+    api_url(front_end, "todos-list")  # the test types' routes, registered
+    return client.post(
+        policy_url(front_end), json.dumps(body), content_type="application/json"
+    )
+
+
+def stored_content(resource):
+    return Resource.objects.get(pk=resource.pk).content
+
+
+def put_policy(client, front_end, policy, body=None, **changes):
+    """A PUT of `policy` with `body` (by default its stored content) changed
+    by `changes` (`ABSENT` leaves a field out), If-Match its stored ETag."""
+    stored = Resource.objects.get(pk=policy.pk)
+    body = dict(stored.content if body is None else body, **changes)
+    body = {name: value for name, value in body.items() if value is not ABSENT}
+    return client.put(
+        policy_url(front_end, policy),
+        json.dumps(body),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(stored.etag),
+    )
+
+
+def delete(client, url, resource):
+    stored = Resource.objects.get(pk=resource.pk)
+    return client.delete(url, HTTP_IF_MATCH=quote_etag(stored.etag))
+
+
+def assert_refused(response, *names):
+    """A 400 naming each of `names` (a schema's refusal names the field in
+    ``name``; scrud's own in ``detail``)."""
+    assert response.status_code == 400, response.content
+    body = json.loads(response.content)
+    for name in names:
+        assert name in body.get("detail", "") or name in body.get("name", ""), body
+    return body
+
+
+def assert_conflict(response, problem, *fragments):
+    assert response.status_code == 409, response.content
+    body = json.loads(response.content)
+    assert body["type"] == problem, body
+    for fragment in fragments:
+        assert fragment in body["detail"], body
+    return body
+
+
+def test_is_revisioned():
+    assert is_revisioned(REVISIONED)
+    assert is_revisioned({"resource_type": TODO, "restrict_update": []})
+    assert not is_revisioned(PERMISSIVE_POLICY)
+    for field in LEGACY_FIELDS:
+        assert not is_revisioned({"resource_type": TODO, field: {}})
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("adopted", [ABSENT, None])
+def test_create_a_revisioned_policy(front_end, adopted):
+    body = dict(REVISIONED, adopted=adopted)
+    body = {name: value for name, value in body.items() if value is not ABSENT}
+
+    policy = created(post_policy(admin(), front_end, body))
+
+    assert policy.content == body
+    assert policy.content.get("adopted") is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", LEGACY_FIELDS)
+@pytest.mark.parametrize("adopted", [1, None])
+def test_both_forms_at_once_is_refused(front_end, field, adopted):
+    policy = a_policy(front_end, rbac_context="acme")
+    client = admin()
+    created(draft(client, front_end, policy, 1))
+    body = dict(REVISIONED, adopted=adopted, **{field: PERMISSIVE_POLICY[field]})
+
+    posted = post_policy(client, front_end, dict(body, rbac_context="beta"))
+    put = put_policy(client, front_end, policy, body, last_revision=1)
+
+    for response in (posted, put):
+        assert_invalid(response, "adopted", field)
+    assert stored_content(policy) == dict(
+        PERMISSIVE_POLICY, rbac_context="acme", last_revision=1
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("missing", LEGACY_FIELDS)
+def test_a_legacy_policy_needs_all_three_state_fields(front_end, missing):
+    body = dict(PERMISSIVE_POLICY, rbac_context="acme")
+    del body[missing]
+
+    response = post_policy(admin(), front_end, body)
+
+    assert_invalid(response, missing)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name", [ABSENT, "", None, 7])
+def test_name_is_required_in_the_revisioned_form(front_end, name):
+    body = {"resource_type": TODO, "name": name}
+    body = {key: value for key, value in body.items() if value is not ABSENT}
+
+    response = post_policy(admin(), front_end, body)
+
+    assert_refused(response, "name")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("adopted", [True, "2", 0, -1, 3, 1.0, "other"], ids=repr)
+def test_adopted_must_name_one_of_its_revisions(front_end, adopted):
+    client = admin()
+    policy = a_revisioned_policy(front_end)
+    for number in (1, 2):
+        created(draft(client, front_end, policy, number))
+    # Another policy, of another context, with a revision 3.
+    other = a_revisioned_policy(front_end, rbac_context="beta")
+    for number in (1, 2, 3):
+        created(draft(client, front_end, other, number))
+    if adopted == "other":
+        (adopted,) = [
+            revision.pk
+            for revision in revisions_of(other.pk, "default")
+            if revision.content["revision"] == 3
+        ]
+    before = stored_content(policy)
+
+    response = put_policy(client, front_end, policy, adopted=adopted)
+
+    assert_refused(response, "adopted")
+    assert stored_content(policy) == before
+    # One of its own is adopted.
+    assert put_policy(client, front_end, policy, adopted=2).status_code == 200
+    assert stored_content(policy)["adopted"] == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("adopted", [1, 2])
+def test_a_new_policy_adopts_nothing(front_end, adopted):
+    # Even a number some revision has: none can point at a policy not yet stored.
+    policy = a_revisioned_policy(front_end, rbac_context="beta")
+    client = admin()
+    created(draft(client, front_end, policy, 1))
+
+    response = post_policy(client, front_end, dict(REVISIONED, adopted=adopted))
+
+    assert_invalid(response, "adopted")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"resource_type": "tests://Other"},
+        {"rbac_context": "beta"},
+        {"rbac_context": ABSENT},
+    ],
+    ids=["resource_type", "rbac_context", "no-rbac_context"],
+)
+@pytest.mark.parametrize("stored_form", ["revisioned", "legacy"])
+def test_type_and_context_are_fixed(front_end, change, stored_form):
+    if stored_form == "legacy":
+        # Converted by this PUT: its revisions were drafted in its context.
+        policy = a_policy(front_end, rbac_context="acme")
+    else:
+        policy = a_revisioned_policy(front_end)
+    before = stored_content(policy)
+    body = dict(REVISIONED, **change)
+
+    response = put_policy(admin(), front_end, policy, body)
+
+    (name,) = change
+    assert_invalid(response, name)
+    assert stored_content(policy) == before
+
+
+@pytest.mark.django_db
+def test_no_way_back_to_the_legacy_form(front_end):
+    policy = a_revisioned_policy(front_end)
+    before = stored_content(policy)
+
+    response = put_policy(
+        admin(), front_end, policy, dict(PERMISSIVE_POLICY, **REVISIONED)
+    )
+
+    assert_invalid(response, "legacy form")
+    assert stored_content(policy) == before
+
+
+@pytest.mark.django_db
+def test_a_revisioned_policy_has_no_restrict_update(front_end):
+    response = post_policy(admin(), front_end, dict(REVISIONED, restrict_update=[]))
+
+    assert_invalid(response, "restrict_update")
+
+
+@pytest.mark.django_db
+def test_converting_a_legacy_policy(front_end):
+    # Its check that no resource is stranded comes with adoption's (Task 5).
+    client = admin()
+    policy = a_policy(front_end, rbac_context="acme")
+    created(draft(client, front_end, policy, 1))
+
+    response = put_policy(
+        client, front_end, policy, dict(REVISIONED, adopted=1, last_revision=1)
+    )
+
+    assert response.status_code == 200, response.content
+    assert stored_content(policy) == dict(REVISIONED, adopted=1, last_revision=1)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stored_form", ["revisioned", "legacy"])
+@pytest.mark.parametrize(
+    "last_revision, status", [(ABSENT, 400), (2, 400), (0, 400), (1, 200)]
+)
+def test_last_revision_is_server_owned(front_end, stored_form, last_revision, status):
+    client = admin()
+    if stored_form == "legacy":
+        policy = a_policy(front_end, rbac_context="acme")
+    else:
+        policy = a_revisioned_policy(front_end)
+    created(draft(client, front_end, policy, 1))
+    before = stored_content(policy)
+    assert before["last_revision"] == 1
+
+    response = put_policy(
+        client, front_end, policy, last_revision=last_revision, name="renamed"
+    )
+
+    if status == 400:
+        assert_invalid(response, "last_revision")
+        assert stored_content(policy) == before
+    else:
+        assert response.status_code == 200, response.content
+        assert stored_content(policy) == dict(before, name="renamed")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("last_revision, status", [(ABSENT, 200), (0, 400), (1, 400)])
+def test_last_revision_none_stored(front_end, last_revision, status):
+    policy = a_revisioned_policy(front_end)
+
+    response = put_policy(
+        admin(), front_end, policy, last_revision=last_revision, name="renamed"
+    )
+
+    if status == 400:
+        assert_invalid(response, "last_revision")
+    else:
+        assert response.status_code == 200, response.content
+        assert stored_content(policy) == dict(REVISIONED, name="renamed")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("last_revision", [0, 1, None])
+def test_a_new_policy_has_no_last_revision(front_end, last_revision):
+    client = admin()
+    for body in (REVISIONED, dict(PERMISSIVE_POLICY, rbac_context="acme")):
+        response = post_policy(
+            client, front_end, dict(body, last_revision=last_revision)
+        )
+
+        assert_refused(response, "last_revision")
+    assert not Resource.objects.filter(
+        resource_type__type_uri="http://api.openteams.com/json-ld/WorkflowPolicy"
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_an_adopted_revision_cannot_be_deleted(front_end):
+    client = admin()
+    policy = a_revisioned_policy(front_end)
+    first = created(draft(client, front_end, policy, 1))
+    second = created(draft(client, front_end, policy, 2))
+    assert put_policy(client, front_end, policy, adopted=1).status_code == 200
+
+    response = delete(client, revision_url(front_end, first), first)
+
+    assert_conflict(response, REVISION_IN_USE, "Revision 1", "adopt")
+    assert json.loads(response.content)["title"] == "Workflow policy revision in use"
+    assert revisions_of(policy.pk, "default") == [first, second]
+    # Not adopted: deleted.
+    assert delete(client, revision_url(front_end, second), second).status_code == 204
+    assert put_policy(client, front_end, policy, adopted=None).status_code == 200
+    assert delete(client, revision_url(front_end, first), first).status_code == 204
+    assert revisions_of(policy.pk, "default") == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stored_form", ["revisioned", "legacy"])
+def test_a_policy_with_revisions_cannot_be_deleted(front_end, stored_form):
+    client = admin()
+    if stored_form == "legacy":
+        policy = a_policy(front_end, rbac_context="acme")
+    else:
+        policy = a_revisioned_policy(front_end)
+    drafts = [created(draft(client, front_end, policy, n)) for n in (1, 2)]
+
+    response = delete(client, policy_url(front_end, policy), policy)
+
+    assert_conflict(response, POLICY_IN_USE, "2 revisions")
+    assert json.loads(response.content)["title"] == "Workflow policy in use"
+    assert Resource.objects.filter(pk=policy.pk).exists()
+    assert (
+        delete(client, revision_url(front_end, drafts[0]), drafts[0]).status_code == 204
+    )
+    assert_conflict(
+        delete(client, policy_url(front_end, policy), policy),
+        POLICY_IN_USE,
+        "1 revision;",
+    )
+    assert (
+        delete(client, revision_url(front_end, drafts[1]), drafts[1]).status_code == 204
+    )
+    assert delete(client, policy_url(front_end, policy), policy).status_code == 204
+    assert not Resource.objects.filter(pk=policy.pk).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name", [ABSENT, "flow"])
+def test_legacy_policies_are_unchanged(front_end, name):
+    client = admin()
+    body = dict(PERMISSIVE_POLICY, rbac_context="acme", name=name)
+    body = {key: value for key, value in body.items() if value is not ABSENT}
+
+    policy = created(post_policy(client, front_end, body))
+    assert policy.content == body
+    changed = dict(body, initial_states={"only": "true"})
+    response = put_policy(client, front_end, policy, changed)
+
+    assert response.status_code == 200, response.content
+    assert stored_content(policy) == changed
+    # In effect at once.
+    ((context, in_effect),) = workflow_policies_for(TODO, ["acme"])
+    assert (context, in_effect.resource.pk) == ("acme", policy.pk)
+    assert in_effect.policy["initial_states"] == {"only": "true"}
+    assert delete(client, policy_url(front_end, policy), policy).status_code == 204
+    assert not Resource.objects.filter(pk=policy.pk).exists()
+
+
+@TWO_WRITERS
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("first", ["unadopt", "delete"])
+def test_unadopt_and_revision_delete_serialize(committed_types, front_end, first):
+    """A PUT un-adopting a revision and a DELETE of it: each takes the
+    ``WorkflowPolicy`` type lock first, so the second waits for the first
+    to commit, and the outcome is that of one order or the other."""
+    client = admin()
+    policy = a_revisioned_policy(front_end)
+    revision = created(draft(client, front_end, policy, 1))
+    assert put_policy(client, front_end, policy, adopted=1).status_code == 200
+    stored = Resource.objects.get(pk=policy.pk)
+    revision_etag = Resource.objects.get(pk=revision.pk).etag
+    connections.close_all()
+    holding = threading.Event()
+
+    def unadopt():
+        def hold(sender, instance, **kwargs):
+            if instance.pk == policy.pk:
+                holding.set()
+                time.sleep(0.5)
+
+        local = threading.get_ident()
+
+        def hold_here(sender, instance, **kwargs):
+            if threading.get_ident() == local:
+                hold(sender, instance, **kwargs)
+
+        if first == "unadopt":
+            pre_save.connect(hold_here, sender=Resource, weak=False, dispatch_uid="t3")
+        try:
+            if first == "delete":
+                assert holding.wait(10), "the DELETE never held the lock"
+            return client.put(
+                policy_url(front_end, policy),
+                json.dumps(dict(stored.content, adopted=None)),
+                content_type="application/json",
+                HTTP_IF_MATCH=quote_etag(stored.etag),
+            ).status_code
+        finally:
+            pre_save.disconnect(sender=Resource, dispatch_uid="t3")
+
+    original = core_writes.refuse_delete
+
+    def refuse_then_hold(instance, using):
+        try:
+            return original(instance, using)
+        finally:
+            if first == "delete":
+                holding.set()
+                time.sleep(0.5)
+
+    def delete_revision():
+        if first == "unadopt":
+            assert holding.wait(10), "the PUT never held the lock"
+        return client.delete(
+            revision_url(front_end, revision), HTTP_IF_MATCH=quote_etag(revision_etag)
+        ).status_code
+
+    with mock.patch.object(core_writes, "refuse_delete", refuse_then_hold):
+        put_status, delete_status = run_together(unadopt, delete_revision, delay=0)
+
+    assert put_status == 200, put_status
+    if first == "unadopt":
+        # The DELETE waited for the PUT, then found the revision adopted by none.
+        assert delete_status == 204, delete_status
+        assert not Resource.objects.filter(pk=revision.pk).exists()
+    else:
+        # The DELETE found it adopted; the PUT waited for it, then un-adopted.
+        assert delete_status == 409, delete_status
+        assert Resource.objects.filter(pk=revision.pk).exists()
+    assert stored_content(policy)["adopted"] is None

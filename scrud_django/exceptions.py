@@ -337,6 +337,37 @@ class TypeFamilyInUseError(ScrudException):
         self.title = "Type family in use"
 
 
+class WorkflowPolicyInUseError(ScrudException):
+    """A delete of a ``WorkflowPolicy`` that still has revisions
+    (``WorkflowPolicyRevision`` resources): 409 Conflict, with the reason
+    (how many) as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "workflow_policy_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/workflow-policy-in-use"
+        self.title = "Workflow policy in use"
+
+
+class WorkflowPolicyRevisionInUseError(ScrudException):
+    """A delete of the ``WorkflowPolicyRevision`` its policy adopts: 409
+    Conflict, with the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "workflow_policy_revision_in_use"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = (
+            "https://api.openteams.com/http-problem/workflow-policy-revision-in-use"
+        )
+        self.title = "Workflow policy revision in use"
+
+
 class UIComponentNameTakenError(ScrudException):
     """A UI component whose ``name`` another component already has: names are
     unique site-wide."""
