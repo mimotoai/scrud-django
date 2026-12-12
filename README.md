@@ -752,8 +752,8 @@ def destroy_article(request, pk: str, obj):
 * The policies for a model are `WorkflowPolicy` resources whose `resource_type`
   is the model's IRI, or `SCRUD_WORKFLOW["DEFAULT_WORKFLOW_POLICIES"]`, as for
   a scrud type (see Workflow policies; a revisioned policy's adoption checks
-  the model's rows too). The system checks E002, E003, E005, E021 and
-  W001 cover them, and W006 accepts a governed model's IRI.
+  the model's rows too). The system checks E002, E003, E005, E021, W001
+  and W015 cover them, and W006 accepts a governed model's IRI.
 * A save of a governed model outside `save_checked` (the admin, the shell, a
   management command, an endpoint that forgot the check) is not refused: each
   context where it is invalid is logged as a warning on the
@@ -1858,8 +1858,8 @@ Run the database at READ COMMITTED, the supported transaction isolation level
 unless `OPTIONS["isolation_level"]` says otherwise). `manage.py check --database
 <alias>`, with the alias your router gives for `Resource` writes (and
 `migrate` of it), warns about another (`scrud_django.W002`). The database
-checks (`W003`-`W006`, and `E002`, `E003`, `E005`, `E021` and `W001` for
-stored workflow policies and their revisions) report nothing on a database
+checks (`W003`-`W006`, and `E002`, `E003`, `E005`, `E021`, `W001` and
+`W015` for stored workflow policies and their revisions) report nothing on a database
 whose scrud_django migrations are not all applied, so that `migrate` can run, nor on one where
 your routers' `allow_migrate` keeps scrud_django's tables out (an analytics
 database); one that fails reading a migrated database (a missing grant, a
@@ -2776,8 +2776,8 @@ a POST or PUT of it is refused for its missing state fields (400), and one
 stored past the API (`ResourceRegistration`, `loaddata`) is in effect as an
 empty policy in which no content is in a state, refusing every write of its
 type in its context, as it always was; `manage.py check --database default`
-reports it (`scrud_django.E005`, as it does a legacy policy lacking some of
-the three).
+warns of it (`scrud_django.W015`, as of any legacy policy lacking some of
+the three: it fails closed, so a Warning).
 
 ```json
 {

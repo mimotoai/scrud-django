@@ -45,14 +45,15 @@ today's checks are accepted as before, with these exceptions:
 * **`scrud_django.E021`**, an Error: a revisioned policy whose `adopted`
   names none of its own revisions in its context (stored past the API).
   **`scrud_django.E005`** also reports a stored revision whose state fields
-  do not pass the policy checks, and a stored legacy policy lacking some of
+  do not pass the policy checks.
+* **`scrud_django.W015`**, a Warning: a stored legacy policy lacking some of
   `initial_states`, `states` and `transitions` (stored past the API; one
   with none of them and none of the revisioned form's `name`, `adopted` and
   `last_revision` included), which a write through the API needs. Such a
-  policy is in effect as stored, a missing field read as empty, as before
-  (none of them: an empty policy refusing every write of its type in its
-  context); it was not reported before, and now fails `manage.py check
-  --database` (and `migrate`'s checks) until it is fixed or deleted.
+  policy is in effect as stored and fails closed, a missing field read as
+  empty, as before (none of them: an empty policy refusing every write of
+  its type in its context); nothing reported it before. A Warning, it does
+  not fail `manage.py check` or `migrate`.
 
 ### Breaking changes
 
@@ -74,7 +75,7 @@ today's checks are accepted as before, with these exceptions:
 ### Changed
 
 * **The `scrud_django.W007` warning of the stored-policy checks** names
-  them as "scrud_django.E002, E003, E005, E021 and W001".
+  them as "scrud_django.E002, E003, E005, E021, W001 and W015".
 
 ## 0.21.0
 

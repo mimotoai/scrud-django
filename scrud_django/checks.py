@@ -248,15 +248,9 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
       server-side may not, or that cannot be checked at all (any other error
       compiling it is reported, never raised): every write of its type in
       its contexts fails with ``ImproperlyConfigured`` (a 500) until it is
-      fixed or deleted. It also reports a policy in the legacy form
-      (``is_revisioned``: one with state fields, or one stored past the API
-      with neither form's fields) lacking some of ``initial_states``,
-      ``states`` and ``transitions``, which a write through the API needs:
-      it is in effect as stored, a missing field read as empty (none of
-      them: every write of its type in its contexts is refused). A
-      revisioned policy has no state fields to check; E005 covers each
-      stored ``WorkflowPolicyRevision`` whose state fields fail the same
-      checks instead;
+      fixed or deleted. A revisioned policy (``is_revisioned``) has no state
+      fields to check; E005 covers each stored ``WorkflowPolicyRevision``
+      whose state fields fail the same checks instead;
     - ``scrud_django.E021`` for each revisioned policy whose ``adopted``
       (when not absent or ``null``) names none of its own revisions in its
       context (`adopted_revision`, the rule the policy lookup applies): its
@@ -264,7 +258,15 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
       one of them or ``null``;
     - ``scrud_django.W001`` for each policy stored with a list ``rbac_context``
       (before 0.12.0, or server-side). It applies in each of those contexts, and
-      updating or deleting it needs rights in all of them.
+      updating or deleting it needs rights in all of them;
+    - ``scrud_django.W015`` for each policy in the legacy form
+      (``is_revisioned``: one with state fields, or one stored past the API
+      with neither form's fields) that passes E005 but lacks some of
+      ``initial_states``, ``states`` and ``transitions``, which a write
+      through the API needs. It fails closed: it is in effect as stored, a
+      missing field read as empty (none of them: no content is in a state,
+      and every write of its type in its contexts is refused), as it was
+      before revisions (#62), when nothing reported it.
 
     A database error reading a migrated database is reported
     (`could_not_run`, ``scrud_django.W007``).
@@ -324,7 +326,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
         except (OperationalError, ProgrammingError) as error:
             found.append(
                 could_not_run(
-                    "scrud_django.E002, E003, E005, E021 and W001",
+                    "scrud_django.E002, E003, E005, E021, W001 and W015",
                     alias,
                     error_text(error),
                 )
@@ -378,7 +380,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                 missing := [f for f in LEGACY_STATE_FIELDS if f not in content]
             ):
                 found.append(
-                    checks.Error(
+                    checks.Warning(
                         f"WorkflowPolicy pk {policy.pk} for {type_uri!r} {where} "
                         f"lacks {', '.join(missing)}: a policy with state fields "
                         "of its own (the legacy form) needs all of "
@@ -387,12 +389,13 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                             "PUT it with all three (or in the revisioned form, "
                             "with a name), or delete it (through the API or "
                             "ResourceRegistration.delete) on this migrated "
-                            "database: until then it is in effect as stored, and "
-                            "a missing field is read as empty (none: no content "
-                            "is in a state, and every write of its type in its "
-                            "contexts is refused)."
+                            "database. Until then it is in effect as stored and "
+                            "fails closed: a missing field is read as empty "
+                            "(none of the three: no content is in a state, and "
+                            "every write of its type in its contexts is "
+                            "refused)."
                         ),
-                        id="scrud_django.E005",
+                        id="scrud_django.W015",
                     )
                 )
             adopted = content.get("adopted")

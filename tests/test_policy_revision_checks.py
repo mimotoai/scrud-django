@@ -86,12 +86,14 @@ def test_a_legacy_policy_without_state_fields_is_still_e005():
     ],
     ids=["none", "restrict-update-only", "one-missing"],
 )
-def test_a_legacy_policy_lacking_state_fields_is_e005(fields, missing):
+def test_a_legacy_policy_lacking_state_fields_is_w015(fields, missing):
     # Neither form's fields (stored past the API), or some state fields
     # only: the legacy form, in effect, refusing what its missing fields
-    # would have allowed (with none, every write of its type there).
+    # would have allowed (with none, every write of its type there). It
+    # fails closed, so a Warning; E005 is as it was before revisions.
     policy = store_policy({"resource_type": TODO, "rbac_context": "acme", **fields})
-    [error] = found("scrud_django.E005")
+    assert found("scrud_django.E005") == []
+    [error] = found("scrud_django.W015")
     assert error.msg == (
         f"WorkflowPolicy pk {policy.pk} for {TODO!r} in context 'acme' lacks "
         f"{missing}: a policy with state fields of its own (the legacy form) "
@@ -100,11 +102,12 @@ def test_a_legacy_policy_lacking_state_fields_is_e005(fields, missing):
     assert error.hint == (
         "PUT it with all three (or in the revisioned form, with a name), or "
         "delete it (through the API or ResourceRegistration.delete) on this "
-        "migrated database: until then it is in effect as stored, and a missing "
-        "field is read as empty (none: no content is in a state, and every "
-        "write of its type in its contexts is refused)."
+        "migrated database. Until then it is in effect as stored and fails "
+        "closed: a missing field is read as empty (none of the three: no "
+        "content is in a state, and every write of its type in its contexts "
+        "is refused)."
     )
-    assert error.level == checks.ERROR
+    assert error.level == checks.WARNING
 
 
 @pytest.mark.django_db
