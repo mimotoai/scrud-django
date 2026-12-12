@@ -105,9 +105,9 @@ def check_adoption(
     there the save opened, ``scrud_django.core.writes.enclosing``, else in
     one of the check's own, holding their locks until it ends only), each
     instance once, however many of the policy's contexts it is in; the
-    refusal names the first `STRANDED_CAP` of them,
-    resources first, with links on the API serving `request` (none for a
-    row), and counts them all. An ``adopted`` naming none of the
+    refusal names the first `STRANDED_CAP` of them, resources first, with
+    links on the API serving `request` (none for a row), and counts them
+    all. An ``adopted`` naming none of the
     policy's revisions now, under the lock (one deleted since the write's
     validation), is refused as the validation refuses it
     (`WorkflowPolicyInvalidError`), as is one naming a revision whose
