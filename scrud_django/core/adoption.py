@@ -34,6 +34,7 @@ A refusal names every stranded instance, up to `STRANDED_CAP` of them, and
 how many there are, whatever the adopter may read: an adoption is
 administrative, as a ``TypeDefinition``'s schema check is."""
 
+import logging
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from itertools import chain
@@ -60,6 +61,9 @@ from scrud_django.workflow import (
     is_revisioned,
     state_fields_of,
 )
+
+# The workflow's logger (`scrud_django.core.transitions`').
+logger = logging.getLogger("scrud_django.workflow")
 
 # The most stranded instances a refusal names (its ``count`` is them all).
 STRANDED_CAP = 100
@@ -250,7 +254,9 @@ def stranded_rows(
     ``contexts_for`` raises (a ``contexts_for`` giving no ``str`` contexts
     included, as a write's check refuses it, ``contexts_of``) could not be
     written either: it is stranded in no state, with ``"error"``, the
-    exception's class name. A database error is raised, not reported. A row
+    exception's class name, and the exception is logged (a warning on
+    ``scrud_django.workflow``, with its traceback). A database error is
+    raised, not reported. A row
     in no context (``contexts_for`` gives none) is under the settings
     default only and is not checked.
 
@@ -285,6 +291,16 @@ def stranded_rows(
                 except DatabaseError:
                     raise
                 except Exception as error:
+                    logger.warning(
+                        "Adopting a policy for %s: the governed row %s pk %s "
+                        "could not be checked in context %r (its contexts_for "
+                        "or state_of raised); it is stranded.",
+                        type_uri,
+                        model._meta.label,
+                        row.pk,
+                        context,
+                        exc_info=True,
+                    )
                     states, failed = [], type(error).__name__
                 else:
                     states = policy.matching_states(content, policy.state_expressions)

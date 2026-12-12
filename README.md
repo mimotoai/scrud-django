@@ -2904,7 +2904,9 @@ has committed (the two do not commit atomically: `docs/follow-ups.md`,
   (`app_label.Model`) and has no link (`href` `null`: scrud cannot reverse an
   app's own routes); when its `state_of` or `contexts_for` raised, it is
   stranded in no state with `error`, the exception's class name (it could
-  not be written either). A database error is raised, not reported.
+  not be written either), and the exception is logged as a warning, with
+  its traceback, on the `scrud_django.workflow` logger. A database error is
+  raised, not reported.
 - The refusal names the instances whatever the adopter may read: adoption
   is administrative, as a `TypeDefinition`'s schema check is.
 - It applies to superusers too: it is an integrity check, not workflow

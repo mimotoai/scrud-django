@@ -206,7 +206,7 @@ def test_every_article_in_one_state_adopts(front_end, registry):
 
 
 @pytest.mark.django_db
-def test_a_raising_state_of_is_stranded_with_its_error(front_end, registry):
+def test_a_raising_state_of_is_stranded_with_its_error(front_end, registry, caplog):
     def state_of(row):
         if row.title == "broken":
             raise ValueError("no state")
@@ -222,6 +222,17 @@ def test_a_raising_state_of_is_stranded_with_its_error(front_end, registry):
     assert response.status_code == 409, response.content
     assert response.json()["stranded"] == [entry(broken, error="ValueError")]
     assert adopted_of(policy) is None
+    # Logged with its traceback, not only named.
+    (record,) = [
+        record for record in caplog.records if record.name == "scrud_django.workflow"
+    ]
+    assert record.levelname == "WARNING"
+    assert record.getMessage() == (
+        f"Adopting a policy for {ARTICLE}: the governed row tests.Article pk "
+        f"{broken.pk} could not be checked in context 'org' (its contexts_for "
+        "or state_of raised); it is stranded."
+    )
+    assert record.exc_info[0] is ValueError
 
 
 @pytest.mark.django_db
