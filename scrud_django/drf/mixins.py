@@ -1214,9 +1214,10 @@ class ResourceViewMixin(
         """Forget the resource types `get_resource_type` read (a view
         instance serves one request; this keeps a reused one from serving a
         stale type), DRF's, then, inside a locked write (`dispatch`), the
-        ``WorkflowPolicy`` type lock (`lock_if_workflow_policy`) before the
-        row is read: every ``WorkflowPolicy`` write locks the type row and then
-        the policy's row, in that order, so two cannot deadlock."""
+        ``WorkflowPolicy`` type lock (`lock_if_workflow_policy`, taken for a
+        ``WorkflowPolicy`` and for a ``WorkflowPolicyRevision``) before the
+        row is read: every such write locks the type row and then its own
+        row, in that order, so two cannot deadlock."""
         self._scrud_resource_types = {}
         super().initial(request, *args, **kwargs)
         if self.locked_write_db is not None:

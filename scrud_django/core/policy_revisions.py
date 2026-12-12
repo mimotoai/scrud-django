@@ -20,8 +20,9 @@ adopts (`adopted_revision`) decides writes, through the policy lookup
 
 It also holds the rules a ``WorkflowPolicy`` write follows because of its
 revisions: the revisioned form's (`validate_revisioned_policy`: a name, no
-state fields, its type and context fixed, ``adopted`` naming one of its
-revisions), the server-owned ``last_revision`` (`check_last_revision`), and
+state fields, ``adopted`` naming one of its revisions; its type and context
+fixed are `check_type_and_context_kept`'s, which
+``scrud_django.core.workflow.validate_policy_write`` runs beside it), the server-owned ``last_revision`` (`check_last_revision`), and
 the delete refusals of a policy with revisions and of an adopted revision
 (`refuse_delete`)."""
 
@@ -106,7 +107,8 @@ def next_revision(policy: Resource) -> int:
     """The number of the next revision of the stored `policy`: its
     ``last_revision`` (the number of the last one drafted, which
     `record_revision` writes; absent or ``null``, 0) plus one. A
-    ``last_revision`` that is not a number is ``ImproperlyConfigured``."""
+    ``last_revision`` that is not a non-negative int (a bool or a negative
+    number included) is ``ImproperlyConfigured``."""
     last = policy.content.get("last_revision")
     if last is None:
         return 1
@@ -214,9 +216,11 @@ def validate_revisioned_policy(
     fields), its ``name`` is a non-empty string, and its ``adopted`` is
     absent, ``null`` or, on a PUT, the number of one of the policy's own
     revisions in its context on database `using` (`revisions_of`); a create
-    adopts none, as no revision can name a policy not yet stored. Its
-    ``resource_type`` and ``rbac_context`` are checked by
-    `check_type_and_context_kept`. It never changes `body`."""
+    adopts none, as no revision can name a policy not yet stored. It does not
+    check that ``resource_type`` and ``rbac_context`` are kept: its caller,
+    ``scrud_django.core.workflow.validate_policy_write``, runs
+    `check_type_and_context_kept` for that. `stored` is unused (kept so the
+    two checks share a signature). It never changes `body`."""
     if "restrict_update" in body:
         raise WorkflowPolicyInvalidError(
             "A revisioned WorkflowPolicy (one without initial_states, states "
@@ -295,7 +299,9 @@ def refuse_delete(instance: Resource, using: str) -> None:
     many: delete them first), and the ``WorkflowPolicyRevision`` its policy
     adopts (`adopted_revision`, the rule the policy lookup applies;
     `WorkflowPolicyRevisionInUseError`: adopt another, or none, first).
-    Any other resource is not refused. Run by
+    Revisions in any context count (`revisions_of`): one stored past the API
+    in another context still blocks a policy's delete. Any other resource is
+    not refused. Run by
     ``scrud_django.core.writes.destroy`` once the delete is authorized."""
     type_uri = instance.resource_type.type_uri
     if type_uri == WORKFLOW_POLICY_TYPE_URI:
