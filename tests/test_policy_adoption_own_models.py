@@ -13,15 +13,17 @@ Each test runs on both front ends: a revisioned policy for ``tests://Article``
 in "org" whose revisions an administrator drafts and adopts through the API."""
 
 import json
+from uuid import uuid4
 
 import pytest
 from django.db import DatabaseError, connections, transaction
 from django.test import Client, override_settings
 from django.urls import get_resolver
 from django.utils.http import quote_etag
+from django.utils.timezone import now
 
 from scrud_django.core import adoption, transitions, writes
-from scrud_django.models import Resource
+from scrud_django.models import Resource, ResourceType
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
@@ -289,14 +291,60 @@ def test_a_database_error_is_raised_not_reported(front_end, registry, raising):
 
 @pytest.mark.django_db
 def test_rows_are_locked_in_batches(front_end, registry, monkeypatch):
+    """Both scans, of the type's resources and of the governed rows, lock
+    their candidates by key (``locking_by_key``, ``select_for_update``),
+    `LOCK_BATCH_SIZE` at a time, in key order."""
     monkeypatch.setattr(adoption, "LOCK_BATCH_SIZE", 2)
     policy = article_flow(front_end, REVISION_1)
+    # Resources of the type IRI too (stored past the API).
+    article_type = ResourceType.objects.create(
+        type_uri=ARTICLE,
+        slug="adoption-batched-articles",
+        modified_at=now(),
+        etag=uuid4().hex,
+        revision="1",
+    )
+    resources = [
+        Resource.objects.create(
+            resource_type=article_type,
+            content={"rbac_context": "org", "state": "lost"},
+            etag=uuid4().hex,
+            modified_at=now(),
+        )
+        for _ in range(3)
+    ]
     lost = [article("lost") for _ in range(5)]
+    batches = []
+    lock = adoption.locking_by_key
+
+    def spied(model, keys, using, *, batch_size):
+        for queryset in lock(model, keys, using, batch_size=batch_size):
+            # Evaluated here (its rows cached for the caller): the batch.
+            locked = [row.pk for row in queryset]
+            batches.append(
+                (model._meta.label, queryset.query.select_for_update, locked)
+            )
+            yield queryset
+
+    monkeypatch.setattr(adoption, "locking_by_key", spied)
 
     response = put_policy(front_end, policy, adopted=1)
 
     assert response.status_code == 409, response.content
-    assert response.json()["stranded"] == [entry(row) for row in lost]
+    stranded = response.json()["stranded"]
+    assert [found["key"] for found in stranded[:3]] == [
+        str(resource.pk) for resource in resources
+    ]
+    assert stranded[3:] == [entry(row) for row in lost]
+    keys = [resource.pk for resource in resources]
+    rows = [row.pk for row in lost]
+    assert batches == [
+        ("scrud_django.Resource", True, keys[:2]),
+        ("scrud_django.Resource", True, keys[2:]),
+        ("tests.Article", True, rows[:2]),
+        ("tests.Article", True, rows[2:4]),
+        ("tests.Article", True, rows[4:]),
+    ]
 
 
 @pytest.mark.django_db
