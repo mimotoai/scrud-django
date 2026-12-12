@@ -15,12 +15,12 @@ in "org" whose revisions an administrator drafts and adopts through the API."""
 import json
 
 import pytest
-from django.db import DatabaseError
-from django.test import Client
+from django.db import DatabaseError, connections, transaction
+from django.test import Client, override_settings
 from django.urls import get_resolver
 from django.utils.http import quote_etag
 
-from scrud_django.core import adoption, transitions
+from scrud_django.core import adoption, transitions, writes
 from scrud_django.models import Resource
 from scrud_django.registration import (
     ResourceRegistration,
@@ -348,3 +348,110 @@ def test_governed_models_answers_the_first_version_registration(registry):
     assert model is Post
     assert governed.state_of is first_state
     assert governed == transitions.governing(Post, iri, versioned=True)
+
+
+class ArticlesOnOther:
+    """A database router writing ``tests.Article``'s rows on "other" (and
+    nothing else: the policy, its revisions and the resources stay on
+    "default")."""
+
+    def db_for_write(self, model, **hints):
+        return "other" if model is Article else None
+
+    db_for_read = db_for_write
+
+
+@pytest.mark.django_db(databases=["default", "other"])
+def test_rows_are_checked_on_their_models_database(front_end, registry):
+    """A governed model's rows are scanned and locked where the model is
+    written (``router.db_for_write``), not on the policy's database."""
+    policy = article_flow(front_end, REVISION_1)
+    with override_settings(DATABASE_ROUTERS=[ArticlesOnOther()]):
+        article("draft")
+        lost = article("lost")
+        assert not Article.objects.using("default").exists()
+
+        response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 409, response.content
+    assert response.json()["stranded"] == [entry(lost)]
+    assert adopted_of(policy) is None
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "other"])
+def test_rows_on_another_database_stay_locked_until_the_adoption_commits(
+    committed_types, front_end, registry, monkeypatch
+):
+    """The rows of a model written on another database than the policy's
+    are locked in a transaction there that encloses the policy write's: it
+    commits after the policy's, so that an update of one of them waits for
+    the adoption to commit."""
+    policy = article_flow(front_end, REVISION_1)
+    client = admin()
+    events = []
+
+    def recording(alias):
+        connection = connections[alias]
+        commit = connection.commit
+
+        def recorded():
+            events.append(("commit", alias))
+            commit()
+
+        monkeypatch.setattr(connection, "commit", recorded)
+
+    lock = adoption.locking_by_key
+
+    def spied(model, keys, using, **kwargs):
+        events.append(("lock", model._meta.label, using))
+        assert connections[using].in_atomic_block
+        return lock(model, keys, using, **kwargs)
+
+    with override_settings(DATABASE_ROUTERS=[ArticlesOnOther()]):
+        article("draft")
+        stored = Resource.objects.get(pk=policy.pk)
+        recording("default")
+        recording("other")
+        monkeypatch.setattr(adoption, "locking_by_key", spied)
+
+        response = client.put(
+            api_url(front_end, "workflow-policies-detail", args=[policy.pk]),
+            json.dumps(dict(stored.content, adopted=1)),
+            content_type="application/json",
+            HTTP_IF_MATCH=quote_etag(stored.etag),
+        )
+
+    assert response.status_code == 200, response.content
+    locked = events.index(("lock", "tests.Article", "other"))
+    assert events[locked + 1 :] == [("commit", "default"), ("commit", "other")]
+    assert adopted_of(policy) == 1
+
+
+@pytest.mark.django_db(databases=["default", "other"])
+def test_enclosing_ends_with_the_outermost_write_transaction():
+    """`enclosing` opens a transaction on each other database that ends
+    with the outermost ``write_transaction`` on the write's database; with
+    the block itself outside one, or when a transaction opened there since
+    is still open (ending it first would close them out of order)."""
+    default, other = connections["default"], connections["other"]
+    depth, default_depth = len(other.atomic_blocks), len(default.atomic_blocks)
+    with writes.write_transaction("default"):
+        with transaction.atomic(using="other"):
+            with writes.enclosing(["other"], "default"):
+                assert len(other.atomic_blocks) == depth + 2
+            # Opened while another opened since is open: the block's own.
+            assert len(other.atomic_blocks) == depth + 1
+        with writes.enclosing(["other", "default"], "default"):
+            assert len(other.atomic_blocks) == depth + 1
+            assert len(default.atomic_blocks) == default_depth + 1
+        # Still open: it ends after the write transaction.
+        assert len(other.atomic_blocks) == depth + 1
+        with writes.write_transaction("default"):
+            # Not the outermost: the outermost's, opened once.
+            with writes.enclosing(["other"], "default"):
+                assert len(other.atomic_blocks) == depth + 1
+        assert len(other.atomic_blocks) == depth + 1
+    assert len(other.atomic_blocks) == depth
+    with writes.enclosing(["other"], "default"):
+        assert len(other.atomic_blocks) == depth + 1
+    assert len(other.atomic_blocks) == depth

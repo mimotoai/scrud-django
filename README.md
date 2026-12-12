@@ -2870,10 +2870,14 @@ instances are the type's resources whose contexts include the policy's, and
 the rows of each of an app's own models governed under the type's IRI
 (`govern`, see
 [Your own models with workflow (ninja)](#your-own-models-with-workflow-ninja))
-whose `contexts_for` includes it, read through its `state_of`; a row in no
+whose `contexts_for` includes it, read through its `state_of`, on the
+database the model is written on (`router.db_for_write(model)`); a row in no
 context is under the settings default only and is not checked. The instances are read with their rows locked, so
 an update of one waits for the adoption and is then decided under what it
-put in effect. The refusal is a 409:
+put in effect: rows on another database than the policy's are locked in a
+transaction there that the write opens first and ends after the policy's
+has committed (the two do not commit atomically: `docs/follow-ups.md`,
+`adoption-cross-database-commit`). The refusal is a 409:
 
 ```json
 {

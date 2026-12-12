@@ -64,6 +64,44 @@ The same test with a governed own model (`tests.Article` under
 `tests://Article`, created through `ModelWorkflow.write` or
 `checked_save`) strands the row the same way.
 
+<a id="adoption-cross-database-commit"></a>
+## adoption-cross-database-commit: an adoption and the rows it locks on another database do not commit atomically
+
+An adoption checks the rows of an app's own models governed under the
+policy's type on the database each model is written on
+(`router.db_for_write`; `scrud_django/core/adoption.py`, `stranded_rows`),
+which may not be the policy's. The save opens a transaction on each such
+database before the policy's (`scrud_django.core.writes.enclosing`, from
+`save_checked`) and ends it after the policy's has ended, so the rows' locks
+are held until the adoption has committed and an update of one waits for
+it. There is no two-phase commit: the policy's database commits first, then
+the other. A failure between the two (the other database's commit failing,
+the process dying) leaves the adoption committed; since the other
+transaction only read and locked rows for the check, nothing is lost there,
+but anything else the request wrote on that database inside it (a receiver
+or `after_write` hook writing there) is rolled back while the policy's write
+stands. The policy's rollback does not roll the other back either: when the
+write answers an error without raising (a 409 rolled back through
+`write_transaction`'s `rollback()`), the other transaction commits what was
+written in it.
+
+The locks are held past the policy's commit only when the outermost
+`write_transaction` on the policy's database is the write's (every API
+front end's) or `save_checked`'s own transaction is outermost. A caller
+saving a policy in a transaction of its own on that database, which
+outlasts both, commits after the other database's transaction has ended
+(the lock window this closes is open again there), as does one opening a
+transaction on the other database inside the write and keeping it open
+across the save (`enclosing` then opens the transaction in its own block).
+
+Test: with `tests.Article` routed to "other" (as
+`tests/test_policy_adoption_own_models.py`'s `ArticlesOnOther`), on
+PostgreSQL, adopt a revision through the API with "other"'s `commit`
+patched to raise once the policy's database has committed: the policy
+adopts the revision (200 or a 500 after the commit) while a write of
+`tests.Article` made by an `after_write` hook on "other" is lost; it should
+either commit with the adoption or roll the adoption back.
+
 <a id="adoption-grant-scan"></a>
 ## adoption-grant-scan: adoption does not report grants naming dropped transitions
 

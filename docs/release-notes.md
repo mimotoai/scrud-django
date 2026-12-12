@@ -48,7 +48,10 @@ today's checks are accepted as before, with these exceptions:
 * **Adoption** is a PUT of the policy changing `adopted`. It is refused
   (409, `workflow-policy-revision-stranded`, listing up to 100 of them and
   counting all) when a resource of the policy's type in its context, or a
-  row of an app's own model governed under it, would be in no state or in
+  row of an app's own model governed under it (read on the database the
+  model is written on, its rows locked until the adoption commits; the two
+  databases do not commit atomically, follow-up
+  `adoption-cross-database-commit`), would be in no state or in
   several of what it puts in effect, superusers included. From its commit
   the write check, `may_act`, `actionable` and `my-work` follow the adopted
   revision. Drafting needs `http.POST` on `WorkflowPolicyRevision`, adopting

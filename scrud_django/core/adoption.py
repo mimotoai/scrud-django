@@ -19,20 +19,26 @@ Server-side writes (``ResourceRegistration``) skip it, as they skip a
 policy's validation. The instances are the type's resources in the
 context (`stranded_resources`), then the rows in the context of each app's
 own model governed under the type's IRI (`stranded_rows`;
-``scrud_django.core.transitions.govern``), each read with its row locked, so
-that an update of one waits for the adoption and is then decided under the
-policy it put in effect. A create of an instance committing between the
-scan and the adoption's commit is not seen (follow-up
-``adoption-create-race``).
+``scrud_django.core.transitions.govern``), on the database the model is
+written on, each read with its row locked, so that an update of one waits
+for the adoption and is then decided under the policy it put in effect.
+The rows on another database than the policy's are locked in a
+transaction there that the save opens before the policy's and that ends
+after it (``scrud_django.core.writes.enclosing``), so their locks are held
+until the adoption has committed; the two databases do not commit
+atomically (follow-up ``adoption-cross-database-commit``). A create of an
+instance committing between the scan and the adoption's commit is not seen
+(follow-up ``adoption-create-race``).
 
 A refusal names every stranded instance, up to `STRANDED_CAP` of them, and
 how many there are, whatever the adopter may read: an adoption is
 administrative, as a ``TypeDefinition``'s schema check is."""
 
 from collections.abc import Iterator, Mapping
+from contextlib import ExitStack
 from itertools import chain
 
-from django.db import DatabaseError
+from django.db import DatabaseError, router, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.urls import NoReverseMatch
 from scoped_rbac.rbac_contexts import DEFAULT_CONTEXT
@@ -89,7 +95,10 @@ def check_adoption(
     none, the settings default for its type (none: no check). The instances
     are its type's resources there (`stranded_resources`), then the rows
     there of the app's own models governed under its type
-    (`stranded_rows`); the refusal names the first `STRANDED_CAP` of them,
+    (`stranded_rows`, each model's on its own database, in the transaction
+    there the save opened, ``scrud_django.core.writes.enclosing``, else in
+    one of the check's own, holding their locks until it ends only); the
+    refusal names the first `STRANDED_CAP` of them,
     resources first, with links on the API serving `request` (none for a
     row), and counts them all. An ``adopted`` naming none of the
     policy's revisions now, under the lock (one deleted since the write's
@@ -120,12 +129,21 @@ def check_adoption(
     scans = [
         stranded_resources(type_uri, context, policy, using, request=request)
         for context in contexts
-    ] + [stranded_rows(type_uri, context, policy, using) for context in contexts]
+    ] + [stranded_rows(type_uri, context, policy) for context in contexts]
     stranded, count = [], 0
-    for found in chain.from_iterable(scans):
-        count += 1
-        if len(stranded) < STRANDED_CAP:
-            stranded.append(found)
+    with ExitStack() as unenclosed:
+        # The save encloses the write in a transaction on each database of
+        # the governed rows (`scrud_django.core.writes.save_checked`); one
+        # it did not enclose (its type changed under the lock, a caller
+        # saving past it) is scanned in a transaction of its own, which
+        # holds the rows' locks until the scan ends only.
+        for alias in row_databases(type_uri) - {using}:
+            if not transaction.get_connection(alias).in_atomic_block:
+                unenclosed.enter_context(transaction.atomic(using=alias))
+        for found in chain.from_iterable(scans):
+            count += 1
+            if len(stranded) < STRANDED_CAP:
+                stranded.append(found)
     if not count:
         return
     raise WorkflowRevisionStrandsError(
@@ -185,12 +203,21 @@ def stranded_resources(
             }
 
 
+def row_databases(type_uri: str) -> set[str]:
+    """The databases the rows of the app's own models governed under the
+    type `type_uri` are written on (``router.db_for_write`` of each model
+    ``scrud_django.core.transitions.governed_models`` answers), where
+    `stranded_rows` scans and locks them."""
+    return {router.db_for_write(model) for model, _ in governed_models(type_uri)}
+
+
 def stranded_rows(
-    type_uri: str, context: str, policy: WorkflowPolicy, using: str
+    type_uri: str, context: str, policy: WorkflowPolicy
 ) -> Iterator[dict]:
-    """Each row on database `using` of an app's own model governed under
-    the type `type_uri` (``scrud_django.core.transitions.governed_models``:
-    the registration deciding its checked writes) that is in `context` and
+    """Each row of an app's own model governed under the type `type_uri`
+    (``scrud_django.core.transitions.governed_models``: the registration
+    deciding its checked writes), on the database the model is written on
+    (``router.db_for_write``, `row_databases`), that is in `context` and
     in no state, or in several, of `policy`, model by model, in key order,
     as ``{"model": str, "key": str, "href": None, "states": list[str]}``:
     its model's label (``app_label.Model``), its key, no link (the core
@@ -206,7 +233,8 @@ def stranded_rows(
     Own models have no context index: the keys come from a scan of each
     model's rows through its ``_default_manager`` (so a row its filter
     hides is not checked), kept when their ``contexts_for`` includes
-    `context` (or raises); the rows are then locked by key and read again
+    `context` (or raises); the rows are then locked by key (in the caller's
+    transaction on the model's database, `check_adoption`) and read again
     through its ``_base_manager``
     (``scrud_django.models.resource.locking_by_key``, `LOCK_BATCH_SIZE` at a
     time: the model's table alone, no joins, no ``select_related`` or
@@ -217,6 +245,7 @@ def stranded_rows(
     it); a related row the default manager would join is loaded lazily, a
     query each."""
     for model, governed in governed_models(type_uri):
+        using = router.db_for_write(model)
         rows = model._default_manager.using(using)
         keys = [
             row.pk

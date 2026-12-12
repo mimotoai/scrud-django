@@ -46,19 +46,20 @@ import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 
 import fastjsonschema
 import reversion
-from django.db import transaction
+from django.db import connections, transaction
 from django.db.models import ProtectedError
 from scoped_rbac import access
 from scoped_rbac.policy import Permission
 from scrudful._django import precondition_headers
 
 from scrud_django.core import lists
-from scrud_django.core.adoption import check_adoption
+from scrud_django.core.adoption import check_adoption, row_databases
 from scrud_django.core.authz import (
     _consume_workflow_mark,
     _workflow_decision,
@@ -840,6 +841,10 @@ def save_checked(
             recheck=recheck_saved,
             queryset=queryset,
         )
+        # The databases besides `using` of the governed rows an adoption
+        # scans and locks (`scrud_django.core.adoption.stranded_rows`),
+        # whose transactions there end after the write's.
+        others = set()
         if takes_policy_lock(resource_type.type_uri):
             # The content the write replaces, before `save` changes it: an
             # adoption is told by it (`check_adoption`).
@@ -848,10 +853,22 @@ def save_checked(
                 run = serialized_policy_save(run, using, prior=prior, request=request)
             else:
                 run = serialize(run, using, prior=prior)
+            # Only a policy's PUT can be an adoption (`adopts`), and it keeps
+            # the policy's type (`check_type_and_context_kept`).
+            if (
+                resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI
+                and isinstance(prior, Mapping)
+                and isinstance(prior.get("resource_type"), str)
+            ):
+                others = row_databases(prior["resource_type"])
         after_write = write_hooks(resource_type).after_write
         # The request's user acts for every save of the write: the one
         # checked, and those its post-save receivers and after_write make.
-        with acting_as(request_actor(request)), transaction.atomic(using=using):
+        with (
+            enclosing(others, using),
+            acting_as(request_actor(request)),
+            transaction.atomic(using=using),
+        ):
             if instance is None:
                 result = check.create(run, db=using)
             else:
@@ -1163,12 +1180,76 @@ def answered_content(
     return content_of(saved) if answered is None else answered
 
 
+@dataclass
+class _Enclosure:
+    """What `enclosing` needs of the outermost `write_transaction` open on a
+    database: the stack of the transactions it opens on other databases,
+    which end after that one; the depth of each database's atomic blocks
+    when it opened; and the databases it has opened one on."""
+
+    stack: ExitStack
+    depths: Mapping[str, int]
+    opened: set[str]
+
+
+# The enclosure of the outermost `write_transaction` open on each database.
+_ENCLOSING: ContextVar[Mapping[str, _Enclosure] | None] = ContextVar(
+    "scrud_django_enclosing", default=None
+)
+
+
 @contextmanager
 def write_transaction(using: str):
     """A write's transaction on database `using`, yielding a ``rollback()``
-    that marks it to roll back when it ends rather than commit."""
-    with transaction.atomic(using=using):
-        yield lambda: transaction.set_rollback(True, using=using)
+    that marks it to roll back when it ends rather than commit.
+
+    A transaction `enclosing` opens on another database while it is open (the
+    outermost one on `using`) ends once it has ended: rolled back when it
+    ends with an exception, else committed (only after it, so that the
+    locks taken there are held until the write on `using` has committed;
+    the two do not commit atomically, follow-up
+    ``adoption-cross-database-commit``)."""
+    enclosures = _ENCLOSING.get() or {}
+    if using in enclosures:
+        with transaction.atomic(using=using):
+            yield lambda: transaction.set_rollback(True, using=using)
+        return
+    with ExitStack() as others:
+        depths = {alias: len(connections[alias].atomic_blocks) for alias in connections}
+        token = _ENCLOSING.set({**enclosures, using: _Enclosure(others, depths, set())})
+        try:
+            with transaction.atomic(using=using):
+                yield lambda: transaction.set_rollback(True, using=using)
+        finally:
+            _ENCLOSING.reset(token)
+
+
+@contextmanager
+def enclosing(aliases, using: str):
+    """A block in which there is a transaction on each database of
+    `aliases` but `using`, opened before the write's transaction on `using`
+    that the block encloses, and ending after it: that of the outermost
+    `write_transaction` open on `using` (opened once per database, when
+    every transaction opened there since it opened has ended: ending one
+    opened since first would close them out of order); otherwise the
+    block's own, ending with it (so that a caller writing in a transaction
+    of its own on `using`, which outlasts the block, commits after it:
+    follow-up ``adoption-cross-database-commit``)."""
+    enclosure = (_ENCLOSING.get() or {}).get(using)
+    with ExitStack() as own:
+        for alias in sorted(set(aliases) - {using}):
+            if enclosure is not None and alias in enclosure.opened:
+                # What is opened there since is inside it.
+                continue
+            atomic = transaction.atomic(using=alias)
+            if enclosure is not None and (
+                len(connections[alias].atomic_blocks) == enclosure.depths.get(alias)
+            ):
+                enclosure.stack.enter_context(atomic)
+                enclosure.opened.add(alias)
+            else:
+                own.enter_context(atomic)
+        yield
 
 
 def conditional_create_lock(resource_type, using: str):
