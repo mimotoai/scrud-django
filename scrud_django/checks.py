@@ -423,12 +423,15 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                         f"{content.get('revision')} of policy "
                         f"{content.get('policy')}) {problem}",
                         hint=(
-                            "Revisions cannot be changed: delete it (through "
-                            "the API or ResourceRegistration.delete; not while "
-                            "its policy adopts it) and draft a new one. Until "
-                            "then, if its policy adopts it, every write of the "
-                            "policy's type in its contexts fails with "
-                            "ImproperlyConfigured (a 500)."
+                            "Revisions cannot be changed: draft a valid "
+                            "revision and adopt it (or PUT the policy with "
+                            "adopted: null), then delete this one (through "
+                            "the API or ResourceRegistration.delete); a "
+                            "revision its policy does not adopt can be "
+                            "deleted directly. Until then, if its policy "
+                            "adopts it, every write of the policy's type in "
+                            "its contexts fails with ImproperlyConfigured "
+                            "(a 500)."
                         ),
                         id="scrud_django.E005",
                     )

@@ -676,7 +676,8 @@ class CompiledPolicyCache:
                     ) from e
                 raise ImproperlyConfigured(
                     f"Stored WorkflowPolicyRevision pk {revision.pk}, adopted "
-                    f"by the WorkflowPolicy pk {resource.pk}, is invalid: {e}"
+                    f"by the WorkflowPolicy pk {resource.pk}, is invalid "
+                    f"(scrud_django.E005): {e}"
                 ) from e
             with self._lock:
                 self._entries[key] = compiled
