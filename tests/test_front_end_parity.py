@@ -4474,3 +4474,53 @@ def test_a_policy_revision_put_is_refused_alike(case):
         "a WorkflowPolicyRevision cannot be changed; draft a new revision"
     ), drf
     assert drf == ninja
+
+
+def _stored_policy(client):
+    policy = registration.ResourceRegistration.register(
+        {
+            "rbac_context": "acme",
+            "resource_type": "tests://ToDo",
+            "initial_states": {"any": "true"},
+            "states": {},
+            "transitions": {},
+        },
+        "workflow-policies",
+    )
+    _user(client, superuser=True)
+    return {"policy": policy.pk}
+
+
+def _draft_of(revision):
+    """The body of a draft numbered `revision` of the case's policy."""
+
+    def body(keys):
+        return dict(
+            REVISION, policy=str(keys["policy"]), rbac_context="acme", revision=revision
+        )
+
+    return body
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "revisions-post-wrong-number",
+            "POST",
+            REVISION_PATH,
+            _stored_policy,
+            body=_draft_of(2),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_policy_revision_draft_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 400, drf
+    assert json.loads(drf.body)["detail"] == (
+        "A WorkflowPolicyRevision's revision must be its policy's next revision "
+        "number, 1; not 2."
+    ), drf
+    assert drf == ninja

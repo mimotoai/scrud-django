@@ -268,8 +268,20 @@ def test_a_revision_cannot_be_put(front_end, change):
     assert Resource.objects.get(pk=stored.pk).content == stored.content
 
 
+def no_policy(key):
+    """The refusal of a draft whose ``policy``, `key`, names no stored
+    policy in its context."""
+    sent = "it is missing" if key is ABSENT else f"not {key!r}"
+    return (
+        "A WorkflowPolicyRevision's policy must be the key of a stored "
+        f"WorkflowPolicy in the revision's rbac_context; {sent}."
+    )
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("which", ["absent", "abc", "999999", "not-a-policy"])
+@pytest.mark.parametrize(
+    "which", ["absent", "abc", "999999", "not-a-policy", "padded", "0"]
+)
 def test_policy_must_be_a_stored_policy(front_end, which):
     policy = a_policy(front_end, rbac_context="acme")
     if which == "absent":
@@ -277,13 +289,20 @@ def test_policy_must_be_a_stored_policy(front_end, which):
     elif which == "not-a-policy":
         todo = ResourceRegistration.register(dict(NOT_STARTED), "todos")
         value = str(todo.pk)
+    elif which == "padded":
+        # The policy's key with leading zeros: not the key `revisions_of`
+        # finds its revisions by.
+        value = f"00{policy.pk}"
     else:
         value = which
 
     response = draft(admin(), front_end, policy, 1, policy=value)
 
-    assert_invalid(response, "policy must be the key of a stored WorkflowPolicy")
+    assert assert_invalid(response)["detail"] == no_policy(value)
     assert last_revision(policy) is None
+    assert not Resource.objects.filter(
+        resource_type__type_uri=WORKFLOW_POLICY_REVISION_TYPE_URI
+    ).exists()
 
 
 @pytest.mark.django_db
@@ -293,7 +312,11 @@ def test_context_must_match_the_policys(front_end, context):
 
     response = draft(admin(), front_end, policy, 1, rbac_context=context)
 
-    assert_invalid(response, "rbac_context must be its policy's, 'acme'")
+    # Refused as a key no policy has: nothing of the policy in "acme" (not
+    # its context, not that it exists) is told to a writer in another.
+    detail = assert_invalid(response)["detail"]
+    assert detail == no_policy(str(policy.pk))
+    assert "acme" not in detail
     assert revisions_of(policy.pk, "default") == []
 
 

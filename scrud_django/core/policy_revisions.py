@@ -40,22 +40,14 @@ def validate_revision_write(body: Mapping, stored: Resource | None, using: str) 
     ``detail``) a ``WorkflowPolicyRevision`` write `body` replacing the
     stored revision `stored` (every PUT: a revision cannot be changed), or
     drafting one (``None``) whose ``policy`` names no stored
-    ``WorkflowPolicy`` on database `using` (`policy_of_revision`), whose
-    ``rbac_context`` is not that policy's (absent is the default context,
-    ``""``), whose state fields fail `WorkflowPolicy`'s checks, or whose
-    ``revision`` is not the policy's next number (`next_revision`). It
-    never changes `body`. The number is checked again under the lock
-    (`record_revision`)."""
+    ``WorkflowPolicy`` in its ``rbac_context`` on database `using`
+    (`policy_of_revision`), whose state fields fail `WorkflowPolicy`'s
+    checks, or whose ``revision`` is not the policy's next number
+    (`next_revision`). It never changes `body`. The policy and the number
+    are checked again under the lock (`record_revision`)."""
     if stored is not None:
         raise WorkflowPolicyInvalidError(UNCHANGEABLE)
     policy = policy_of_revision(body, using)
-    expected = rbac_contexts_of(policy.content)
-    if rbac_contexts_of(body) != expected:
-        wanted = expected[0] if len(expected) == 1 else expected
-        raise WorkflowPolicyInvalidError(
-            "A WorkflowPolicyRevision's rbac_context must be its policy's, "
-            f"{wanted!r}, not {body.get('rbac_context', '')!r}."
-        )
     try:
         WorkflowPolicy({field: body[field] for field in STATE_FIELDS if field in body})
     except ImproperlyConfigured as e:
@@ -65,17 +57,25 @@ def validate_revision_write(body: Mapping, stored: Resource | None, using: str) 
 
 def policy_of_revision(body: Mapping, using: str) -> Resource:
     """The stored ``WorkflowPolicy`` (on database `using`) whose key the
-    revision `body`'s ``policy`` is, else `WorkflowPolicyInvalidError`
-    naming ``policy``."""
+    revision `body`'s ``policy`` is, in `body`'s ``rbac_context`` (absent
+    is the default context, ``""``), else `WorkflowPolicyInvalidError`
+    naming ``policy`` and ``rbac_context``.
+
+    A key is the policy's primary key written as `revisions_of` matches it
+    (``str(pk)``: ``"007"`` is no key), so that every revision drafted is
+    found as its policy's. A policy in another context is refused exactly
+    as a key no policy has: the writer was authorized in the body's context
+    only, and learns nothing of a policy elsewhere, not even that it
+    exists."""
     key = body.get("policy")
     policy = None
-    if isinstance(key, str) and key.isascii() and key.isdigit():
+    if _is_key(key):
         policy = (
             Resource.objects.using(using)
             .filter(pk=int(key), resource_type__type_uri=WORKFLOW_POLICY_TYPE_URI)
             .first()
         )
-    if policy is None:
+    if policy is None or not _in_its_context(policy, body):
         raise _no_policy(key)
     return policy
 
@@ -123,7 +123,7 @@ def record_revision(saved: Resource, using: str) -> None:
     (``ResourceRegistration.update_locked``: a new ETag, ``modified_at`` and
     reversion version, as for any write of the policy). A draft that a
     concurrent one took the number of since its validation, or whose policy
-    was deleted since, is refused (`WorkflowPolicyInvalidError`), rolling
+    was deleted or moved to another context since, is refused (`WorkflowPolicyInvalidError`), rolling
     the write back."""
     content = saved.content
     found = policy_of_revision(content, using)
@@ -132,7 +132,8 @@ def record_revision(saved: Resource, using: str) -> None:
     policy = (
         Resource.objects.using(using).select_for_update().filter(pk=found.pk).first()
     )
-    if policy is None:  # Deleted since its validation.
+    if policy is None or not _in_its_context(policy, content):
+        # Deleted, or moved to another context, since its validation.
         raise _no_policy(content.get("policy"))
     expected = next_revision(policy)
     number = content.get("revision")
@@ -150,13 +151,32 @@ def record_revision(saved: Resource, using: str) -> None:
     )
 
 
+def _is_key(key) -> bool:
+    """Whether `key` is a primary key as `revisions_of` matches it: its
+    decimal digits, without leading zeros."""
+    return (
+        isinstance(key, str)
+        and key.isascii()
+        and key.isdigit()
+        and key == str(int(key))
+    )
+
+
+def _in_its_context(policy: Resource, body: Mapping) -> bool:
+    """Whether the stored `policy` is in exactly the contexts of the
+    revision `body`."""
+    return rbac_contexts_of(policy.content) == rbac_contexts_of(body)
+
+
 def _no_policy(key) -> WorkflowPolicyInvalidError:
     """The refusal of a revision whose ``policy``, `key`, names no stored
-    ``WorkflowPolicy``."""
+    ``WorkflowPolicy`` in its ``rbac_context``: the same whether no policy
+    has the key or one has it in another context. It names the revision's
+    own key, never anything of a stored policy."""
     sent = "it is missing" if key is None else f"not {key!r}"
     return WorkflowPolicyInvalidError(
         "A WorkflowPolicyRevision's policy must be the key of a stored "
-        f"WorkflowPolicy; {sent}."
+        f"WorkflowPolicy in the revision's rbac_context; {sent}."
     )
 
 
