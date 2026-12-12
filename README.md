@@ -2829,7 +2829,11 @@ ninja and DRF alike):
   default context, `""`); otherwise it is refused (400), alike for a key no
   policy has and for a policy in another context. Its state fields pass the
   checks a legacy policy's do (400, `workflow-policy-invalid`, with the
-  reason). `revision` is sent by the client and must be the policy's
+  reason). A policy stored past the API in neither form (missing some or
+  all of `initial_states`, `states` and `transitions`, without `name`,
+  `adopted` or `last_revision`) takes no draft (400,
+  `workflow-policy-invalid`, naming the missing fields): PUT it, in either
+  form, first. `revision` is sent by the client and must be the policy's
   `last_revision + 1` (the first is 1): a wrong or missing number is
   refused, naming the expected one. The POST records the number as the
   policy's `last_revision` (a new ETag for the policy), under the
@@ -2990,8 +2994,9 @@ revisions in its context, as one stored past the API can
 (`scrud_django.E021`): until it is fixed, every write of its type in that
 context fails with `ImproperlyConfigured` (a 500), as with two policies
 there. A policy applies to one type: one flow for several types, or for a
-type family, is not supported yet, nor are several policies for one type in
-one context (#40).
+type family, is not supported yet (scrud-django's GitLab issue #70,
+https://gitlab.com/dcharbon/scrud-django/-/work_items/70), nor are several
+policies for one type in one context (#40).
 
 ### Workflow actions
 

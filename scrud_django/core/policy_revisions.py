@@ -3,7 +3,8 @@ type holding a policy's state fields under a revision number.
 
 A revision is drafted by a POST and never changed: every PUT is refused.
 Its ``policy`` names a stored ``WorkflowPolicy`` by key (the last segment
-of its detail URL), its ``rbac_context`` is that policy's, its state fields
+of its detail URL), in either form (`_check_drafts_taken`), its
+``rbac_context`` is that policy's, its state fields
 pass the checks a policy's do, and its ``revision`` is the policy's next
 number (`next_revision`), which the client sends. The write validates the
 body (`validate_revision_write`, beside ``validate_policy_write``), then
@@ -37,6 +38,7 @@ from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import Resource, ResourceType
 from scrud_django.registration import ResourceRegistration
 from scrud_django.workflow import (
+    LEGACY_STATE_FIELDS,
     WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
@@ -59,13 +61,15 @@ def validate_revision_write(body: Mapping, stored: Resource | None, using: str) 
     stored revision `stored` (every PUT: a revision cannot be changed), or
     drafting one (``None``) whose ``policy`` names no stored
     ``WorkflowPolicy`` in its ``rbac_context`` on database `using`
-    (`policy_of_revision`), whose state fields fail `WorkflowPolicy`'s
-    checks, or whose ``revision`` is not the policy's next number
-    (`next_revision`). It never changes `body`. The policy and the number
-    are checked again under the lock (`record_revision`)."""
+    (`policy_of_revision`) or one in neither form (`_check_drafts_taken`),
+    whose state fields fail `WorkflowPolicy`'s checks, or whose
+    ``revision`` is not the policy's next number (`next_revision`). It
+    never changes `body`. The policy and the number are checked again
+    under the lock (`record_revision`)."""
     if stored is not None:
         raise WorkflowPolicyInvalidError(UNCHANGEABLE)
     policy = policy_of_revision(body, using)
+    _check_drafts_taken(policy)
     try:
         WorkflowPolicy(state_fields_of(body))
     except ImproperlyConfigured as e:
@@ -169,8 +173,9 @@ def record_revision(saved: Resource, using: str) -> None:
     (``ResourceRegistration.update_locked``: a new ETag, ``modified_at`` and
     reversion version, as for any write of the policy). A draft that a
     concurrent one took the number of since its validation, or whose policy
-    was deleted or moved to another context since, is refused
-    (`WorkflowPolicyInvalidError`), rolling the write back."""
+    was deleted, moved to another context, or put in neither form
+    (`_check_drafts_taken`) since, is refused (`WorkflowPolicyInvalidError`),
+    rolling the write back."""
     content = saved.content
     found = policy_of_revision(content, using)
     # Read again with its row locked: the latest committed content, whatever
@@ -181,6 +186,7 @@ def record_revision(saved: Resource, using: str) -> None:
     if policy is None or not _in_its_context(policy, content):
         # Deleted, or moved to another context, since its validation.
         raise _no_policy(content.get("policy"))
+    _check_drafts_taken(policy)
     expected = next_revision(policy)
     number = content.get("revision")
     if type(number) is not int or number != expected:
@@ -377,6 +383,32 @@ def _no_policy(key) -> WorkflowPolicyInvalidError:
     return WorkflowPolicyInvalidError(
         "A WorkflowPolicyRevision's policy must be the key of a stored "
         f"WorkflowPolicy in the revision's rbac_context; {sent}."
+    )
+
+
+def _check_drafts_taken(policy: Resource) -> None:
+    """Refuse (`WorkflowPolicyInvalidError`) a draft of a revision of the
+    stored `policy` unless it is revisioned
+    (``scrud_django.workflow.is_revisioned``) or has all of the legacy state
+    fields (`LEGACY_STATE_FIELDS`). A policy in neither form, stored past
+    the API (no state fields, or some only, or content that is not an
+    object), is the legacy form; its ``last_revision``, recorded by the
+    draft (`record_revision`), would make one with no state fields
+    revisioned, adopting nothing: in place of the empty policy refusing
+    every write it governs, no workflow or the settings default, reported
+    by no check. It must be put, in either form, first."""
+    content = policy.content
+    if is_revisioned(content):
+        return
+    have = content if isinstance(content, Mapping) else {}
+    missing = [field for field in LEGACY_STATE_FIELDS if field not in have]
+    if not missing:
+        return
+    raise WorkflowPolicyInvalidError(
+        "A WorkflowPolicyRevision's policy must be revisioned or have all of "
+        "initial_states, states and transitions; it is in neither form "
+        f"(missing: {', '.join(missing)}). PUT the policy, in either form, "
+        "before drafting a revision."
     )
 
 

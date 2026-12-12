@@ -786,6 +786,91 @@ def test_a_legacy_put_repairs_a_stored_policy_of_neither_form(front_end, stored)
     assert stored_content(policy) == body
 
 
+def in_neither_form(*missing):
+    """The refusal of a draft whose policy is in neither form, missing the
+    legacy state fields `missing`."""
+    return (
+        "A WorkflowPolicyRevision's policy must be revisioned or have all of "
+        "initial_states, states and transitions; it is in neither form "
+        f"(missing: {', '.join(missing)}). PUT the policy, in either form, "
+        "before drafting a revision."
+    )
+
+
+# Policies stored past the API with no state fields and none of the
+# revisioned form's fields: drafting would record a last_revision on them,
+# making them revisioned, adopting nothing (no workflow, or the settings
+# default, in place of the empty policy refusing every write).
+NEITHER_FORM_POLICIES = [
+    NEITHER_FORM,
+    dict(NEITHER_FORM, restrict_update=[]),
+    # A legacy policy missing some state fields (not revisioned whatever it
+    # records).
+    dict(NEITHER_FORM, states={}, transitions={}),
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("under_the_lock", [False, True], ids=["validated", "locked"])
+@pytest.mark.parametrize(
+    "stored",
+    NEITHER_FORM_POLICIES,
+    ids=["neither-form", "restrict-update-only", "missing-initial-states"],
+)
+def test_a_policy_of_neither_form_takes_no_draft(front_end, stored, under_the_lock):
+    api_url(front_end, "todos-list")  # the test types' routes, registered
+    policy = ResourceRegistration.register(dict(stored), "workflow-policies")
+    before = Resource.objects.get(pk=policy.pk)
+    with ExitStack() as stack:
+        if under_the_lock:
+            # Refused again by the check under the lock (`record_revision`).
+            stack.enter_context(unvalidated(front_end))
+        response = draft(admin(), front_end, policy, 1)
+
+    missing = [field for field in LEGACY_FIELDS if field not in stored]
+    detail = assert_invalid(response)["detail"]
+    assert detail == in_neither_form(*missing)
+    after = Resource.objects.get(pk=policy.pk)
+    assert (after.content, after.etag) == (stored, before.etag)
+    assert "last_revision" not in after.content
+    assert revisions_of(policy.pk, "default") == []
+    # Still the empty policy in effect, refusing every write it governs.
+    ((context, in_effect),) = workflow_policies_for(TODO, ["acme"])
+    assert (context, in_effect.resource.pk, in_effect.revision) == (
+        "acme",
+        policy.pk,
+        None,
+    )
+    assert in_effect.state_expressions == {}
+
+
+@pytest.mark.django_db
+def test_a_policy_not_an_object_takes_no_draft(front_end):
+    # Stored past the API: read as having no field (in the default context).
+    policy = a_policy(front_end)
+    stored = ["not", "an", "object"]
+    Resource.objects.filter(pk=policy.pk).update(content=stored)
+
+    response = draft(admin(), front_end, policy, 1)
+
+    assert assert_invalid(response)["detail"] == in_neither_form(*LEGACY_FIELDS)
+    assert Resource.objects.get(pk=policy.pk).content == stored
+    assert revisions_of(policy.pk, "default") == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("form", ["legacy", "revisioned"])
+def test_a_policy_of_either_form_takes_drafts(front_end, form):
+    if form == "legacy":
+        policy = a_policy(front_end, rbac_context="acme")
+    else:
+        policy = a_revisioned_policy(front_end)
+
+    created(draft(admin(), front_end, policy, 1))
+
+    assert last_revision(policy) == 1
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize("adopted", [True, "2", 0, -1, 3, 1.0, "other"], ids=repr)
 def test_adopted_must_name_one_of_its_revisions(front_end, adopted):

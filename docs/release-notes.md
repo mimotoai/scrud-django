@@ -14,6 +14,20 @@ today's checks are accepted as before, with these exceptions:
   `workflow-policy-invalid` naming the missing fields, where the JSON
   Schema refused it before (a 400 `json-invalid`): the schema now requires
   only `resource_type`;
+* a revision cannot be drafted for a policy stored past the API in neither
+  form, missing some or all of `initial_states`, `states` and
+  `transitions` without `name`, `adopted` or `last_revision` (400
+  `workflow-policy-invalid`, naming the missing fields): recording its
+  `last_revision` would make one with no state fields revisioned, adopting
+  nothing, in place of the empty policy refusing every write. PUT it, in
+  either form, first;
+* a policy stored past the API before #62 with a `name` and no state
+  fields, an empty policy refusing every write of its type in its context
+  until now, is read as revisioned with nothing adopted (the type's
+  settings default applies there, or no workflow); it cannot be told apart
+  from a revisioned policy, so no check reports it: draft a revision
+  holding its states and adopt it (a revisioned policy cannot be PUT back
+  into the legacy form);
 * see "Breaking changes" for `serialized_policy_save`, `save_checked`'s
   `serialize` and `validate_policy_write`.
 

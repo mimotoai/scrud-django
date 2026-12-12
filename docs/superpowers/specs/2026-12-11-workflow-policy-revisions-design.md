@@ -204,6 +204,12 @@ the delete refusal in `core.writes.destroy`, and the locked re-check in
     state pair, reserved names, `restrict_update`), 400
     `workflow-policy-invalid` with the reason, exactly as a legacy policy's
     write is checked today.
+  - The policy is revisioned or has all of `initial_states`, `states` and
+    `transitions`: one stored past the API in neither form takes no draft
+    (400 `workflow-policy-invalid` naming the missing fields; PUT it, in
+    either form, first), checked again under the lock. Recording its
+    `last_revision` would make one with no state fields revisioned, adopting
+    nothing. *(owner, post-review of !52.)*
   - `revision` is **sent by the client** and must be the policy's next
     number, its `last_revision + 1` (absent `last_revision` counts as 0), so
     the first is 1; anything else, or none, is refused (400 naming the

@@ -4620,6 +4620,48 @@ def test_a_policy_revision_draft_is_refused_alike(case):
     assert drf == ninja
 
 
+def _policy_of_neither_form(client):
+    # Stored past the API with no state fields (and none of the revisioned
+    # form's), with a key of its own, the same in both runs.
+    policy = store(
+        "workflow-policies",
+        LIST_KEYS,
+        {"rbac_context": "acme", "resource_type": "tests://ToDo"},
+    )
+    _user(client, superuser=True)
+    return {"policy": policy.pk}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "revisions-post-policy-of-neither-form",
+            "POST",
+            REVISION_PATH,
+            _policy_of_neither_form,
+            body=_draft_of(1),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_draft_of_a_policy_of_neither_form_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 400, drf
+    body = json.loads(drf.body)
+    assert body["type"] == (
+        "https://api.openteams.com/http-problem/workflow-policy-invalid"
+    ), body
+    assert body["detail"] == (
+        "A WorkflowPolicyRevision's policy must be revisioned or have all of "
+        "initial_states, states and transitions; it is in neither form "
+        "(missing: initial_states, states, transitions). PUT the policy, in "
+        "either form, before drafting a revision."
+    ), body
+    assert drf == ninja
+
+
 POLICY_PATH = "{mount}workflow-policies/"
 
 

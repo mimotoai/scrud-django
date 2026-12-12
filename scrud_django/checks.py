@@ -197,8 +197,8 @@ def not_checked(alias):
 
 def could_not_run(checked, alias, problem, hint=None):
     """A Warning (``scrud_django.W007``) that the database check reporting
-    `checked` (its IDs; several, ``"scrud_django.E002, E003, E005, E021 and
-    W001"``, are named as checks) failed on database `alias`, which is
+    `checked` (its IDs; several, ``"scrud_django.E002, E003, E005, E021,
+    W001 and W015"``, are named as checks) failed on database `alias`, which is
     migrated, with `problem` (an error, as text). On a database that is not migrated,
     or holds none of scrud_django's tables, the database checks report
     nothing (`not_checked`), so that ``migrate`` can run; on a migrated one
