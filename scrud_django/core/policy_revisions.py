@@ -40,6 +40,7 @@ from scrud_django.workflow import (
     WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
+    is_revisioned,
 )
 
 # The detail of a refused PUT of a revision.
@@ -175,13 +176,12 @@ def validate_revisioned_policy(
     (``scrud_django.workflow.is_revisioned``), replacing the stored policy
     `stored_pk` whose content is `stored` (both ``None`` for a create),
     unless it has no ``restrict_update`` (its revisions hold the state
-    fields), its ``name`` is a non-empty string, it keeps the stored
-    policy's ``resource_type`` and ``rbac_context`` (a policy converted from
-    the legacy form too: its revisions were drafted in its context), and its
-    ``adopted`` is absent, ``null`` or, on a PUT, the number of one of the
-    policy's own revisions on database `using` (`revisions_of`); a create
-    adopts none, as no revision can name a policy not yet stored. It never
-    changes `body`."""
+    fields), its ``name`` is a non-empty string, and its ``adopted`` is
+    absent, ``null`` or, on a PUT, the number of one of the policy's own
+    revisions in its context on database `using` (`revisions_of`); a create
+    adopts none, as no revision can name a policy not yet stored. Its
+    ``resource_type`` and ``rbac_context`` are checked by
+    `check_type_and_context_kept`. It never changes `body`."""
     if "restrict_update" in body:
         raise WorkflowPolicyInvalidError(
             "A revisioned WorkflowPolicy (one without initial_states, states "
@@ -194,16 +194,39 @@ def validate_revisioned_policy(
             "A revisioned WorkflowPolicy (one without initial_states, states "
             f"and transitions) needs a name, a non-empty string; {sent}."
         )
-    if stored is not None:
-        if body.get("resource_type") != stored.get("resource_type"):
-            raise WorkflowPolicyInvalidError(
-                "A revisioned WorkflowPolicy's resource_type cannot be changed."
-            )
-        if rbac_contexts_of(body) != rbac_contexts_of(stored):
-            raise WorkflowPolicyInvalidError(
-                "A revisioned WorkflowPolicy's rbac_context cannot be changed."
-            )
     _check_adopted(body, stored_pk, using)
+
+
+def check_type_and_context_kept(
+    body: Mapping, stored_pk: int | None, stored: Mapping | None, using: str
+) -> None:
+    """Refuse (`WorkflowPolicyInvalidError`, naming the field) a PUT of the
+    stored ``WorkflowPolicy`` `stored_pk` (whose content is `stored`;
+    ``None`` for a create, which is not refused) with the ``WorkflowPolicy``
+    write `body` changing its ``resource_type`` or ``rbac_context`` while
+    the policy is, or `body` makes it, revisioned
+    (``scrud_django.workflow.is_revisioned``), or while it has revisions on
+    database `using` (`revisions_of`), legacy or not: its revisions were
+    drafted in its context, for its type, and would otherwise detach from
+    it, or be adopted in another. A legacy policy without revisions may
+    change both, as before. It never changes `body`."""
+    if stored is None:
+        return
+    changed = [
+        field
+        for field, differs in (
+            ("resource_type", body.get("resource_type") != stored.get("resource_type")),
+            ("rbac_context", rbac_contexts_of(body) != rbac_contexts_of(stored)),
+        )
+        if differs
+    ]
+    if not changed:
+        return
+    if is_revisioned(body) or is_revisioned(stored) or revisions_of(stored_pk, using):
+        raise WorkflowPolicyInvalidError(
+            f"The {changed[0]} of a WorkflowPolicy that is revisioned or has "
+            "revisions cannot be changed."
+        )
 
 
 def check_last_revision(body: Mapping, stored: Mapping | None) -> None:
@@ -273,8 +296,8 @@ def refuse_delete(instance: Resource, using: str) -> None:
 def _check_adopted(body: Mapping, stored_pk: int | None, using: str) -> None:
     """Refuse (`WorkflowPolicyInvalidError`, naming it) the revisioned
     policy `body`'s ``adopted`` unless it is absent, ``null``, or (a PUT of
-    the stored policy `stored_pk`) the number of one of its revisions on
-    database `using`. A bool is no number."""
+    the stored policy `stored_pk`) the number of one of its revisions in
+    `body`'s context on database `using`. A bool is no number."""
     adopted = body.get("adopted")
     if adopted is None:
         return
@@ -287,7 +310,10 @@ def _check_adopted(body: Mapping, stored_pk: int | None, using: str) -> None:
     numbers = {
         number
         for revision in revisions_of(stored_pk, using)
-        if type(number := revision.content.get("revision")) is int
+        # A revision stored past the API in another context is not one of
+        # its revisions: adopting it would apply it outside its context.
+        if _in_its_context(revision, body)
+        and type(number := revision.content.get("revision")) is int
     }
     if type(adopted) is int and adopted in numbers:
         return
@@ -312,10 +338,10 @@ def _is_key(key) -> bool:
     )
 
 
-def _in_its_context(policy: Resource, body: Mapping) -> bool:
-    """Whether the stored `policy` is in exactly the contexts of the
-    revision `body`."""
-    return rbac_contexts_of(policy.content) == rbac_contexts_of(body)
+def _in_its_context(stored: Resource, body: Mapping) -> bool:
+    """Whether the stored resource `stored` (a policy, or a revision) is in
+    exactly the contexts of `body` (a revision's, or a policy's)."""
+    return rbac_contexts_of(stored.content) == rbac_contexts_of(body)
 
 
 def _no_policy(key) -> WorkflowPolicyInvalidError:

@@ -4415,10 +4415,9 @@ REVISION = {
 
 def _stored_revision(client):
     # Stored server-side, which skips the write's checks: "note" is no
-    # policy's key.
-    revision = registration.ResourceRegistration.register(
-        dict(REVISION), "workflow-policy-revisions"
-    )
+    # policy's key. With a key of its own, the same in both runs: a list's
+    # ETag hashes its resources' keys (`store`).
+    revision = store("workflow-policy-revisions", LIST_KEYS, dict(REVISION))
     _user(client, superuser=True)
     return {"item": revision.pk}
 

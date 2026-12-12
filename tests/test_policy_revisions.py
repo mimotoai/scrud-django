@@ -505,14 +505,78 @@ def delete(client, url, resource):
     return client.delete(url, HTTP_IF_MATCH=quote_etag(stored.etag))
 
 
-def assert_refused(response, *names):
-    """A 400 naming each of `names` (a schema's refusal names the field in
-    ``name``; scrud's own in ``detail``)."""
+JSON_INVALID = "https://api.openteams.com/http-problem/json-invalid"
+
+
+def assert_refused(response, field, detail):
+    """A 400 refusing `field`: the schema's (``detail`` ``None``: its
+    ``name`` is the field's path), or scrud's with exactly `detail`."""
     assert response.status_code == 400, response.content
     body = json.loads(response.content)
-    for name in names:
-        assert name in body.get("detail", "") or name in body.get("name", ""), body
+    if detail is None:
+        assert (body["type"], body["name"]) == (JSON_INVALID, f"data.{field}"), body
+    else:
+        assert (body["type"], body["detail"]) == (POLICY_INVALID, detail), body
     return body
+
+
+# The refusals of a WorkflowPolicy write, exactly.
+BOTH_FORMS = (
+    "A WorkflowPolicy has its own initial_states, states and transitions (the "
+    "legacy form) or adopts one of its revisions (adopted), not both."
+)
+NO_WAY_BACK = (
+    "A revisioned WorkflowPolicy cannot be put back into the legacy form; draft "
+    "a revision and adopt it."
+)
+NO_RESTRICT_UPDATE = (
+    "A revisioned WorkflowPolicy (one without initial_states, states and "
+    "transitions) has no restrict_update; its revisions hold it."
+)
+NEW_LAST_REVISION = (
+    "A WorkflowPolicy's last_revision is set by drafting its revisions; a new "
+    "policy has none, so leave it out."
+)
+KEEP_LAST_REVISION = (
+    "A WorkflowPolicy's last_revision is set by drafting its revisions; send it "
+    "as stored, unchanged (left out if it has none)."
+)
+
+
+def missing_state_fields(*fields):
+    return (
+        "A WorkflowPolicy with state fields of its own (the legacy form) needs "
+        f"all of initial_states, states and transitions; missing: {', '.join(fields)}."
+    )
+
+
+def no_name(sent):
+    return (
+        "A revisioned WorkflowPolicy (one without initial_states, states and "
+        f"transitions) needs a name, a non-empty string; {sent}."
+    )
+
+
+def not_its_revision(adopted):
+    return (
+        "A WorkflowPolicy's adopted must be the number of one of its revisions, "
+        f"or null; not {adopted!r}."
+    )
+
+
+def new_adopts(adopted):
+    return (
+        "A new WorkflowPolicy adopts no revision (none can name it yet): its "
+        f"adopted must be null or left out, not {adopted!r}. Draft a revision, "
+        "then adopt it."
+    )
+
+
+def kept(field):
+    return (
+        f"The {field} of a WorkflowPolicy that is revisioned or has revisions "
+        "cannot be changed."
+    )
 
 
 def assert_conflict(response, problem, *fragments):
@@ -557,7 +621,7 @@ def test_both_forms_at_once_is_refused(front_end, field, adopted):
     put = put_policy(client, front_end, policy, body, last_revision=1)
 
     for response in (posted, put):
-        assert_invalid(response, "adopted", field)
+        assert_refused(response, "adopted", BOTH_FORMS)
     assert stored_content(policy) == dict(
         PERMISSIVE_POLICY, rbac_context="acme", last_revision=1
     )
@@ -571,18 +635,28 @@ def test_a_legacy_policy_needs_all_three_state_fields(front_end, missing):
 
     response = post_policy(admin(), front_end, body)
 
-    assert_invalid(response, missing)
+    assert_refused(response, missing, missing_state_fields(missing))
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("name", [ABSENT, "", None, 7])
-def test_name_is_required_in_the_revisioned_form(front_end, name):
+@pytest.mark.parametrize(
+    "name, detail",
+    [
+        (ABSENT, no_name("it is missing")),
+        ("", no_name("not ''")),
+        # Not a string: the schema's refusal.
+        (None, None),
+        (7, None),
+    ],
+    ids=["absent", "empty", "null", "number"],
+)
+def test_name_is_required_in_the_revisioned_form(front_end, name, detail):
     body = {"resource_type": TODO, "name": name}
     body = {key: value for key, value in body.items() if value is not ABSENT}
 
     response = post_policy(admin(), front_end, body)
 
-    assert_refused(response, "name")
+    assert_refused(response, "name", detail)
 
 
 @pytest.mark.django_db
@@ -606,7 +680,12 @@ def test_adopted_must_name_one_of_its_revisions(front_end, adopted):
 
     response = put_policy(client, front_end, policy, adopted=adopted)
 
-    assert_refused(response, "adopted")
+    # A string, a bool or a float (1.0) is no integer to the schema; an
+    # integer that is the number of none of its revisions is refused by name.
+    schema_refuses = isinstance(adopted, (str, bool, float))
+    assert_refused(
+        response, "adopted", None if schema_refuses else not_its_revision(adopted)
+    )
     assert stored_content(policy) == before
     # One of its own is adopted.
     assert put_policy(client, front_end, policy, adopted=2).status_code == 200
@@ -623,7 +702,7 @@ def test_a_new_policy_adopts_nothing(front_end, adopted):
 
     response = post_policy(client, front_end, dict(REVISIONED, adopted=adopted))
 
-    assert_invalid(response, "adopted")
+    assert_refused(response, "adopted", new_adopts(adopted))
 
 
 @pytest.mark.django_db
@@ -649,8 +728,105 @@ def test_type_and_context_are_fixed(front_end, change, stored_form):
     response = put_policy(admin(), front_end, policy, body)
 
     (name,) = change
-    assert_invalid(response, name)
+    assert_refused(response, name, kept(name))
     assert stored_content(policy) == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "change",
+    [{"resource_type": "tests://Other"}, {"rbac_context": "beta"}],
+    ids=["resource_type", "rbac_context"],
+)
+def test_a_legacy_policy_with_revisions_keeps_its_type_and_context(front_end, change):
+    client = admin()
+    policy = a_policy(front_end, rbac_context="acme")
+    created(draft(client, front_end, policy, 1))
+    before = stored_content(policy)
+    (name,) = change
+
+    # Moved in the legacy form, then converted adopting the revision drafted
+    # in "acme": each refused.
+    moved = put_policy(client, front_end, policy, **change)
+    converted = put_policy(
+        client,
+        front_end,
+        policy,
+        dict(REVISIONED, adopted=1, last_revision=1, **change),
+    )
+
+    assert_refused(moved, name, kept(name))
+    assert_refused(converted, name, kept(name))
+    assert stored_content(policy) == before
+
+
+@pytest.mark.django_db
+def test_a_legacy_policy_without_revisions_may_move(front_end):
+    client = admin()
+    policy = a_policy(front_end, rbac_context="acme")
+
+    response = put_policy(
+        client, front_end, policy, rbac_context="beta", resource_type="tests://Other"
+    )
+
+    assert response.status_code == 200, response.content
+    assert stored_content(policy) == dict(
+        PERMISSIVE_POLICY, rbac_context="beta", resource_type="tests://Other"
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("how", ["revision-elsewhere", "policy-moved"])
+def test_adopted_counts_only_revisions_in_its_context(front_end, how):
+    client = admin()
+    policy = a_revisioned_policy(front_end)
+    if how == "revision-elsewhere":
+        # A revision of it stored past the API in another context.
+        ResourceRegistration.register(
+            draft_body(policy, 1, rbac_context="beta"), WORKFLOW_POLICY_REVISION_SLUG
+        )
+        ResourceRegistration.update(
+            dict(REVISIONED, last_revision=1), "workflow-policies", str(policy.pk)
+        )
+    else:
+        # Its revision drafted in "acme"; the policy moved to "beta" past the API.
+        created(draft(client, front_end, policy, 1))
+        ResourceRegistration.update(
+            dict(REVISIONED, rbac_context="beta", last_revision=1),
+            "workflow-policies",
+            str(policy.pk),
+        )
+    before = stored_content(policy)
+
+    response = put_policy(client, front_end, policy, adopted=1)
+
+    assert_refused(response, "adopted", not_its_revision(1))
+    assert stored_content(policy) == before
+
+
+def test_the_json_ld_contexts_name_every_field():
+    from importlib import resources
+
+    def context(name):
+        path = resources.files("scrud_django") / "static" / name
+        return json.loads(path.read_text())
+
+    policy, revision = (
+        context("WorkflowPolicy-ld.json"),
+        context("WorkflowPolicyRevision-ld.json"),
+    )
+
+    assert {
+        term: policy[term]["@id"] for term in ("name", "adopted", "last_revision")
+    } == {
+        "name": "openteams:PolicyName",
+        "adopted": "openteams:AdoptedRevision",
+        "last_revision": "openteams:LastRevision",
+    }
+    assert {term: revision[term]["@id"] for term in ("policy", "revision")} == {
+        "policy": "openteams:WorkflowPolicyReference",
+        "revision": "openteams:PolicyRevision",
+    }
 
 
 @pytest.mark.django_db
@@ -662,7 +838,7 @@ def test_no_way_back_to_the_legacy_form(front_end):
         admin(), front_end, policy, dict(PERMISSIVE_POLICY, **REVISIONED)
     )
 
-    assert_invalid(response, "legacy form")
+    assert_refused(response, "initial_states", NO_WAY_BACK)
     assert stored_content(policy) == before
 
 
@@ -670,7 +846,7 @@ def test_no_way_back_to_the_legacy_form(front_end):
 def test_a_revisioned_policy_has_no_restrict_update(front_end):
     response = post_policy(admin(), front_end, dict(REVISIONED, restrict_update=[]))
 
-    assert_invalid(response, "restrict_update")
+    assert_refused(response, "restrict_update", NO_RESTRICT_UPDATE)
 
 
 @pytest.mark.django_db
@@ -708,7 +884,7 @@ def test_last_revision_is_server_owned(front_end, stored_form, last_revision, st
     )
 
     if status == 400:
-        assert_invalid(response, "last_revision")
+        assert_refused(response, "last_revision", KEEP_LAST_REVISION)
         assert stored_content(policy) == before
     else:
         assert response.status_code == 200, response.content
@@ -725,7 +901,7 @@ def test_last_revision_none_stored(front_end, last_revision, status):
     )
 
     if status == 400:
-        assert_invalid(response, "last_revision")
+        assert_refused(response, "last_revision", KEEP_LAST_REVISION)
     else:
         assert response.status_code == 200, response.content
         assert stored_content(policy) == dict(REVISIONED, name="renamed")
@@ -740,7 +916,9 @@ def test_a_new_policy_has_no_last_revision(front_end, last_revision):
             client, front_end, dict(body, last_revision=last_revision)
         )
 
-        assert_refused(response, "last_revision")
+        # null is no integer to the schema.
+        detail = None if last_revision is None else NEW_LAST_REVISION
+        assert_refused(response, "last_revision", detail)
     assert not Resource.objects.filter(
         resource_type__type_uri="http://api.openteams.com/json-ld/WorkflowPolicy"
     ).exists()

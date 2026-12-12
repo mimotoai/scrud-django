@@ -75,6 +75,7 @@ from scrud_django.core.decisions import (
 from scrud_django.core.facts import the_writes_checks
 from scrud_django.core.policy_revisions import (
     check_last_revision,
+    check_type_and_context_kept,
     validate_revisioned_policy,
 )
 from scrud_django.core.versions import audit_label
@@ -174,8 +175,11 @@ def validate_policy_write(
     policy `stored_pk` whose content is `stored`, both ``None`` for a
     create) whose ``rbac_context`` is present but not a string (a policy is
     in exactly one context), that sets the server's ``last_revision``
-    (`scrud_django.core.policy_revisions.check_last_revision`), or that
-    would be a second stored policy for its type in its context
+    (`scrud_django.core.policy_revisions.check_last_revision`), that
+    changes the ``resource_type`` or ``rbac_context`` of a policy that is
+    revisioned or has revisions
+    (`scrud_django.core.policy_revisions.check_type_and_context_kept`), or
+    that would be a second stored policy for its type in its context
     (`check_policy_is_unique`); and, by its form (#62,
     ``scrud_django.workflow.is_revisioned``):
 
@@ -197,6 +201,7 @@ def validate_policy_write(
         # Stored past the API as no object: it has none of the fields.
         stored = {}
     check_last_revision(body, stored)
+    check_type_and_context_kept(body, stored_pk, stored, write_db())
     if is_revisioned(body):
         validate_revisioned_policy(body, stored_pk, stored, write_db())
     else:
