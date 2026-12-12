@@ -31,6 +31,32 @@ Fixes to consider: read the revision in the same query as the policies (a
 join or subquery on `content__policy` and `content__revision`); or treat a
 missing adopted revision found after the policy as a retry of the lookup.
 
+<a id="adoption-create-race"></a>
+## adoption-create-race: a create committing during an adoption's check is not seen
+
+An adoption of a `WorkflowPolicy` revision (or of none, putting the settings
+default in effect) is refused when it would strand an instance of the
+policy's type in its context (`scrud_django/core/adoption.py`,
+`check_adoption`). The check reads the instances with their rows locked
+(`select_for_update`), so an update of one waits and is then decided under
+the policy the adoption put in effect. A create takes no lock the check
+holds: an instance created under the old policy, committing between the
+check's scan and the adoption's commit, is not seen, and may be stranded
+under the new one (its next write refused as in no state, or in several).
+The same holds for a resource moved into the policy's context in that
+window: it was not a candidate when the keys were read. Locking the governed
+type's row, as `registration.type_locked` does for conditional creates,
+would not close it: that lock is `FOR NO KEY UPDATE` on PostgreSQL, which
+does not block the `FOR KEY SHARE` of a create's foreign key check on the
+type row.
+
+Test: on PostgreSQL, pause a create of a governed instance after its insert
+(a patched `Resource.save` waiting on an event), in a state the new revision
+lacks; meanwhile adopt that revision on another connection, which answers
+200; then let the create commit. The instance is stranded today. It should
+either wait for the adoption and be decided under the new revision, or make
+the adoption refuse it.
+
 <a id="family-describe-links"></a>
 ## family-describe-links: describe-mode hypermedia documents of family routes name no schema or context links
 

@@ -1505,7 +1505,7 @@ class ResourceViewMixin(
         except access.AccessError as exc:
             raise drf_error(exc, request) from exc
 
-    def serialized_policy_save(self, save, db):
+    def serialized_policy_save(self, save, db, *, prior=None):
         """`save` for a ``WorkflowPolicy`` or a ``WorkflowPolicyRevision``:
         inside the write's transaction, take `lock_workflow_policy_type`,
         save, and re-check what the validator checked before the lock
@@ -1513,10 +1513,16 @@ class ResourceViewMixin(
         one for its type in its contexts, `check_policy_is_unique`; a
         revision's number its policy's next, recorded on the policy), 400
         and rolled back otherwise: a concurrent write committed since is
-        seen here."""
+        seen here. A policy replacing the content `prior` is then checked as
+        an adoption (`scrud_django.core.adoption.check_adoption`), 409 and
+        rolled back when it would strand an instance of its type."""
 
         return core_writes.serialized_policy_save(
-            save, db, lock=lock_workflow_policy_type
+            save,
+            db,
+            lock=lock_workflow_policy_type,
+            prior=prior,
+            request=self.request,
         )
 
     def recheck_saved(self, obj):

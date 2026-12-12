@@ -406,3 +406,340 @@ def test_adopting_no_revision_of_its_own_is_improperly_configured(
     assert next(found) == ("any", None)
     with pytest.raises(ImproperlyConfigured, match=f"pk {policy.pk}.*adopts 2"):
         next(found)
+
+
+# The stranded-instance check (spec §3): an adoption is refused (409) when it
+# would leave a resource of the policy's type in its context in no state of
+# the policy in effect, or in several.
+
+STRANDED = "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
+# Revision 2 of the stranding tests: "done" content is in two states.
+OVERLAPPING = {
+    "initial_states": {"draft": 'state == "draft"'},
+    "states": {
+        "approved": 'state == "done"',
+        "rejected": 'state == "done" || state == "refused"',
+    },
+    "transitions": {},
+}
+
+
+def put_policy(front_end, policy, client=None, **changes):
+    """`client`'s (by default an administrator's) PUT of `policy` as
+    stored, with `changes`."""
+    stored = Resource.objects.get(pk=policy.pk)
+    return (client or admin()).put(
+        policy_url(front_end, policy),
+        json.dumps(dict(stored.content, **changes)),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(stored.etag),
+    )
+
+
+def store_content(row, content):
+    """A `CHECKLIST` whose content is `content`, stored unchecked."""
+    return Resource.objects.create(
+        resource_type=row, content=content, etag=uuid4().hex, modified_at=now()
+    )
+
+
+def entry(front_end, resource, *states):
+    """The ``stranded`` entry naming `resource`, in `states`."""
+    return {
+        "key": str(resource.pk),
+        "href": "http://testserver" + item_url(front_end, resource),
+        "states": list(states),
+    }
+
+
+def adopted_of(policy):
+    return Resource.objects.get(pk=policy.pk).content.get("adopted")
+
+
+@pytest.fixture
+def scans(monkeypatch):
+    """The ``(type_uri, context)`` of each `stranded_resources` scan."""
+    from scrud_django.core import adoption
+
+    calls = []
+    scan = adoption.stranded_resources
+
+    def recorded(type_uri, context, *args, **kwargs):
+        calls.append((type_uri, context))
+        return scan(type_uri, context, *args, **kwargs)
+
+    monkeypatch.setattr(adoption, "stranded_resources", recorded)
+    return calls
+
+
+@pytest.mark.django_db
+def test_adoption_refused_lists_stranded(front_end):
+    row, policy = revisioned_flow(front_end, REVISION_1, OVERLAPPING)
+    adopt(front_end, policy, 1)
+    store(row, "draft")
+    lost = store(row, "review")
+    done = store(row, "done")
+
+    response = put_policy(front_end, policy, adopted=2)
+
+    assert response.status_code == 409, response.content
+    assert problem(response.json()) == {
+        "type": STRANDED,
+        "title": "Workflow revision would strand resources",
+        "status": 409,
+        "detail": (
+            f"Revision 2 of workflow policy 'flow' leaves 2 resources of "
+            f"{CHECKLIST} in context 'org' in no state or in several: "
+            f"{lost.pk}, {done.pk}."
+        ),
+        "revision": 2,
+        "count": 2,
+        "stranded": [
+            entry(front_end, lost),
+            entry(front_end, done, "approved", "rejected"),
+        ],
+    }
+    assert adopted_of(policy) == 1
+
+
+@pytest.mark.django_db
+def test_cap_and_count(front_end):
+    from scrud_django.core.adoption import STRANDED_CAP
+
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    lost = [store(row, "lost") for _ in range(STRANDED_CAP + 1)]
+
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 409, response.content
+    body = response.json()
+    assert body["count"] == 101
+    assert [found["key"] for found in body["stranded"]] == [
+        str(resource.pk) for resource in lost[:100]
+    ]
+    assert body["detail"].startswith(
+        "Revision 1 of workflow policy 'flow' leaves 101 resources of "
+    ), body["detail"]
+    assert body["detail"].endswith(f"{lost[99].pk}, and 1 more."), body["detail"]
+    assert adopted_of(policy) is None
+
+
+@pytest.mark.django_db
+def test_only_the_policys_context(front_end):
+    row, policy = revisioned_flow(front_end, REVISION_1, REVISION_2)
+    adopt(front_end, policy, 1)
+    store_content(row, {"rbac_context": "elsewhere", "state": "lost"})
+
+    assert put_policy(front_end, policy, adopted=2).status_code == 200
+    assert adopted_of(policy) == 2
+
+    both = store_content(row, {"rbac_context": ["elsewhere", "org"], "state": "lost"})
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 409, response.content
+    assert response.json()["stranded"] == [entry(front_end, both)]
+    assert adopted_of(policy) == 2
+
+
+@pytest.mark.django_db
+def test_non_mapping_content_is_stranded(front_end):
+    """Review Focus 2: content that is not a mapping (a list, stored before
+    0.12.0, in the default context) and content lacking the field the
+    conditions read are stranded in no state, never a 500."""
+    row = store_defined_type(CHECKLIST, CHECKLIST_SLUG, SCHEMA, CONTEXT)
+    workflow_policy_resource_type()
+    policy = ResourceRegistration.register(
+        {"resource_type": CHECKLIST, "name": "flow"}, "workflow-policies"
+    )
+    response = admin().post(
+        api_url(front_end, f"{WORKFLOW_POLICY_REVISION_SLUG}-list"),
+        json.dumps({"policy": str(policy.pk), "revision": 1, **REVISION_1}),
+        content_type="application/json",
+    )
+    assert response.status_code == 201, response.content
+    listed = store_content(row, ["draft"])
+    fieldless = store_content(row, {"title": "no state"})
+    store_content(row, {"state": "draft"})
+
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 409, response.content
+    body = response.json()
+    assert body["stranded"] == [entry(front_end, listed), entry(front_end, fieldless)]
+    assert body["detail"].endswith(
+        f"in context '' in no state or in several: {listed.pk}, {fieldless.pk}."
+    ), body["detail"]
+
+
+@pytest.mark.django_db
+def test_rename_only_is_not_scanned(front_end, scans):
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    adopt(front_end, policy, 1)
+    store(row, "lost")
+    scans.clear()
+
+    response = put_policy(front_end, policy, name="renamed")
+
+    assert response.status_code == 200, response.content
+    assert scans == []
+    assert Resource.objects.get(pk=policy.pk).content["name"] == "renamed"
+
+
+@pytest.mark.django_db
+def test_adopt_and_rename_together_is_scanned(front_end, scans):
+    row, policy = revisioned_flow(front_end, REVISION_1, REVISION_2)
+    adopt(front_end, policy, 1)
+    lost = store(row, "lost")
+    scans.clear()
+
+    response = put_policy(front_end, policy, adopted=2, name="renamed")
+
+    assert response.status_code == 409, response.content
+    assert scans == [(CHECKLIST, "org")]
+    assert response.json()["detail"] == (
+        f"Revision 2 of workflow policy 'renamed' leaves 1 resource of "
+        f"{CHECKLIST} in context 'org' in no state or in several: {lost.pk}."
+    )
+    assert Resource.objects.get(pk=policy.pk).content["name"] == "flow"
+
+
+@pytest.mark.django_db
+def test_superusers_are_refused_too(front_end):
+    """The check is an integrity check, not workflow authorization, which a
+    superuser overrides (#31)."""
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    store(row, "lost")
+    superuser = UserFactory(is_staff=True, is_superuser=True)
+
+    response = put_policy(front_end, policy, logged_in(superuser), adopted=1)
+
+    assert response.status_code == 409, response.content
+    assert response.json()["type"] == STRANDED
+    assert adopted_of(policy) is None
+
+
+FRESH_DEFAULT = {
+    "initial_states": {"fresh": 'state == "fresh"'},
+    "states": {},
+    "transitions": {},
+}
+
+
+@pytest.mark.django_db
+def test_unadopting_checks_the_default(front_end):
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    adopt(front_end, policy, 1)
+    store(row, "fresh")
+    draft = store(row, "draft")
+
+    with override_settings(
+        SCRUD_WORKFLOW={"DEFAULT_WORKFLOW_POLICIES": {CHECKLIST: FRESH_DEFAULT}}
+    ):
+        response = put_policy(front_end, policy, adopted=None)
+
+    assert response.status_code == 409, response.content
+    body = problem(response.json())
+    assert body == {
+        "type": STRANDED,
+        "title": "Workflow revision would strand resources",
+        "status": 409,
+        "detail": (
+            f"The settings default for {CHECKLIST} leaves 1 resource of "
+            f"{CHECKLIST} in context 'org' in no state or in several: {draft.pk}."
+        ),
+        "revision": None,
+        "count": 1,
+        "stranded": [entry(front_end, draft)],
+    }
+    assert adopted_of(policy) == 1
+
+
+@pytest.mark.django_db
+def test_unadopting_without_a_default_is_not_checked(front_end, scans):
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    adopt(front_end, policy, 1)
+    store(row, "lost")
+    scans.clear()
+
+    response = put_policy(front_end, policy, adopted=None)
+
+    assert response.status_code == 200, response.content
+    assert scans == []
+    assert adopted_of(policy) is None
+
+
+@pytest.mark.django_db
+def test_converting_a_legacy_policy_is_an_adoption(front_end):
+    row = store_defined_type(CHECKLIST, CHECKLIST_SLUG, SCHEMA, CONTEXT)
+    workflow_policy_resource_type()
+    legacy = {"resource_type": CHECKLIST, "rbac_context": "org", **REVISION_1}
+    policy = ResourceRegistration.register(dict(legacy), "workflow-policies")
+    response = admin().post(
+        api_url(front_end, f"{WORKFLOW_POLICY_REVISION_SLUG}-list"),
+        json.dumps(
+            {"policy": str(policy.pk), "rbac_context": "org", "revision": 1}
+            | REVISION_2
+        ),
+        content_type="application/json",
+    )
+    assert response.status_code == 201, response.content
+    review = store(row, "review")
+    lost = store(row, "lost")
+    stored = Resource.objects.get(pk=policy.pk)
+    converted = {
+        "resource_type": CHECKLIST,
+        "rbac_context": "org",
+        "name": "flow",
+        "last_revision": 1,
+        "adopted": 1,
+    }
+
+    response = admin().put(
+        policy_url(front_end, policy),
+        json.dumps(converted),
+        content_type="application/json",
+        HTTP_IF_MATCH=quote_etag(stored.etag),
+    )
+
+    # Revision 1 here is REVISION_2's states: "review" is one of them.
+    assert response.status_code == 409, response.content
+    assert response.json()["stranded"] == [entry(front_end, lost)]
+    assert Resource.objects.get(pk=policy.pk).content == dict(legacy, last_revision=1)
+    assert review.pk != lost.pk
+
+
+@pytest.mark.django_db
+def test_server_side_saves_are_not_checked(front_end, scans):
+    """``ResourceRegistration`` writes skip the check, as they skip a
+    policy's validation."""
+    row, policy = revisioned_flow(front_end, REVISION_1)
+    store(row, "lost")
+
+    ResourceRegistration.update(
+        content=dict(Resource.objects.get(pk=policy.pk).content, adopted=1),
+        register_type="workflow-policies",
+        slug=str(policy.pk),
+    )
+
+    assert scans == []
+    assert adopted_of(policy) == 1
+
+
+@pytest.mark.django_db
+def test_a_revision_deleted_since_the_validation_is_refused(front_end, monkeypatch):
+    """Under the lock, the adopted revision is read again: one a concurrent
+    delete committed since the write's validation is refused (400) as the
+    validation refuses it, never adopted."""
+    from scrud_django.core import adoption
+
+    _, policy = revisioned_flow(front_end, REVISION_1)
+    monkeypatch.setattr(adoption, "adopted_revision", lambda *args: None)
+
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 400, response.content
+    assert response.json()["detail"] == (
+        "A WorkflowPolicy's adopted must be the number of one of its revisions, "
+        "or null; not 1."
+    )
+    assert adopted_of(policy) is None

@@ -368,6 +368,39 @@ class WorkflowPolicyRevisionInUseError(ScrudException):
         self.title = "Workflow policy revision in use"
 
 
+class WorkflowRevisionStrandsError(ScrudException):
+    """An adoption of a ``WorkflowPolicy`` revision (or of none: the settings
+    default) that would leave instances of the policy's type in its context
+    in no state, or in several, of the policy it puts in effect: 409
+    Conflict (``scrud_django.core.adoption.check_adoption``). The body adds
+    ``revision`` (the number adopted, ``None`` for the settings default),
+    ``count`` (how many instances are stranded) and ``stranded`` (up to
+    ``STRANDED_CAP`` of them, each a mapping naming one)."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "workflow_policy_revision_stranded"
+
+    def __init__(
+        self, *, revision: int | None, count: int, stranded: list[dict], detail: str
+    ):
+        super().__init__(detail)
+        self.type = (
+            "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
+        )
+        self.title = "Workflow revision would strand resources"
+        self.revision = revision
+        self.count = count
+        self.stranded = stranded
+
+    def response_data(self, context):
+        data = super().response_data(context)
+        data["revision"] = self.revision
+        data["count"] = self.count
+        data["stranded"] = [dict(entry) for entry in self.stranded]
+        return data
+
+
 class UIComponentNameTakenError(ScrudException):
     """A UI component whose ``name`` another component already has: names are
     unique site-wide."""

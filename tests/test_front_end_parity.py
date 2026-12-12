@@ -4682,3 +4682,77 @@ def test_policy_and_revision_deletes_are_refused_alike(case, problem):
         f"https://api.openteams.com/http-problem/{problem}"
     ), drf
     assert drf == ninja
+
+
+def _stranding_adoption(client):
+    """A revisioned policy for notes in "a" with revision 1 drafted, not
+    adopted; a note in "a" in none of its states and one in its one state,
+    stored with keys of their own (the refusal's detail names them); a
+    superuser logged in."""
+    policy = registration.ResourceRegistration.register(
+        {
+            "rbac_context": "a",
+            "resource_type": WORKFLOW_NOTE_TYPE_URI,
+            "name": "flow",
+            "last_revision": 1,
+        },
+        "workflow-policies",
+    )
+    registration.ResourceRegistration.register(
+        {
+            "policy": str(policy.pk),
+            "rbac_context": "a",
+            "revision": 1,
+            "initial_states": {"draft": 'state == "draft"'},
+            "states": {},
+            "transitions": {},
+        },
+        "workflow-policy-revisions",
+    )
+    store("workflow-notes", LIST_KEYS, dict(DRAFT))
+    lost = store("workflow-notes", LIST_KEYS, dict(PUBLISHED))
+    _user(client, superuser=True)
+    return {"policy": policy.pk, "lost": lost.pk}
+
+
+def _adopting(keys):
+    return {
+        "rbac_context": "a",
+        "resource_type": WORKFLOW_NOTE_TYPE_URI,
+        "name": "flow",
+        "last_revision": 1,
+        "adopted": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "policies-put-adoption-strands",
+            "PUT",
+            POLICY_PATH + "{policy}/",
+            _stranding_adoption,
+            body=_adopting,
+            headers=_etag("policy"),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_stranding_adoption_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 409, drf
+    body = json.loads(drf.body)
+    assert body["type"] == (
+        "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
+    ), drf
+    assert body["count"] == 1, drf
+    assert body["stranded"] == [
+        {
+            "key": body["stranded"][0]["key"],
+            "href": "http://testserver{mount}workflow-notes/{lost}/",
+            "states": [],
+        }
+    ], drf
+    assert drf == ninja

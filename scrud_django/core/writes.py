@@ -58,6 +58,7 @@ from scoped_rbac.policy import Permission
 from scrudful._django import precondition_headers
 
 from scrud_django.core import lists
+from scrud_django.core.adoption import check_adoption
 from scrud_django.core.authz import (
     _consume_workflow_mark,
     _workflow_decision,
@@ -669,7 +670,7 @@ def check_every_context_of_policy(
         check(request, instance)
 
 
-def serialized_policy_save(save, using: str, *, lock=None):
+def serialized_policy_save(save, using: str, *, lock=None, prior=None, request=None):
     """`save` for a ``WorkflowPolicy`` or a ``WorkflowPolicyRevision``
     (`takes_policy_lock`): inside the write's transaction on `using`, take
     the ``WorkflowPolicy`` type lock (`lock`, by default
@@ -678,7 +679,11 @@ def serialized_policy_save(save, using: str, *, lock=None):
     committed since changed it: that a saved policy is the only one for its
     type in its contexts (`check_policy_is_unique`), that a saved revision's
     number is its policy's next, which it then records on the policy
-    (`scrud_django.core.policy_revisions.record_revision`)."""
+    (`scrud_django.core.policy_revisions.record_revision`). A saved policy
+    replacing the content `prior` (``None`` for a create) is then checked
+    as an adoption (`scrud_django.core.adoption.check_adoption`, its links
+    on the API serving `request`): 409 and rolled back when it would strand
+    an instance of its type."""
 
     def locked_save():
         (lock or lock_workflow_policy_type)(using)
@@ -687,6 +692,7 @@ def serialized_policy_save(save, using: str, *, lock=None):
             record_revision(saved, using)
         else:
             check_policy_is_unique(saved.content, saved.pk)
+            check_adoption(saved, prior, using, request=request)
         return saved
 
     return locked_save
@@ -745,7 +751,9 @@ def save_checked(
     `resource_type`'s resources).
 
     A ``WorkflowPolicy``'s or ``WorkflowPolicyRevision``'s save is serialised
-    (`serialize`, by default `serialized_policy_save`). The type's ``around_save`` hook
+    (`serialize` ``(save, using, *, prior)``, given the content `instance`
+    had before the save, by default `serialized_policy_save` with the
+    request). The type's ``around_save`` hook
     (`write_hooks`), if any, wraps `save`, inside the transaction. Its
     ``after_write``, if any, runs in the same transaction once the saved
     resource passed its check (and the workflow check's mark is consumed),
@@ -833,7 +841,13 @@ def save_checked(
             queryset=queryset,
         )
         if takes_policy_lock(resource_type.type_uri):
-            run = (serialize or serialized_policy_save)(run, using)
+            # The content the write replaces, before `save` changes it: an
+            # adoption is told by it (`check_adoption`).
+            prior = None if instance is None else copy.deepcopy(instance.content)
+            if serialize is None:
+                run = serialized_policy_save(run, using, prior=prior, request=request)
+            else:
+                run = serialize(run, using, prior=prior)
         after_write = write_hooks(resource_type).after_write
         # The request's user acts for every save of the write: the one
         # checked, and those its post-save receivers and after_write make.
