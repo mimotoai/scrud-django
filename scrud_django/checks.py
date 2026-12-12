@@ -197,7 +197,7 @@ def not_checked(alias):
 
 def could_not_run(checked, alias, problem, hint=None):
     """A Warning (``scrud_django.W007``) that the database check reporting
-    `checked` (its IDs; several, ``"scrud_django.E002, E003, E005 and
+    `checked` (its IDs; several, ``"scrud_django.E002, E003, E005, E021 and
     W001"``, are named as checks) failed on database `alias`, which is
     migrated, with `problem` (an error, as text). On a database that is not migrated,
     or holds none of scrud_django's tables, the database checks report
@@ -306,7 +306,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
         except (OperationalError, ProgrammingError) as error:
             found.append(
                 could_not_run(
-                    "scrud_django.E002, E003, E005 and W001",
+                    "scrud_django.E002, E003, E005, E021 and W001",
                     alias,
                     error_text(error),
                 )

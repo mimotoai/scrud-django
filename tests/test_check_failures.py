@@ -52,7 +52,7 @@ DATABASE_CHECKS = pytest.mark.parametrize(
         (scrud_checks.check_workflow_action_types, "scrud_django.W006"),
         (
             scrud_checks.check_stored_workflow_policies,
-            "scrud_django.E002, E003, E005 and W001",
+            "scrud_django.E002, E003, E005, E021 and W001",
         ),
         (scrud_checks.check_overlong_contexts, "scrud_django.W003"),
         (scrud_checks.check_context_drift, "scrud_django.W004"),
@@ -72,9 +72,9 @@ def test_a_database_check_that_cannot_read_a_migrated_database_warns(check, chec
     assert found == [could_not_run(checked, DENIED)]
     # Several IDs (the stored-policy checks') are named as checks.
     (warning,) = found
-    if checked == "scrud_django.E002, E003, E005 and W001":
+    if checked == "scrud_django.E002, E003, E005, E021 and W001":
         assert warning.msg.startswith(
-            "The scrud_django.E002, E003, E005 and W001 database checks could "
+            "The scrud_django.E002, E003, E005, E021 and W001 database checks could "
             "not run on database 'default'"
         ), warning.msg
         assert warning.msg.endswith(": they report nothing there."), warning.msg
