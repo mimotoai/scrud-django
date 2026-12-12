@@ -671,6 +671,47 @@ def test_a_resource_moved_into_the_default_context_is_checked(front_end):
 
 
 @pytest.mark.django_db
+def test_a_resource_in_several_of_the_policys_contexts_is_counted_once():
+    """A policy stored past the API with a list ``rbac_context``
+    (``scrud_django.W001``; the API refuses one, so the check is asked
+    directly) is checked in each of its contexts; a resource in two of them
+    is stranded once, named and counted once."""
+    from scrud_django.core.adoption import check_adoption
+    from scrud_django.exceptions import WorkflowRevisionStrandsError
+
+    row = store_defined_type(CHECKLIST, CHECKLIST_SLUG, SCHEMA, CONTEXT)
+    workflow_policy_resource_type()
+    workflow_policy_revision_resource_type()
+    contexts = ["org", "team"]
+    prior = {
+        "resource_type": CHECKLIST,
+        "rbac_context": contexts,
+        "name": "flow",
+        "last_revision": 1,
+    }
+    policy = ResourceRegistration.register(dict(prior), "workflow-policies")
+    ResourceRegistration.register(
+        {"policy": str(policy.pk), "rbac_context": contexts, "revision": 1}
+        | REVISION_1,
+        WORKFLOW_POLICY_REVISION_SLUG,
+    )
+    store_content(row, {"rbac_context": "org", "state": "draft"})
+    lost = store_content(row, {"rbac_context": contexts, "state": "lost"})
+    policy.content = dict(prior, adopted=1)
+
+    with pytest.raises(WorkflowRevisionStrandsError) as refused:
+        check_adoption(policy, prior, "default")
+
+    assert refused.value.count == 1
+    assert [found["key"] for found in refused.value.stranded] == [str(lost.pk)]
+    assert str(refused.value.detail) == (
+        f"Revision 1 of workflow policy 'flow' leaves 1 resource of "
+        f"{CHECKLIST} in contexts 'org', 'team' in no state or in several: "
+        f"{lost.pk}."
+    )
+
+
+@pytest.mark.django_db
 def test_rename_only_is_not_scanned(front_end, scans):
     row, policy = revisioned_flow(front_end, REVISION_1)
     adopt(front_end, policy, 1)

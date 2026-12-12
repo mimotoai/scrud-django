@@ -103,7 +103,8 @@ def check_adoption(
     there of the app's own models governed under its type
     (`stranded_rows`, each model's on its own database, in the transaction
     there the save opened, ``scrud_django.core.writes.enclosing``, else in
-    one of the check's own, holding their locks until it ends only); the
+    one of the check's own, holding their locks until it ends only), each
+    instance once, however many of the policy's contexts it is in; the
     refusal names the first `STRANDED_CAP` of them,
     resources first, with links on the API serving `request` (none for a
     row), and counts them all. An ``adopted`` naming none of the
@@ -153,7 +154,15 @@ def check_adoption(
         for alias in row_databases(type_uri) - {using}:
             if not transaction.get_connection(alias).in_atomic_block:
                 unenclosed.enter_context(transaction.atomic(using=alias))
+        # An instance in several of the policy's contexts (a list
+        # rbac_context, scrud_django.W001) is found in each: named and
+        # counted once, as its model (none: a resource) and key.
+        seen = set()
         for found in chain.from_iterable(scans):
+            instance = (found.get("model"), found["key"])
+            if instance in seen:
+                continue
+            seen.add(instance)
             count += 1
             if len(stranded) < STRANDED_CAP:
                 stranded.append(found)
