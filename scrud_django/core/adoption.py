@@ -38,6 +38,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from itertools import chain
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError, router, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.urls import NoReverseMatch
@@ -104,7 +105,9 @@ def check_adoption(
     row), and counts them all. An ``adopted`` naming none of the
     policy's revisions now, under the lock (one deleted since the write's
     validation), is refused as the validation refuses it
-    (`WorkflowPolicyInvalidError`)."""
+    (`WorkflowPolicyInvalidError`), as is one naming a revision whose
+    states do not pass the policy checks (stored past the API,
+    ``scrud_django.E005``), naming it."""
     content = saved.content
     if not adopts(prior, content):
         return
@@ -122,10 +125,15 @@ def check_adoption(
                 "A WorkflowPolicy's adopted must be the number of one of its "
                 f"revisions, or null; not {number!r}."
             )
-        policy = WorkflowPolicy(
-            state_fields_of(revision.content), resource=saved, revision=revision
-        )
         adopting = f"Revision {number} of workflow policy {content.get('name')!r}"
+        try:
+            policy = WorkflowPolicy(
+                state_fields_of(revision.content), resource=saved, revision=revision
+            )
+        except ImproperlyConfigured as e:
+            raise WorkflowPolicyInvalidError(
+                f"{adopting} (WorkflowPolicyRevision pk {revision.pk}) is invalid: {e}"
+            ) from e
     contexts = rbac_contexts_of(content)
     scans = [
         stranded_resources(type_uri, context, policy, using, request=request)

@@ -901,6 +901,37 @@ def test_server_side_saves_are_not_checked(front_end, scans):
 
 
 @pytest.mark.django_db
+def test_adopting_a_revision_that_does_not_compile_is_refused(front_end):
+    """A revision stored past the API whose states do not pass the policy
+    checks (``scrud_django.E005``) cannot be adopted: a 400 naming it, as
+    the API refuses an invalid policy, not a 500."""
+    _, policy = revisioned_flow(front_end, REVISION_1)
+    revision = Resource.objects.get(
+        resource_type__type_uri=WORKFLOW_POLICY_REVISION_TYPE_URI,
+        content__policy=str(policy.pk),
+    )
+    broken = dict(
+        revision.content,
+        transitions={"submit": {"from": "draft", "to": "nowhere"}},
+    )
+    Resource.objects.filter(pk=revision.pk).update(content=broken)
+
+    response = put_policy(front_end, policy, adopted=1)
+
+    assert response.status_code == 400, response.content
+    body = response.json()
+    assert body["type"] == (
+        "https://api.openteams.com/http-problem/workflow-policy-invalid"
+    ), body
+    assert body["detail"].startswith(
+        f"Revision 1 of workflow policy 'flow' (WorkflowPolicyRevision pk "
+        f"{revision.pk}) is invalid: "
+    ), body["detail"]
+    assert "nowhere" in body["detail"], body["detail"]
+    assert adopted_of(policy) is None
+
+
+@pytest.mark.django_db
 def test_a_revision_deleted_since_the_validation_is_refused(front_end, monkeypatch):
     """Under the lock, the adopted revision is read again: one a concurrent
     delete committed since the write's validation is refused (400) as the
