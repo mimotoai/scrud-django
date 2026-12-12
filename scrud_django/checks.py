@@ -272,7 +272,6 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
     (`could_not_run`, ``scrud_django.W007``).
     """
     from django.core.exceptions import ImproperlyConfigured
-    from django.db.utils import OperationalError, ProgrammingError
 
     from scrud_django.core.policy_revisions import adopted_revision
     from scrud_django.mixins.resource_mixin import rbac_contexts_of
@@ -323,7 +322,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                 and policy.content.get("adopted") is not None
                 and adopted_revision(policy.pk, policy.content, alias) is None
             }
-        except (OperationalError, ProgrammingError) as error:
+        except DatabaseError as error:
             found.append(
                 could_not_run(
                     "scrud_django.E002, E003, E005, E021, W001 and W015",

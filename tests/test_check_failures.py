@@ -7,7 +7,7 @@ the check would otherwise hide."""
 
 import pytest
 from django.core import checks
-from django.db import ProgrammingError, connections
+from django.db import DataError, ProgrammingError, connections
 from django.test import override_settings
 from django.urls import reverse
 
@@ -159,7 +159,12 @@ def test_a_database_check_skips_a_database_without_scrud_djangos_tables(check, c
 
 
 @pytest.mark.django_db
-def test_the_adopted_revision_read_of_e021_warns_when_it_fails(monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [ProgrammingError("permission denied for table"), DataError("bad data")],
+    ids=["ProgrammingError", "DataError"],
+)
+def test_the_adopted_revision_read_of_e021_warns_when_it_fails(monkeypatch, error):
     # E021 reads each revisioned policy's adopted revision after the
     # policies themselves; a database error there is W007 too, not a failed
     # manage.py check.
@@ -178,11 +183,15 @@ def test_the_adopted_revision_read_of_e021_warns_when_it_fails(monkeypatch):
     ]
 
     def denied(*args, **kwargs):
-        raise ProgrammingError("permission denied for table")
+        raise error
 
     monkeypatch.setattr(policy_revisions, "adopted_revision", denied)
     found = check(None, databases=["default"])
 
+    # Any database error (a DatabaseError), as the docstring says.
     assert found == [
-        could_not_run("scrud_django.E002, E003, E005, E021, W001 and W015", DENIED)
+        could_not_run(
+            "scrud_django.E002, E003, E005, E021, W001 and W015",
+            f"{type(error).__name__}: {error}",
+        )
     ]
