@@ -4748,9 +4748,11 @@ def test_a_stranding_adoption_is_refused_alike(case):
         "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
     ), drf
     assert body["count"] == 1, drf
+    # The lost note's key is the second of LIST_KEYS, the same in both runs
+    # (`parity` checks it), as the draft note took the first.
     assert body["stranded"] == [
         {
-            "key": body["stranded"][0]["key"],
+            "key": str(LIST_KEYS[1]),
             "href": "http://testserver{mount}workflow-notes/{lost}/",
             "states": [],
         }

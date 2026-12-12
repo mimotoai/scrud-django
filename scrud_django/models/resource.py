@@ -61,13 +61,11 @@ def lock_for_delete(queryset, using, type_uris=None):
     each row read, by key (read with the keys, for `ResourceQuerySet.delete`'s
     ``scrud_post_delete``).
 
-    The keys are read first, without a lock, and then locked by key, at most
-    `DELETE_BATCH_SIZE` a statement: a locking read of `queryset`'s own
-    query would lock every row it examines on MySQL and MariaDB (InnoDB), a
-    joined ``ResourceType`` row too (``filter(resource_type__slug=...)``),
-    which blocks every insert of a resource of that type. A row deleted in
-    between is not locked (nor deleted); one that came to match in between
-    is left alone, as by a delete that ran a moment earlier.
+    The keys are read first, without a lock, and then locked by key
+    (`locking_by_key`, which says why), at most `DELETE_BATCH_SIZE` a
+    statement. A row deleted in between is not locked (nor deleted); one
+    that came to match in between is left alone, as by a delete that ran a
+    moment earlier.
 
     When a ``WorkflowPolicy`` or ``WorkflowPolicyRevision`` resource is
     among them (`scrud_django.workflow.takes_policy_lock`), the
@@ -87,17 +85,36 @@ def lock_for_delete(queryset, using, type_uris=None):
         type_uris.update(found)
     if any(takes_policy_lock(type_uri) for type_uri in found.values()):
         lock_workflow_policy_type(using)
-    keys = sorted(found)
     locked = []
-    for start in range(0, len(keys), DELETE_BATCH_SIZE):
-        locked.extend(
-            Resource._base_manager.using(using)
-            .filter(pk__in=keys[start : start + DELETE_BATCH_SIZE])
+    for rows in locking_by_key(Resource, found, using, batch_size=DELETE_BATCH_SIZE):
+        locked.extend(rows.values_list("pk", flat=True))
+    return locked
+
+
+def locking_by_key(model, keys, using, *, batch_size):
+    """The querysets locking the rows of `model` whose primary keys are
+    among `keys`, on database `using` (``select_for_update``, until the
+    caller's transaction there ends), in primary key order, at most
+    `batch_size` keys a statement (a query parameter each), each locking
+    its rows when the caller evaluates it, in turn.
+
+    The caller reads the keys first, without a lock, and locks the rows by
+    key: a locking read of the query that found them would lock every row
+    it examines on MySQL and MariaDB (InnoDB), a joined row of another
+    table too (a ``ResourceType`` row, ``filter(resource_type__slug=...)``,
+    which blocks every insert of a resource of that type). Each statement
+    reads `model`'s table alone, through its base manager (no default
+    manager's filter or ``select_related``). Sorted, two lockers of
+    overlapping sets cannot deadlock on these rows. A row deleted since its
+    key was read is not locked."""
+    keys = sorted(keys)
+    for start in range(0, len(keys), batch_size):
+        yield (
+            model._base_manager.using(using)
+            .filter(pk__in=keys[start : start + batch_size])
             .order_by("pk")
             .select_for_update()
-            .values_list("pk", flat=True)
         )
-    return locked
 
 
 # The most keys one ``Collector`` pass of `delete_locked_keys` deletes (a

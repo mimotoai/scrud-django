@@ -683,7 +683,7 @@ def test_converting_a_legacy_policy_is_an_adoption(front_end):
         content_type="application/json",
     )
     assert response.status_code == 201, response.content
-    review = store(row, "review")
+    store(row, "review")
     lost = store(row, "lost")
     stored = Resource.objects.get(pk=policy.pk)
     converted = {
@@ -705,7 +705,6 @@ def test_converting_a_legacy_policy_is_an_adoption(front_end):
     assert response.status_code == 409, response.content
     assert response.json()["stranded"] == [entry(front_end, lost)]
     assert Resource.objects.get(pk=policy.pk).content == dict(legacy, last_revision=1)
-    assert review.pk != lost.pk
 
 
 @pytest.mark.django_db

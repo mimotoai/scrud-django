@@ -513,6 +513,25 @@ def governing(
     return governed
 
 
+def governed_models(iri: str) -> list[tuple[type[Model], Governed]]:
+    """Each model governed under the type `iri` (`govern`), with the
+    registration whose state and contexts decide its checked writes: for a
+    model API versions govern, `governing` it (``versioned=True``: the
+    first registration); else its unversioned registration (the last; a
+    workflow registered unversioned may decide its own writes with a state
+    of its own, as before versions). In the order the models were first
+    governed."""
+    found = []
+    for model, governed in list(_GOVERNED.items()):
+        if governed.iri != iri:
+            continue
+        if model in _SERVED_BY:
+            governed = governing(model, iri, versioned=True)
+        if governed is not None:  # (A version reset since the read.)
+            found.append((model, governed))
+    return found
+
+
 def governed_state(obj: Model, iri: str) -> Mapping | None:
     """The content the workflow policies of the type `iri` read of `obj`,
     a row of a model governed under `iri` (`govern`): its governing

@@ -17,28 +17,35 @@ transaction, under the ``WorkflowPolicy`` type lock
 superusers included: it is an integrity check, not workflow authorization.
 Server-side writes (``ResourceRegistration``) skip it, as they skip a
 policy's validation. The instances are the type's resources in the
-context (`stranded_resources`), read with their rows locked, so that an
-update of one waits for the adoption and is then decided under the policy it
-put in effect. A create of an instance committing between the scan and the
-adoption's commit is not seen (follow-up ``adoption-create-race``).
+context (`stranded_resources`), then the rows in the context of each app's
+own model governed under the type's IRI (`stranded_rows`;
+``scrud_django.core.transitions.govern``), each read with its row locked, so
+that an update of one waits for the adoption and is then decided under the
+policy it put in effect. A create of an instance committing between the
+scan and the adoption's commit is not seen (follow-up
+``adoption-create-race``).
 
 A refusal names every stranded instance, up to `STRANDED_CAP` of them, and
 how many there are, whatever the adopter may read: an adoption is
 administrative, as a ``TypeDefinition``'s schema check is."""
 
 from collections.abc import Iterator, Mapping
+from itertools import chain
 
+from django.db import DatabaseError
 from django.db.models import Exists, OuterRef, Q
 from django.urls import NoReverseMatch
 from scoped_rbac.rbac_contexts import DEFAULT_CONTEXT
 
 from scrud_django.core.policy_revisions import adopted_revision
+from scrud_django.core.transitions import contexts_of, governed_models
 from scrud_django.exceptions import (
     WorkflowPolicyInvalidError,
     WorkflowRevisionStrandsError,
 )
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.models import Resource, ResourceContext, ResourceType
+from scrud_django.models.resource import locking_by_key
 from scrud_django.workflow import (
     WorkflowPolicy,
     default_workflow_policy_for,
@@ -48,8 +55,8 @@ from scrud_django.workflow import (
 
 # The most stranded instances a refusal names (its ``count`` is them all).
 STRANDED_CAP = 100
-# The most rows one locking read of `stranded_resources` locks (a query
-# parameter each).
+# The most rows one locking read of `stranded_resources` or `stranded_rows`
+# locks (a query parameter each).
 LOCK_BATCH_SIZE = 1000
 
 
@@ -80,9 +87,11 @@ def check_adoption(
     an instance of its type in its context in no state or in several of the
     policy it puts in effect: the revision it adopts, compiled, or, adopting
     none, the settings default for its type (none: no check). The instances
-    are its type's resources there (`stranded_resources`); the refusal
-    names the first `STRANDED_CAP` of them, with links on the API serving
-    `request`, and counts them all. An ``adopted`` naming none of the
+    are its type's resources there (`stranded_resources`), then the rows
+    there of the app's own models governed under its type
+    (`stranded_rows`); the refusal names the first `STRANDED_CAP` of them,
+    resources first, with links on the API serving `request` (none for a
+    row), and counts them all. An ``adopted`` naming none of the
     policy's revisions now, under the lock (one deleted since the write's
     validation), is refused as the validation refuses it
     (`WorkflowPolicyInvalidError`)."""
@@ -108,14 +117,15 @@ def check_adoption(
         )
         adopting = f"Revision {number} of workflow policy {content.get('name')!r}"
     contexts = rbac_contexts_of(content)
+    scans = [
+        stranded_resources(type_uri, context, policy, using, request=request)
+        for context in contexts
+    ] + [stranded_rows(type_uri, context, policy, using) for context in contexts]
     stranded, count = [], 0
-    for context in contexts:
-        for found in stranded_resources(
-            type_uri, context, policy, using, request=request
-        ):
-            count += 1
-            if len(stranded) < STRANDED_CAP:
-                stranded.append(found)
+    for found in chain.from_iterable(scans):
+        count += 1
+        if len(stranded) < STRANDED_CAP:
+            stranded.append(found)
     if not count:
         return
     raise WorkflowRevisionStrandsError(
@@ -141,10 +151,9 @@ def stranded_resources(
     selects a context's policies: by their ``ResourceContext`` rows, and by
     their content when those rows may be stale (no row at all, a list
     ``rbac_context``, or one naming `context`). Their rows are then locked
-    by key (``select_for_update``, `LOCK_BATCH_SIZE` at a time, never
-    through a join, so that MySQL locks no ``ResourceType`` row), and each
-    is checked on its content as locked, its contexts compared again
-    exactly (``rbac_contexts_of``)."""
+    by key (``scrud_django.models.resource.locking_by_key``,
+    `LOCK_BATCH_SIZE` at a time), and each is checked on its content as
+    locked, its contexts compared again exactly (``rbac_contexts_of``)."""
     resource_type = ResourceType.objects.using(using).filter(type_uri=type_uri).first()
     if resource_type is None:
         return
@@ -162,13 +171,7 @@ def stranded_resources(
         .order_by("pk")
         .values_list("pk", flat=True)
     )
-    for start in range(0, len(keys), LOCK_BATCH_SIZE):
-        locked = (
-            Resource._base_manager.using(using)
-            .filter(pk__in=keys[start : start + LOCK_BATCH_SIZE])
-            .order_by("pk")
-            .select_for_update()
-        )
+    for locked in locking_by_key(Resource, keys, using, batch_size=LOCK_BATCH_SIZE):
         for resource in locked:
             if context not in rbac_contexts_of(resource.content):
                 continue
@@ -180,6 +183,75 @@ def stranded_resources(
                 "href": _href(resource_type, resource.pk, request),
                 "states": sorted(states),
             }
+
+
+def stranded_rows(
+    type_uri: str, context: str, policy: WorkflowPolicy, using: str
+) -> Iterator[dict]:
+    """Each row on database `using` of an app's own model governed under
+    the type `type_uri` (``scrud_django.core.transitions.governed_models``:
+    the registration deciding its checked writes) that is in `context` and
+    in no state, or in several, of `policy`, model by model, in key order,
+    as ``{"model": str, "key": str, "href": None, "states": list[str]}``:
+    its model's label (``app_label.Model``), its key, no link (the core
+    cannot reverse an app's hand-written routes), and the names of the
+    states its ``state_of`` is in, sorted. A row whose ``state_of`` or
+    ``contexts_for`` raises (a ``contexts_for`` giving no ``str`` contexts
+    included, as a write's check refuses it, ``contexts_of``) could not be
+    written either: it is stranded in no state, with ``"error"``, the
+    exception's class name. A database error is raised, not reported. A row
+    in no context (``contexts_for`` gives none) is under the settings
+    default only and is not checked.
+
+    Own models have no context index: each model's rows are scanned through
+    its default manager, kept when their ``contexts_for`` includes
+    `context` (or raises), then locked by key
+    (``scrud_django.models.resource.locking_by_key``, `LOCK_BATCH_SIZE` at a
+    time), and each is checked on the row as locked, its contexts read
+    again."""
+    for model, governed in governed_models(type_uri):
+        rows = model._default_manager.using(using)
+        keys = [
+            row.pk
+            for row in rows.iterator(chunk_size=LOCK_BATCH_SIZE)
+            if _row_in_context(governed, row, context)
+        ]
+        for locked in locking_by_key(model, keys, using, batch_size=LOCK_BATCH_SIZE):
+            for row in locked:
+                try:
+                    if context not in contexts_of(governed.contexts_for, row):
+                        continue
+                    content = governed.state_of(row)
+                except DatabaseError:
+                    raise
+                except Exception as error:
+                    states, failed = [], type(error).__name__
+                else:
+                    states = policy.matching_states(content, policy.state_expressions)
+                    if len(states) == 1:
+                        continue
+                    failed = None
+                found = {
+                    "model": model._meta.label,
+                    "key": str(row.pk),
+                    "href": None,
+                    "states": sorted(states),
+                }
+                if failed is not None:
+                    found["error"] = failed
+                yield found
+
+
+def _row_in_context(governed, row, context) -> bool:
+    """Whether `governed`'s ``contexts_for`` of `row` includes `context`, or
+    raises (other than a database error): such a row is decided once
+    locked."""
+    try:
+        return context in contexts_of(governed.contexts_for, row)
+    except DatabaseError:
+        raise
+    except Exception:
+        return True
 
 
 def _href(resource_type, key, request) -> str | None:
