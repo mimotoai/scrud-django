@@ -311,6 +311,8 @@ class ScrudNinjaAPI(ninja.NinjaAPI):
     scrud_specs: tuple[TypeSpec, ...] = ()
     #: Whether it serves type families (``api(families=...)``).
     scrud_families: bool = True
+    #: Whether it serves ``action-policies`` (``api(action_policies=...)``).
+    scrud_action_policies: bool = True
     scrud_routers: Mapping[str, ninja.Router] = MappingProxyType({})
 
     def add_router(self, prefix, router, **kwargs):

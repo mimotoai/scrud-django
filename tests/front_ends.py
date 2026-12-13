@@ -47,6 +47,7 @@ from scrud_django import registration
 from scrud_django.core.computed import computed_etag
 from scrud_django.models import Resource
 from scrud_django.ninja.api import ui_specs
+from scrud_django.outbox.policies import outbox_type_specs
 
 from .resource_types import ninja_type_specs
 
@@ -277,8 +278,14 @@ def serve_both():
 def served_specs():
     """The specs of every type the test types' ninja API serves
     (`tests.ninja_api`): the built-in ones, the UI app's (`ui_specs`) and
-    the test types (`ninja_type_specs`)."""
-    return [*registration.built_in_type_specs(), *ui_specs(), *ninja_type_specs()]
+    the outbox's (`outbox_type_specs`) and the test types
+    (`ninja_type_specs`)."""
+    return [
+        *registration.built_in_type_specs(),
+        *ui_specs(),
+        *outbox_type_specs(),
+        *ninja_type_specs(),
+    ]
 
 
 def serve_ninja():
