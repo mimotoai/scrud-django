@@ -50,6 +50,11 @@ if ui.is_enabled():
 
         urlpatterns.extend(studio_computed_type_urls())
 
+if apps.is_installed("scrud_django.outbox"):
+    from scrud_django.drf.outbox import action_policy_urls
+
+    urlpatterns.extend(action_policy_urls())
+
 # Last: the family routes match only the types a family serves, so every
 # other path reaches the routes after them.
 urlpatterns += family_urls()

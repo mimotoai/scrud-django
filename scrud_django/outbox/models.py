@@ -46,3 +46,64 @@ class OutboxEvent(models.Model):
 
     def __str__(self):
         return f"{self.action} {self.type_uri} {self.resource_pk}"
+
+
+class ActionRun(models.Model):
+    """One firing of an action policy's rule (#63), stored in the write's
+    transaction and sent later by the outbox sender. `policy_pk` and `rule`
+    (a copy) name what fired, `trigger` what fired it. `claim` is the
+    sender's lease token (a uuid4 hex) while `status` is ``sending``, until
+    `claimed_until`; both are cleared when the run is ``pending`` again or
+    finished (``done``, ``skipped`` or ``failed``). `attempts` counts the
+    attempts whose work started. `reason` is set only on a skip, saying
+    why (``"deleted"``, ``"context left"``, ``"state left"``, ``"no
+    workflow"``); `last_error` holds the failure of the latest failed
+    attempt (that of a ``failed`` run among them)."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending"
+        SENDING = "sending"
+        DONE = "done"
+        SKIPPED = "skipped"
+        FAILED = "failed"
+
+    type_uri = models.TextField()
+    resource_pk = models.CharField(max_length=255)
+    context = models.TextField()
+    policy_pk = models.CharField(max_length=255)
+    rule = models.JSONField()
+    trigger = models.JSONField()
+    user_id = models.CharField(max_length=255, null=True)
+    api_label = models.CharField(max_length=MAX_LABEL_LENGTH, null=True, blank=True)
+    status = models.CharField(max_length=8, choices=Status, default=Status.PENDING)
+    claim = models.CharField(max_length=32, blank=True)
+    claimed_until = models.DateTimeField(null=True)
+    attempts = models.PositiveIntegerField(default=0)
+    last_error = models.TextField(blank=True)
+    reason = models.CharField(max_length=32, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "id"])]
+
+    def __str__(self):
+        return f"{self.status} {self.type_uri} {self.resource_pk}"
+
+
+class ActionDelivery(models.Model):
+    """One recipient an `ActionRun` was sent to, so a retry sends to each
+    user once."""
+
+    run = models.ForeignKey(
+        ActionRun, on_delete=models.CASCADE, related_name="deliveries"
+    )
+    user_id = models.CharField(max_length=255)
+    delivered_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run", "user_id"], name="scrud_outbox_action_delivery_once"
+            )
+        ]

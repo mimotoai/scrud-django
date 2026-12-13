@@ -18,6 +18,7 @@ from django.utils.http import http_date
 from ninja.errors import ConfigError
 
 from scrud_django.core.versions import versions
+from scrud_django.outbox.policies import outbox_type_specs
 
 from .front_ends import HSR_REL, split_links
 from .versioned import (
@@ -49,6 +50,9 @@ def served(db):
 
     for api in (V1, V2):
         for spec in api.scrud_declaration.types:
+            spec.register(label=api.scrud_version.label)
+        # The types every api() serves (the outbox's ActionPolicy).
+        for spec in outbox_type_specs():
             spec.register(label=api.scrud_version.label)
 
 

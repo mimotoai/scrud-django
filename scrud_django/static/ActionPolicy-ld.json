@@ -1,0 +1,17 @@
+{
+  "openteams": "http://api.openteams.com/json-ld/",
+  "@type": "http://api.openteams.com/json-ld/ActionPolicy",
+  "rbac_context": {
+    "@id": "openteams:AccessControlContext"
+  },
+  "resource_type": {
+    "@id": "openteams:ActionPolicyResourceType"
+  },
+  "name": {
+    "@id": "openteams:ActionPolicyName"
+  },
+  "rules": {
+    "@id": "openteams:ActionPolicyRules",
+    "@container": "@list"
+  }
+}

@@ -309,6 +309,19 @@ class TypeFamilyInvalidError(ScrudException):
         self.title = "Invalid type family"
 
 
+class ActionPolicyInvalidError(ScrudException):
+    """A write of an action policy that is refused, with the reason as ``detail``."""
+
+    status_code = 400
+    default_detail = "Bad Request"
+    default_code = "action_policy_invalid"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/action-policy-invalid"
+        self.title = "Invalid action policy"
+
+
 class TypeInUseError(ScrudException):
     """A change to a type that resources or families still use: 409 Conflict, with
     the reason as ``detail``."""

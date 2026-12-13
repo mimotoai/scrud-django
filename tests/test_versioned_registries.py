@@ -75,6 +75,7 @@ from scrud_django.families import (
 from scrud_django.models import Resource, ResourceType
 from scrud_django.ninja.api import _reset_version
 from scrud_django.ninja.versions import ApiContext, representation_conflicts
+from scrud_django.outbox.policies import ACTION_POLICY_TYPE_URI
 
 from .fixtures import user_with
 from .models import Post
@@ -824,7 +825,12 @@ def test_a_label_is_declared_once_until_reset(monkeypatch, governed):
             assert family in found, name
             assert definition in found, name
             assert my_work in found, name
-        built_in = (family, definition, my_work)
+        # And ActionPolicy, where the outbox app is installed (it is, in the
+        # test settings): served by every api() unless action_policies=False.
+        action_policy = (label, ACTION_POLICY_TYPE_URI)
+        for name, found in keys.items():
+            assert action_policy in found, name
+        built_in = (family, definition, my_work, action_policy)
         keys = {
             name: [k for k in found if k not in built_in]
             for name, found in keys.items()
@@ -840,7 +846,13 @@ def test_a_label_is_declared_once_until_reset(monkeypatch, governed):
         assert [
             key
             for key in slugs
-            if key[1] not in ("type-families", "type-definitions", "my-work")
+            if key[1]
+            not in (
+                "type-families",
+                "type-definitions",
+                "my-work",
+                "action-policies",
+            )
         ] == [(label, "folders")]
         assert TAG not in services.versioned[label]
         assert FOLDER in services.versioned[label]
