@@ -29,7 +29,8 @@
             "properties": {
               "transition": { "type": "string" },
               "enter": { "type": "string" }
-            }
+            },
+            "additionalProperties": false
           },
           "to": {
             "type": "string",
@@ -39,7 +40,8 @@
           "kind": { "type": "string" },
           "config": { "type": "object" }
         },
-        "required": ["on", "to", "kind", "config"]
+        "required": ["on", "to", "kind", "config"],
+        "additionalProperties": false
       }
     }
   },

@@ -1,6 +1,7 @@
 """ActionPolicy validation and recipient expressions (#63)."""
 
 import copy
+import json
 import logging
 
 import pytest
@@ -135,6 +136,11 @@ def test_prepare_accepts_a_default_context_policy(typed):
         (with_rule(on={"enter": 1}), "rules[0].on"),
         (with_rule(on={"transition": "__NOPE__"}), "rules[0].on"),
         (with_rule(on={"transition": "__INITIALIZE__"}), None),
+        (with_rule(on={"transition": "*"}), "rules[0].on"),
+        (with_rule(on={"enterr": "x"}), "rules[0].on.enterr"),
+        (with_rule(on={"enter": "x", "also": 1}), "rules[0].on.also"),
+        (with_rule(only_if_may_acts=True), "rules[0].only_if_may_acts"),
+        (with_rule(note="x"), "rules[0].note"),
         (with_rule(to=1), "rules[0].to"),
         (with_rule(to="(("), "rules[0].to"),
         (with_rule(only_if_may_act="yes"), "rules[0].only_if_may_act"),
@@ -151,6 +157,55 @@ def test_prepare_refuses(typed, body, fragment):
     with pytest.raises(ActionPolicyInvalidError) as caught:
         prepare(body)
     assert fragment in str(caught.value.detail)
+
+
+@pytest.mark.django_db
+def test_a_transition_named_star_is_refused_with_its_reason(typed):
+    """``"*"`` means any state for ``enter`` only: a transition rule
+    naming ``"*"`` would never fire, so it is refused, saying so."""
+    with pytest.raises(ActionPolicyInvalidError) as caught:
+        prepare(with_rule(on={"transition": "*"}))
+    assert "enter" in str(caught.value.detail)
+    prepare(with_rule(on={"enter": "*"}))
+
+
+@pytest.mark.django_db
+def test_an_unknown_rule_key_is_refused_whatever_else_is_right(typed):
+    """A misspelt key (``only_if_may_acts``) would silently drop the
+    restriction it meant: refused, naming it, the rule otherwise valid."""
+    rule = good_policy()["rules"][0]
+    rule["only_if_may_acts"] = rule.pop("only_if_may_act")
+    with pytest.raises(ActionPolicyInvalidError) as caught:
+        prepare(good_policy(rules=[rule]))
+    assert str(caught.value.detail).startswith("rules[0].only_if_may_acts: ")
+
+
+@pytest.mark.parametrize(
+    "rule, refused",
+    [
+        ({}, False),
+        ({"only_if_may_acts": True}, True),
+        ({"on": {"enter": "x", "transition": "y"}}, False),
+        ({"on": {"enterr": "x"}}, True),
+    ],
+)
+def test_the_schema_refuses_unknown_rule_and_on_keys(rule, refused):
+    """The served JSON Schema (draft-04) refuses a key a rule or its
+    ``on`` does not have, as the write hook does (which runs even where
+    the schema is not asked)."""
+    import fastjsonschema
+
+    from scrud_django.registration import _static_document
+
+    schema = json.loads(_static_document("ActionPolicy-schema.json"))
+    assert schema["$schema"] == "http://json-schema.org/draft-04/schema"
+    validate = fastjsonschema.compile(schema)
+    body = with_rule(**rule)
+    if refused:
+        with pytest.raises(fastjsonschema.JsonSchemaValueException):
+            validate(body)
+    else:
+        validate(body)
 
 
 @pytest.mark.django_db

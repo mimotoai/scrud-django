@@ -3352,11 +3352,13 @@ under `SCRUD_OUTBOX["BASE_URL"]`); the filler's own create, entering
   or stored), not an app's own model (`govern`). It cannot change once
   stored (a PUT that changes it is refused): runs already recorded name it.
 - `name`: optional, a non-empty string, for people.
-- `rules`: a non-empty list. Each rule has:
+- `rules`: a non-empty list. Each rule has these keys, and no other (a
+  misspelt key, such as `only_if_may_acts`, is refused rather than
+  ignored):
   - `on`: exactly one of `{"transition": "<name>"}` (a transition's name;
     of the reserved names, `__INITIALIZE__`, `__SAME_STATE__` and
-    `__OVERRIDE__`), `{"enter": "<state>"}`, or `{"enter": "*"}` (any state
-    entered). Names are not checked against the type's workflow policy:
+    `__OVERRIDE__`; not `"*"`), `{"enter": "<state>"}`, or `{"enter": "*"}`
+    (any state entered). Names are not checked against the type's workflow policy:
     which flow applies is the context's choice, and changes by adoption. A
     rule naming a state no policy has never fires.
   - `to`: a CEL expression giving the recipients, over two variables:
@@ -3438,7 +3440,8 @@ nothing for an own model's write or a save without a decision; for any
 other `Resource` write it queries the policies, whether or not any
 exist (`docs/follow-ups.md`, `action-policy-lookup-cost`). A stored
 rule that is malformed (stored past the API) is skipped, logged at WARNING,
-and never fails the write. A run holds `type_uri`, `resource_pk`, `context`,
+and never fails the write; a key a rule does not have (stored before it was
+refused) is copied with the rule and ignored, the rule recorded. A run holds `type_uri`, `resource_pk`, `context`,
 `policy_pk`, `rule`, `trigger`, `user_id` (the actor's pk as text),
 `api_label` (for audit only, as an event's), `status` (`pending`,
 `sending`, `done`, `skipped` or `failed`), `attempts`, `last_error`,

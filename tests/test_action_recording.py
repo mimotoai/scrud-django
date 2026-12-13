@@ -264,3 +264,19 @@ def test_malformed_stored_rules_are_skipped_with_a_warning(caplog):
     for index in (0, 1, 2):
         assert f"policy {stored.pk} rule {index} is skipped" in caplog.text
     assert f"policy {bad_lists.pk} is skipped" in caplog.text
+
+
+@pytest.mark.django_db
+def test_a_stored_rule_with_an_unknown_key_still_records(caplog):
+    """A rule stored before validation refused unknown keys (or past the
+    API) still records its runs, its unknown key copied as stored and
+    ignored: skipping it would silently drop the notifications it sends
+    today. Nothing is logged for it."""
+    rule = {**RULE, "only_if_may_acts": True}
+    stored = policy(rules=[rule])
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow_actions"):
+        todo(rbac_context="org")
+    (run,) = ActionRun.objects.all()
+    assert run.policy_pk == str(stored.pk)
+    assert run.rule == rule
+    assert "skipped" not in caplog.text

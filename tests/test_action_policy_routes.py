@@ -77,6 +77,33 @@ def test_post_an_invalid_policy_is_400_problem(front_end):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "change, field",
+    [
+        ({"only_if_may_acts": True}, "only_if_may_acts"),
+        ({"on": {"transition": "*"}}, "rules[0].on"),
+        ({"on": {"enter": "*", "when": "now"}}, "when"),
+    ],
+)
+@test_context
+def test_post_an_unknown_rule_key_or_a_transition_star_is_400(front_end, change, field):
+    """A misspelt rule key, a key ``on`` does not have, and a transition
+    named ``"*"`` are refused with a 400 naming the field, on both front
+    ends; nothing is stored."""
+    from scrud_django.models import Resource
+
+    bad = json.loads(json.dumps(POLICY))
+    bad["rules"][0].update(change)
+    Given.http.force_login(policy_admin())
+    post(front_end, bad)
+    Then.http.status_code_is(HTTPStatus.BAD_REQUEST)
+    assert field in Http.response.json()["detail"]
+    assert not Resource.objects.filter(
+        resource_type__type_uri=ACTION_POLICY_TYPE_URI
+    ).exists()
+
+
+@pytest.mark.django_db
 @test_context
 def test_put_changing_resource_type_is_400(front_end):
     Given.http.force_login(policy_admin())

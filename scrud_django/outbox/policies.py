@@ -10,6 +10,7 @@ from django.apps import apps
 from scoped_rbac.cel import InvalidExpression, compile_expression
 
 from scrud_django.exceptions import ActionPolicyInvalidError
+from scrud_django.outbox.triggers import valid_on
 
 logger = logging.getLogger("scrud_django.workflow_actions")
 
@@ -82,21 +83,34 @@ def _refuse(where: str, why: str):
     raise ActionPolicyInvalidError(f"{where}: {why}")
 
 
+#: The fields a rule may have (``only_if_may_act`` is optional).
+RULE_FIELDS = ("on", "to", "only_if_may_act", "kind", "config")
+
+_ON_SHAPE = 'must be exactly one of {"transition": name} or {"enter": state}.'
+
+
 def _check_on(where, on):
-    if not isinstance(on, Mapping) or len(on) != 1:
-        _refuse(
-            where, 'must be exactly one of {"transition": name} or {"enter": state}.'
-        )
+    """Refuse an `on` that is not of `triggers.valid_on`'s shape (any other
+    key included), a transition named ``"*"`` (any, for ``enter`` only),
+    and a ``__`` name other than the reserved transitions."""
+    if not valid_on(on):
+        if isinstance(on, Mapping):
+            for key in on:
+                if key not in ("transition", "enter"):
+                    _refuse(
+                        f"{where}.{key}", "is not allowed (only transition or enter)."
+                    )
+        _refuse(where, _ON_SHAPE)
     ((key, name),) = on.items()
-    if key not in ("transition", "enter") or not isinstance(name, str) or not name:
+    if key != "transition":
+        return
+    if name == "*":
         _refuse(
-            where, 'must be exactly one of {"transition": name} or {"enter": state}.'
+            where,
+            '"*" (any) is for {"enter": "*"} only; a transition rule names one '
+            "transition.",
         )
-    if (
-        key == "transition"
-        and name.startswith("__")
-        and name not in RESERVED_TRANSITIONS
-    ):
+    if name.startswith("__") and name not in RESERVED_TRANSITIONS:
         _refuse(where, f"{name!r} is not a transition name.")
 
 
@@ -106,6 +120,12 @@ def _check_rule(index, rule):
     at = f"rules[{index}]"
     if not isinstance(rule, Mapping):
         _refuse(at, "must be an object.")
+    for key in rule:
+        if key not in RULE_FIELDS:
+            _refuse(
+                f"{at}.{key}",
+                f"is not a rule field (a rule has {', '.join(RULE_FIELDS)}).",
+            )
     _check_on(f"{at}.on", rule.get("on"))
     to = rule.get("to")
     if not isinstance(to, str) or not to:
