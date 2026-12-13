@@ -155,32 +155,34 @@ def put_json(url, content, etag):
     return Http.response
 
 
-def store_policy(front_end):
-    """The spec's policy, ``only_if_may_act``, stored through the API."""
+def notify_assignees():
+    """The spec's policy for the checklist type in "org", with
+    ``only_if_may_act``."""
+    return {
+        "rbac_context": "org",
+        "resource_type": CHECKLIST,
+        "name": "notify assignees",
+        "rules": [
+            {
+                "on": {"enter": "*"},
+                "to": TO,
+                "only_if_may_act": True,
+                "kind": "email",
+                "config": {"subject": SUBJECT, "body": BODY},
+            }
+        ],
+    }
+
+
+def created(front_end, row, f, a, policy=None):
+    """`policy` (`notify_assignees` by default) stored through the API, and
+    a checklist F created through the API, filling, then awaiting A: its
+    content, detail URL and ETag."""
     Given.http.force_login(policy_admin())
     post_json(
         api_url(front_end, "action-policies-list"),
-        {
-            "rbac_context": "org",
-            "resource_type": CHECKLIST,
-            "name": "notify assignees",
-            "rules": [
-                {
-                    "on": {"enter": "*"},
-                    "to": TO,
-                    "only_if_may_act": True,
-                    "kind": "email",
-                    "config": {"subject": SUBJECT, "body": BODY},
-                }
-            ],
-        },
+        notify_assignees() if policy is None else policy,
     )
-
-
-def created(front_end, row, f, a):
-    """A checklist F created through the API, filling, then awaiting A: its
-    content, detail URL and ETag."""
-    store_policy(front_end)
     content = {
         "rbac_context": "org",
         "title": "Q4 release",

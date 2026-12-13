@@ -3683,6 +3683,62 @@ moves their grants give them, not all the work. An all-work view (what a
 superuser's write could move), with a UI for my work and for it, is later work.
 Test: a superuser with no grants asks `my-work/mine/`; the list is empty today.
 
+<a id="action-notification-digest"></a>
+## action-notification-digest: one write can email one user several times
+
+Each `ActionRun` is sent on its own (`scrud_django.outbox.sending`), so a
+write that triggers several runs naming the same user sends that user
+several emails: two action policies for one type and context, two rules of
+one policy that both match (`{"enter": "*"}` and `{"enter": "awaiting"}`),
+or, once states may overlap (#40), one `{"enter": "*"}` rule entering
+several states. Each email is right on its own; nothing batches them (spec
+`2026-12-12-action-policies-design`, non-goals: no digests). The test that
+would expose it: on the action family of `tests/fixtures.py`
+(`flow_type`, `participant`, `store`), store two `ActionPolicy` resources
+for the type in "org", each with an `email` rule `{"enter": "awaiting"}`
+whose `to` names the assignee of `awaiting`, submit a checklist into
+`awaiting`, and call `send_actions()`: `mail.outbox` holds two emails to
+the assignee today; a digest would send one.
+
+<a id="action-shared-state-names"></a>
+## action-shared-state-names: `only_if_may_act` counts an exit out of a same-named state in another context
+
+With `only_if_may_act`, the sender keeps a recipient when an exit whose
+`from_state` is the state entered is answered yes or depends
+(`scrud_django.outbox.resolution.resolve_recipients`, `_may_move_on`). The
+exits come from `may_act_on`, whose `Moves` merges the exits of every
+context the instance is in, and a `Move` names no context. So for an
+instance in "org" and "legal" whose two policies both name a state
+`awaiting`, an exit out of legal's `awaiting` counts for a run that entered
+org's (spec §4 step 5: accepted, filtering by `from_state` rather than
+adding a context to `Move`). The test that would expose it: a resource in
+"org" and "legal", each context with its own flow having a state
+`awaiting` but different transitions out of it; a user whose grants allow
+legal's exit and, in "org", only an in-place edit (so that the move is
+answered depends there rather than no); an `ActionRun` in "org" entering
+`awaiting` with `only_if_may_act` and a `to` naming that user. Today the
+user is emailed; with a context on `Move` (or exits asked per context) they
+would be dropped.
+
+<a id="action-policy-lookup-cost"></a>
+## action-policy-lookup-cost: every `Resource` write reads every stored action policy while the outbox is installed
+
+`scrud_django.outbox.recording.record_action_runs` runs for every
+`scrud_post_save` of a `Resource` that carries a decision, and calls
+`stored_action_policies`, which reads the `ActionPolicy` type row and then
+every stored `ActionPolicy` resource, filtering them by `resource_type` and
+`rbac_context` in Python (JSON querying differs on each database). Only the
+query can tell whether a policy exists, so a write of a type with no policy
+pays two queries, and the rows read grow with the policies of every type.
+Nothing caches the lookup. A cache would have to be keyed so that a policy
+write is seen by the next write, in every process (a per-process cache
+cleared by the policy's own `scrud_post_save` misses other processes'
+writes); a column or an index for the policy's type would bound the rows
+read. The test that would expose it: with the outbox installed and N
+`ActionPolicy` resources stored for other types, wrap a `ResourceRegistration`
+save of a type with no policy in `django_assert_num_queries`: it makes two
+queries more than without the outbox's receiver, and reads all N policy rows.
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>

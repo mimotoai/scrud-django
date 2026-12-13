@@ -24,6 +24,12 @@ today's checks are accepted as before, with these exceptions:
 * see "Breaking changes" for `serialized_policy_save`, `save_checked`'s
   `serialize` and `validate_policy_write`.
 
+Action policies (#63): stored rules that email the people a workflow change
+concerns, for any type, a family's runtime types included, recorded in the
+write's transaction and sent through the outbox. Additive: projects without
+`scrud_django.outbox` see nothing new; with it, run `migrate` (the outbox
+app's `0003_actionrun_actiondelivery`).
+
 ### Added
 
 * **Revisioned workflow policies.** A `WorkflowPolicy` without
@@ -72,6 +78,37 @@ today's checks are accepted as before, with these exceptions:
   empty, as before (none of them: an empty policy refusing every write of
   its type in its context); nothing reported it before. A Warning, it does
   not fail `manage.py check` or `migrate`.
+* **Action policies** (#63). Where the outbox app is installed, an
+  `ActionPolicy` resource (a new type,
+  `http://api.openteams.com/json-ld/ActionPolicy`, `action-policies/`,
+  served by every ninja `api()` unless `api(..., action_policies=False)`,
+  and by `scrud_django.drf.urls`) names one type in one context and rules
+  triggered by a transition or by entering a state (or any state) under
+  the workflow policy that decided the write. Each triggered rule is stored
+  as an `ActionRun` in the write's transaction; `send_actions` and
+  `manage.py scrud_outbox_send` send it later under a lease, deciding the
+  recipients then from the instance as it is (a run for a state the
+  instance has left is skipped), to recipients who may GET it (and, with
+  `only_if_may_act`, may move it on), at least once per recipient
+  (`ActionDelivery`). A malformed policy is a 400,
+  `action-policy-invalid`. The `email` kind renders `subject` and `body`
+  Django templates (no loaders, no autoescape) and mails the user's
+  address from `DEFAULT_FROM_EMAIL`. Writes of `ActionPolicy` are
+  administrative grants. See the README, "Action policies".
+* **`SCRUD_OUTBOX` keys** `BASE_URL` (the sender's links and hooks),
+  `API_VERSION` (the API whose GET checks and links the sender uses),
+  `ACTION_KINDS` (default `{"email": "scrud_django.outbox.kinds.EmailKind"}`),
+  `ACTION_MAX_ATTEMPTS` (default 5) and `ACTION_LEASE` (seconds, default 300).
+* **`scrud_outbox_send --actions-only` and `--events-only`.**
+* **`scrud_django.E022`** (a malformed `ACTION_KINDS`, `ACTION_MAX_ATTEMPTS`,
+  `ACTION_LEASE` or `BASE_URL`) and **`E023`** (an `API_VERSION` naming no
+  routed version), Errors; database Warnings **`W016`** (a stored policy's
+  rule names a kind `ACTION_KINDS` lacks), **`W017`** (its `resource_type` is
+  not registered), **`W018`** (no workflow policy is in effect for its type in
+  its context: it never fires) and **`W019`** (policies are stored and
+  `BASE_URL` is unset).
+* **`scrud_django.core.urls.type_routed`**: whether `type_reverse` would find
+  a type's route, asked without logging at ERROR.
 
 ### Breaking changes
 
@@ -94,6 +131,18 @@ today's checks are accepted as before, with these exceptions:
 
 * **The `scrud_django.W007` warning of the stored-policy checks** names
   them as "scrud_django.E002, E003, E005, E021, W001 and W015".
+* **`manage.py scrud_outbox_send`** sends action runs first, then events,
+  printing a count for each. It delivers events only while
+  `SCRUD_OUTBOX["TYPES"]` records something: with `TYPES` unset or empty it
+  sends action runs alone and no longer needs (or checks) `DELIVER`, and
+  events stored while `TYPES` named something are left unsent until it does
+  again (or `send_events` is called). With `TYPES` set, a missing
+  `DELIVER` is still a `CommandError` before anything is sent.
+* **`scrud_django.W010`** says that no write *events* are recorded, and that
+  action policies run regardless.
+* **Where the outbox app is installed, every API serves `action-policies`**
+  (unless `api(..., action_policies=False)`): its services catalog, and any
+  list of the types it serves, include it.
 
 ## 0.21.0
 

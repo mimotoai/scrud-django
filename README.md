@@ -2586,8 +2586,10 @@ examined, readable or not, newest first. When the cap is reached `complete` is
 `false`: more rows than the cap exist, and the answer never tells which. It
 never raises `conditional_list_too_large`. What it costs is measured, and
 recorded in follow-up `my-work-cost`; `uv run pytest tests/test_my_work_bench.py --run-bench -s`
-reruns it. Notification and an "all work" view for superusers are later work
-(follow-up `my-work-all-work`).
+reruns it. Notifying an assignee is an action policy's work (see
+[Action policies](#action-policies), whose `only_if_may_act` asks as
+`my-work` does); an "all work" view for superusers is later work (follow-up
+`my-work-all-work`).
 
 ### Computed resource types
 
@@ -2720,7 +2722,9 @@ revision is a `http.PUT` of the policy and changes, at once, what every
 type; and whoever may POST or DELETE a
 `http://api.openteams.com/json-ld/WorkflowPolicyRevision` in a context
 decides which states the next adoption there may put in effect. Treat those
-grants as administrative too.
+grants as administrative too, and so the writes of
+`http://api.openteams.com/json-ld/ActionPolicy`, which make the server send
+email to a context's users (see [Action policies](#action-policies)).
 
 A policy's state conditions must be mutually exclusive: content is in the
 one state whose condition it meets. The order of the conditions decides
@@ -3023,6 +3027,11 @@ receiver whose work leaves the database should wrap it in
 write went to (the router's `db_for_write`), even for an instance read from a
 replica.
 
+The setting is keyed by type URI, so it cannot name a type created at
+runtime (a family's), and its actions run at most once. For those, store an
+action policy, whose rules are recorded in the write's transaction and sent
+through the outbox at least once (see [Action policies](#action-policies)).
+
 Actions and receivers are called as `action(sender, **kwargs)`, with the
 keyword arguments Django gives a receiver: `signal` (the signal sent),
 `instance`, `using`, `resource_type_uri` and `action` (`CREATE`, `UPDATE` or
@@ -3229,7 +3238,8 @@ SCRUD_OUTBOX = {
 ```
 
 `TYPES` lists the type URIs (own models' IRIs too) whose writes are
-recorded, or is `"__all__"`; unset or empty records nothing (`W010`), and a
+recorded, or is `"__all__"`; unset or empty records no events (`W010`;
+[action policies](#action-policies) run regardless), and a
 malformed value (`SCRUD_OUTBOX` not a mapping, or `TYPES` neither `"__all__"`
 nor a list or tuple of strings) is `E013` and records nothing. `DELIVER` is
 the dotted path of `deliver(event)`, which `manage.py scrud_outbox_send` calls.
@@ -3253,7 +3263,8 @@ checked, taken before the save: its primary key is `null` in `content`, so
 read the object's pk from `resource_pk`.
 
 Deliver the events with `manage.py scrud_outbox_send [--batch N]` (default
-100; run it again, from cron or a loop, to send more) or
+100; run it again, from cron or a loop, to send more; it sends action
+policies' runs first, see [Action policies](#action-policies)) or
 `scrud_django.outbox.send_events(deliver, batch=100)`, which returns the
 number sent:
 
@@ -3284,6 +3295,305 @@ as those of every scrud front end, of `ResourceRegistration` and of
 committed by the time the event is stored, so wrap the save or delete in
 `transaction.atomic(using=...)` to have them commit or fail together (follow-up
 `outbox-autocommit-saves` in `docs/follow-ups.md`).
+
+#### Action policies
+
+`SCRUD_WORKFLOW_ACTIONS` and `SCRUD_OUTBOX["TYPES"]` are settings keyed by
+type URI, so they cannot name a type created at runtime (a family's, see
+[Types defined through the API](#types-defined-through-the-api)), and a
+workflow action runs at most once. An action policy is the stored
+alternative: an `ActionPolicy` resource (type
+`http://api.openteams.com/json-ld/ActionPolicy`, slug `action-policies`)
+for one type in one context, whose rules act (send an email) when a write of
+an instance of that type in that context enters a state or takes a
+transition. It takes effect with no restart and no settings change, for any
+registered type, a family's included. A rule a write triggers is recorded in
+the write's transaction and sent later by the outbox's sender, at least once
+per recipient. The type exists only where the outbox app is installed (see
+[The transactional outbox](#the-transactional-outbox); `TYPES` need not list
+anything): every ninja `api()` then serves it, unless
+`api(..., action_policies=False)` (which `based_on` carries), and so does
+`scrud_django.drf.urls`. `SCRUD_WORKFLOW_ACTIONS`, `TYPES` and `DELIVER`
+work as before beside it.
+
+A checklist app that keeps each state's assignee in the instance's content
+(`"assignees": {"<state>": "<user IRI>", "*": "<user IRI>"}`) emails the
+assignee of each state a checklist enters, unless they made the write:
+
+```json
+{
+  "rbac_context": "acme",
+  "resource_type": "https://checklists.example/types/acme/mr-checklist",
+  "name": "notify assignees",
+  "rules": [
+    {
+      "on": {"enter": "*"},
+      "to": "[trigger.state in content.assignees ? content.assignees[trigger.state] : content.assignees['*']].filter(r, r != trigger.actor)",
+      "only_if_may_act": true,
+      "kind": "email",
+      "config": {
+        "subject": "{{ resource.title }} is waiting for you",
+        "body": "It is now in {{ trigger.state }}: {{ href }}"
+      }
+    }
+  ]
+}
+```
+
+When a filler submits a checklist titled "Q4 release" into `awaiting`, its
+assignee there gets "Q4 release is waiting for you", with the body "It is
+now in awaiting: https://example.com/api/acme-mr-checklist/41/" (the link
+under `SCRUD_OUTBOX["BASE_URL"]`); the filler's own create, entering
+`filling`, emails nobody when they are its assignee.
+
+- `rbac_context`: the one context the policy applies in, a string; absent
+  is the default context, `""`. A list is refused.
+- `resource_type`: the IRI of a registered resource type (declared in code
+  or stored), not an app's own model (`govern`). It cannot change once
+  stored (a PUT that changes it is refused): runs already recorded name it.
+- `name`: optional, a non-empty string, for people.
+- `rules`: a non-empty list. Each rule has:
+  - `on`: exactly one of `{"transition": "<name>"}` (a transition's name;
+    of the reserved names, `__INITIALIZE__`, `__SAME_STATE__` and
+    `__OVERRIDE__`), `{"enter": "<state>"}`, or `{"enter": "*"}` (any state
+    entered). Names are not checked against the type's workflow policy:
+    which flow applies is the context's choice, and changes by adoption. A
+    rule naming a state no policy has never fires.
+  - `to`: a CEL expression giving the recipients, over two variables:
+    `content`, the instance's content when the run is sent, and `trigger`
+    (below). It is compiled when the policy is written, without type
+    checking, as state conditions are. A string is one user IRI and a list
+    of strings several (duplicates collapse); anything else (`null`, a
+    number, a list holding a non-string) or an evaluation error (a missing
+    key, `in` on a null) gives no recipient and is logged at WARNING, naming
+    the run. The example's `filter` leaves out the writer; its fallback to
+    `"*"` errors, and so names nobody, where the content has neither key.
+  - `only_if_may_act`: optional, default `false`: send only to a recipient
+    who may make a move out of the state (sending, step 5).
+  - `kind`: the name of an action kind in `SCRUD_OUTBOX["ACTION_KINDS"]`
+    (`email` by default).
+  - `config`: the kind's configuration, which the kind validates.
+
+A policy that breaks one of these is refused, naming the field, on ninja
+and DRF alike:
+
+```json
+{
+  "type": "https://api.openteams.com/http-problem/action-policy-invalid",
+  "title": "Invalid action policy",
+  "detail": "rules[0].kind: 'sms' is not a configured action kind.",
+  "status": 400
+}
+```
+
+Several policies may cover one type in one context: their actions add up.
+A policy has no revisions and no adoption: an edit, or a delete, takes
+effect for writes committed after it, and a run already recorded keeps the
+rule as it was (`ActionRun.rule` is a copy). Nothing on a type or an
+instance names its action policy.
+
+**Triggers.** A rule is matched against the write's workflow decision (the
+`decision` of `scrud_post_save`, see [Workflow actions](#workflow-actions))
+in the policy's context, under the policy or revision that decided the
+write, so an adoption that renames a transition or a state changes which
+rules fire, as it does for `on_transition`:
+
+- `{"transition": name}` fires when the write takes that transition in the
+  context, the transition a write leaves the context by included.
+- A write **enters** its transition's `proposed_state` in a context when it
+  does not leave the context and either enters it (a create, a move in) or
+  changes state there (`prior_state != proposed_state`); an `__OVERRIDE__`
+  enters its `proposed_state` when it has one. `__SAME_STATE__` and a
+  write leaving the context enter nothing, and a context where an unchecked
+  save was invalid (no transition) triggers nothing. `{"enter": "*"}` fires once for each state entered and
+  `{"enter": "x"}` when `x` is one of them (one state per context today,
+  several once states may overlap, #40).
+- **No workflow, no triggers.** A decision has an entry only for a context
+  where a workflow policy applies, so in a context with no stored policy and
+  no settings default (or a revisioned policy adopting nothing, with no
+  default) an action policy never fires, not even on `__INITIALIZE__`
+  (`scrud_django.W018` warns of it). A save sent without a decision, every
+  delete, and an app's own model's write trigger nothing.
+- Checked and unchecked saves (the API, the UI, `ResourceRegistration`, the
+  admin, server code) trigger alike.
+
+`trigger`, the CEL variable (and the `trigger` a kind receives), is
+`{"context", "state", "transition", "prior_state", "leaving", "actor"}`:
+`state` is the state entered (for a transition rule, the one its write
+entered there, `null` when none or several), `transition` the transition taken in
+that context, `leaving` whether the write left the context, and `actor` the
+IRI of the user who made the write (scoped-rbac's `USER_IRI` hook, asked in
+the write; `null` for none, or when the hook fails, logged at WARNING).
+scrud never leaves the actor out by itself: a policy that should not email
+the writer says so in `to` (`... != trigger.actor`, or a list `filter` as
+above).
+
+**Recording.** A receiver of `scrud_post_save`, connected by the outbox
+app, looks up the stored action policies of the written type in the
+decision's contexts and stores one `scrud_django.outbox.models.ActionRun`
+per rule and trigger, on the write's database, in the write's transaction:
+a write rolled back records nothing, and one committed has its runs (the
+caveat of a bare save in autocommit is the outbox's, above). It reads
+nothing for an own model's write or a save without a decision; for any
+other `Resource` write it queries the policies, whether or not any
+exist (`docs/follow-ups.md`, `action-policy-lookup-cost`). A stored
+rule that is malformed (stored past the API) is skipped, logged at WARNING,
+and never fails the write. A run holds `type_uri`, `resource_pk`, `context`,
+`policy_pk`, `rule`, `trigger`, `user_id` (the actor's pk as text),
+`api_label` (for audit only, as an event's), `status` (`pending`,
+`sending`, `done`, `skipped` or `failed`), `attempts`, `last_error`,
+`reason`, `created_at` and `finished_at`. `TYPES` is not consulted: runs are
+recorded for any type with an action policy. Run `migrate` for the outbox
+app's migration `0003_actionrun_actiondelivery`.
+
+**Sending.** `manage.py scrud_outbox_send` sends due action runs, then
+events, or `scrud_django.outbox.send_actions(batch=100)` sends runs alone
+and returns how many it finished (done, skipped or failed). It reads and
+writes `router.db_for_write(ActionRun)`, oldest run first. A short
+transaction claims up to `batch` runs, those `pending` and those `sending`
+whose lease expired (a crashed sender's), locked with `select_for_update`
+(`skip_locked` where the database supports it; SQLite locks nothing, so run
+one sender there), sets each `sending` with a lease of
+`SCRUD_OUTBOX["ACTION_LEASE"]` seconds, and commits. Each run is then
+worked on its own, outside that transaction, as the run's actor
+(`acting_as`), and every change of its status checks that the lease is
+still this sender's:
+
+1. The instance is read again: gone, the run is `skipped` (`reason`
+   `"deleted"`).
+2. For a state rule, the instance must still be in the run's context
+   (`"context left"`) and still in the state entered there, under the
+   workflow policy in effect there now, adopted revision included (`"state
+   left"`; content in several states counts when the state is one of
+   them); no policy in effect there now is `"no workflow"`. A transition
+   rule is not checked: the transition happened.
+3. `to` is evaluated over the content now and the run's `trigger`. Each
+   IRI becomes a user through scoped-rbac's `USER_FROM_IRI` hook; an IRI
+   naming no user, and an inactive user, is dropped.
+4. A recipient who may not GET the instance (its detail route's
+   requirement, the grants and the type's hooks, in the API version below)
+   is dropped. **An email shows the instance only to someone who may read
+   it.**
+5. With `only_if_may_act`, a recipient is kept only when, on their own
+   grants (`may_act_on(..., grants_only=True)`, as `my-work` asks, so a
+   superuser is notified exactly when `my-work` lists the item for them),
+   a move out of the state entered (for a transition rule, out of a state
+   the instance is in there now) is answered yes or depends. A move names
+   no context, so an exit from a state of the same name under another
+   context's policy counts too (`docs/follow-ups.md`,
+   `action-shared-state-names`).
+6. Each remaining recipient is delivered in a transaction of its own: an
+   `ActionDelivery` row (unique per run and user) is inserted, the kind is
+   called, and the row commits. A recipient whose row exists already is not
+   sent to again; a kind that raises rolls back that recipient's row only.
+7. Every recipient delivered or dropped: `done`. A kind that raised, a kind
+   name `ACTION_KINDS` lacks, or a lookup that failed (two policies for a
+   type in a context, a hook failing for want of `BASE_URL`) is a failed
+   attempt: the run is `pending` again with `attempts` one more and
+   `last_error`, and `failed` once `attempts` reaches
+   `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`. A failing run never holds up the
+   others.
+
+Recipients are decided again on every attempt, from the instance as it is
+then: a reassignment between the write and the send emails the new
+assignee, and a state entered and left before the send emails nobody. Each
+run is sent on its own, so a write whose runs name one user several times
+(two policies, two matching rules) emails them several times
+(`docs/follow-ups.md`, `action-notification-digest`).
+Delivery is **at least once per recipient**: a crash after the kind sent
+and before its delivery row committed sends to that recipient again, and
+nothing else does. Dropped recipients and recipients without an address are
+logged at INFO, failed attempts at WARNING and a run that failed for good at
+ERROR, all on the `scrud_django.workflow_actions` logger. Runs are never
+pruned: delete old ones yourself (their deliveries go with them).
+
+The sender serves one API version, `SCRUD_OUTBOX["API_VERSION"]` (unset:
+the unversioned API), as the UI binds to `SCRUD_UI["API_VERSION"]`: the GET
+of step 4 and the link a kind is given are both of that API, so a recipient
+is sent a link they may GET by the rules of the API it is on. The version
+that carried the write decides nothing (its `api_label` is for audit), and a
+label naming no version routed fails every run (`scrud_django.E023`) rather
+than falling back to another API. No live request exists when the sender
+runs, so it builds one from `SCRUD_OUTBOX["BASE_URL"]` (an absolute http(s)
+URL, such as `"https://example.com"`), its scheme and host taken as they
+are, without consulting `ALLOWED_HOSTS`; the `USER_IRI` and `USER_FROM_IRI`
+hooks, `may_act`, and the link read it. Without `BASE_URL`, `href` is
+`None` and a hook that needs a host fails the run (`scrud_django.W019`
+warns). `href` is also `None` when that API has no detail route for the
+type.
+
+**Kinds.** `SCRUD_OUTBOX["ACTION_KINDS"]` maps a kind's name to the dotted
+path of a class, instantiated with no arguments; the default is
+`{"email": "scrud_django.outbox.kinds.EmailKind"}`, and a setting replaces
+it (list `email` too to keep it). A kind has `validate(config)`, returning a
+list of the reasons `config` is invalid (empty when valid), called when a
+policy is written, and `deliver(action)`, which sends to one recipient and
+raises when it fails (raise `scrud_django.outbox.kinds.NoAddress` to drop a
+recipient with nothing to send to). `action` (a
+`scrud_django.outbox.kinds.Action`) carries `recipient` (the user),
+`recipient_iri`, `resource` (the content now), `href`, `type_uri`,
+`resource_pk`, `trigger`, `config` and `run` (the `ActionRun`).
+
+The **email kind**'s `config` is exactly `subject` and `body`, two Django
+templates, compiled when the policy is written (a syntax error is refused,
+as is any other key). They are rendered with an engine that has no loaders
+(`{% include %}` and `{% extends %}` reach no file) and autoescaping off
+(plain text), with plain data only: `resource` (the content), `href`,
+`trigger`, `type_uri` and `recipient` (`{"iri", "name"}`, the name the
+user's `get_full_name()`, else their username); the subject is collapsed to
+one line. A policy names neither recipient addresses nor the sender: the
+mail goes to the user's `email` (a user without one is dropped) from
+`DEFAULT_FROM_EMAIL`, through `django.core.mail.send_mail`, so
+`EMAIL_BACKEND` decides how (the console backend in development).
+
+**Settings.** `SCRUD_OUTBOX` takes, beside `TYPES` and `DELIVER`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `BASE_URL` | unset | The absolute http(s) URL the sender's request (links, hooks) is built from. |
+| `API_VERSION` | unset (the unversioned API) | The API version label the sender's GET checks and links use. |
+| `ACTION_KINDS` | `{"email": "scrud_django.outbox.kinds.EmailKind"}` | Kind name to the dotted path of its class. |
+| `ACTION_MAX_ATTEMPTS` | `5` | Attempts before a run is `failed`. |
+| `ACTION_LEASE` | `300` | Seconds a sender holds the runs it claimed. |
+
+**The command.** `manage.py scrud_outbox_send [--batch N] [--actions-only |
+--events-only]` sends up to `N` action runs and then up to `N` events (so a
+failing event never holds up an email), printing how many of each it sent;
+`--actions-only` (for a project with its own `send_events` worker) and
+`--events-only` send one of them. Events are sent only while `TYPES`
+records something: a missing or unimportable `DELIVER` then stops the
+command before anything is sent, as before, and with `TYPES` unset it sends
+action runs alone, needing no `DELIVER`.
+
+**Checks.** `scrud_django.E022`, an Error: `ACTION_KINDS` (not a mapping of
+names to dotted paths), `ACTION_MAX_ATTEMPTS` or `ACTION_LEASE` (not a
+positive integer) or `BASE_URL` (not an absolute http(s) URL) is malformed,
+one Error each. `scrud_django.E023`, an Error (tagged `urls`):
+`API_VERSION` is not a string, or names no API version routed. Database
+checks (`manage.py check --database <alias>`), Warnings, each naming the
+policy by pk: `scrud_django.W016`, a rule names a kind `ACTION_KINDS` lacks
+(its runs fail); `W017`, the policy's `resource_type` is not registered on
+that database (it never applies); `W018`, no workflow policy is in effect
+for the type in the policy's context (its rules never fire; asked of the
+database writes go to, `router.db_for_write(Resource)`, only, and not said
+where the workflow policy lookup is broken, which `E005` and `E021`
+report); and `W019`, action policies are stored and `BASE_URL` is not set
+(one per database). A database error is `W007`. `W010` says that no write
+*events* are recorded while `TYPES` is unset or empty: action policies run
+regardless.
+
+Writing an `ActionPolicy` is authorized by grants on the `ActionPolicy`
+type in the policy's `rbac_context` alone, as for any resource: no right on
+the governed type is needed. Whoever may POST or PUT one in a context makes
+the server send email, with a subject and body of their choosing, to any
+user its `to` names who may GET the instance, and whoever may DELETE one
+silences it.
+Treat `http.POST`, `http.PUT` and `http.DELETE` on
+`http://api.openteams.com/json-ld/ActionPolicy` as administrative grants. A
+`WorkflowPolicy` over `ActionPolicy` works as for any type. The writer of a
+`to` expression need not be able to read what it reads: the email goes only
+to recipients who may GET the instance, so it reveals nothing to anyone
+else.
 
 ### Migrating to 0.17.0: the switch to django-ninja
 
