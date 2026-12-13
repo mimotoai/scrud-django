@@ -140,6 +140,45 @@ def test_an_own_model_write_makes_no_query(django_assert_num_queries):
 
 
 @pytest.mark.django_db
+def test_a_decision_in_no_context_makes_no_query(django_assert_num_queries):
+    """A write whose decision has no context a workflow decided in (a type
+    with no workflow, or only the ``None`` context) looks up no action
+    policy: no query."""
+    resource = todo(rbac_context="org")
+
+    def decision(*contexts):
+        return WorkflowDecision(
+            type_iri=TODO,
+            stored_pk=None,
+            actor=None,
+            checked=True,
+            prior=None,
+            proposed={},
+            contexts_after=(None,),
+            contexts=tuple(
+                ContextDecision(
+                    context=context,
+                    policy=DefaultPolicyReference(TODO),
+                    transition=TransitionData("not started", None, INITIALIZE),
+                    error=None,
+                    entering=True,
+                )
+                for context in contexts
+            ),
+        )
+
+    with django_assert_num_queries(0):
+        for found in (decision(), decision(None)):
+            record_action_runs(
+                sender=Resource,
+                instance=resource,
+                using="default",
+                resource_type_uri=TODO,
+                decision=found,
+            )
+
+
+@pytest.mark.django_db
 def test_a_failing_actor_hook_records_no_actor_and_the_write_stands(
     caplog, monkeypatch
 ):

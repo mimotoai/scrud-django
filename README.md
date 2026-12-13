@@ -3454,10 +3454,14 @@ transaction claims up to `batch` runs, those `pending` and those `sending`
 whose lease expired (a crashed sender's), locked with `select_for_update`
 (`skip_locked` where the database supports it; SQLite locks nothing, so run
 one sender there), sets each `sending` with a lease of
-`SCRUD_OUTBOX["ACTION_LEASE"]` seconds, and commits. Each run is then
-worked on its own, outside that transaction, as the run's actor
-(`acting_as`), and every change of its status checks that the lease is
-still this sender's:
+`SCRUD_OUTBOX["ACTION_LEASE"]` seconds and counts the attempt (`attempts`
+one more; each update asks again that the run may be claimed), and
+commits. A run whose lease expired with its `attempts` already at
+`SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]` (its sender crashed or hung on its
+last attempt) is `failed` there instead, logged at ERROR, and not sent.
+Each claimed run is then worked on its own, outside that transaction, as
+the run's actor (`acting_as`), its lease renewed when its work starts, and
+every change of its status checks that the lease is still this sender's:
 
 1. The instance is read again: gone, the run is `skipped` (`reason`
    `"deleted"`).
@@ -3471,9 +3475,11 @@ still this sender's:
    IRI becomes a user through scoped-rbac's `USER_FROM_IRI` hook; an IRI
    naming no user, and an inactive user, is dropped.
 4. A recipient who may not GET the instance (its detail route's
-   requirement, the grants and the type's hooks, in the API version below)
-   is dropped. **An email shows the instance only to someone who may read
-   it.**
+   requirement, the grants and the type's hooks, in the API version below;
+   a type whose `methods` leave out GET serves nobody) is dropped. A kept
+   one is given the instance as their GET returns it: the type's
+   `read_view` for them, else the content stored. **An email shows the
+   instance only to someone who may read it, and only as they read it.**
 5. With `only_if_may_act`, a recipient is kept only when, on their own
    grants (`may_act_on(..., grants_only=True)`, as `my-work` asks, so a
    superuser is notified exactly when `my-work` lists the item for them),
@@ -3489,8 +3495,8 @@ still this sender's:
 7. Every recipient delivered or dropped: `done`. A kind that raised, a kind
    name `ACTION_KINDS` lacks, or a lookup that failed (two policies for a
    type in a context, a hook failing for want of `BASE_URL`) is a failed
-   attempt: the run is `pending` again with `attempts` one more and
-   `last_error`, and `failed` once `attempts` reaches
+   attempt: the run is `pending` again with `last_error` (its claim
+   counted the attempt), and `failed` once `attempts` reaches
    `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`. A failing run never holds up the
    others.
 
@@ -3531,20 +3537,26 @@ policy is written, and `deliver(action)`, which sends to one recipient and
 raises when it fails (raise `scrud_django.outbox.kinds.NoAddress` to drop a
 recipient with nothing to send to). `action` (a
 `scrud_django.outbox.kinds.Action`) carries `recipient` (the user),
-`recipient_iri`, `resource` (the content now), `href`, `type_uri`,
-`resource_pk`, `trigger`, `config` and `run` (the `ActionRun`).
+`recipient_iri`, `resource` (the content as the recipient GETs it: the
+type's `read_view` for them, else the content now), `href`, `type_uri`,
+`resource_pk`, `trigger`, `config` and `run` (the `ActionRun`); `resource`
+and `trigger` are copies of the recipient's own.
 
 The **email kind**'s `config` is exactly `subject` and `body`, two Django
 templates, compiled when the policy is written (a syntax error is refused,
-as is any other key). They are rendered with an engine that has no loaders
-(`{% include %}` and `{% extends %}` reach no file) and autoescaping off
-(plain text), with plain data only: `resource` (the content), `href`,
+as is any other key, and `{% debug %}`, `{% include %}` or `{% extends %}`
+anywhere in either). They are rendered with an engine that has no loaders
+and autoescaping off (plain text), with plain data only: `resource` (the
+content as the recipient GETs it), `href`,
 `trigger`, `type_uri` and `recipient` (`{"iri", "name"}`, the name the
 user's `get_full_name()`, else their username); the subject is collapsed to
 one line. A policy names neither recipient addresses nor the sender: the
 mail goes to the user's `email` (a user without one is dropped) from
 `DEFAULT_FROM_EMAIL`, through `django.core.mail.send_mail`, so
-`EMAIL_BACKEND` decides how (the console backend in development).
+`EMAIL_BACKEND` decides how (the console backend in development). Set
+Django's `EMAIL_TIMEOUT` (seconds) for the sender, well under
+`ACTION_LEASE`: without it an SMTP server that stops answering holds a run
+until its lease expires, and that attempt then counts as failed.
 
 **Settings.** `SCRUD_OUTBOX` takes, beside `TYPES` and `DELIVER`:
 
@@ -3560,10 +3572,12 @@ mail goes to the user's `email` (a user without one is dropped) from
 --events-only]` sends up to `N` action runs and then up to `N` events (so a
 failing event never holds up an email), printing how many of each it sent;
 `--actions-only` (for a project with its own `send_events` worker) and
-`--events-only` send one of them. Events are sent only while `TYPES`
-records something: a missing or unimportable `DELIVER` then stops the
-command before anything is sent, as before, and with `TYPES` unset it sends
-action runs alone, needing no `DELIVER`.
+`--events-only` send one of them. Events are sent whenever `DELIVER` is
+set, as before action policies (events stored while `TYPES` named
+something still drain once it names nothing), and whenever `TYPES` records
+something or `--events-only` is given: a missing or unimportable `DELIVER`
+then stops the command before anything is sent. With no `TYPES`, no
+`DELIVER` and no `--events-only` it sends action runs alone.
 
 **Checks.** `scrud_django.E022`, an Error: `ACTION_KINDS` (not a mapping of
 names to dotted paths), `ACTION_MAX_ATTEMPTS` or `ACTION_LEASE` (not a

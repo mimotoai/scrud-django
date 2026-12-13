@@ -10,10 +10,11 @@ workflow policy lookup's ``ImproperlyConfigured``, a hook failing for want
 of a host without ``BASE_URL``) is a failed attempt of the run, the
 sender's to record. Imports nothing from ``rest_framework``."""
 
+import copy
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
@@ -21,9 +22,10 @@ from django.http import HttpRequest
 from scoped_rbac import iris
 
 from scrud_django.core.authz import content_of
+from scrud_django.core.lists import read_view
 from scrud_django.core.moves import Answer, may_act_on
 from scrud_django.core.requirements import as_get
-from scrud_django.core.resources import readable_content
+from scrud_django.core.resources import readable_content, served_methods
 from scrud_django.core.types import ensure_hooks_loaded, requirement_for
 from scrud_django.core.urls import type_reverse, type_routed
 from scrud_django.core.versions import serving_as, versions
@@ -54,10 +56,14 @@ class Skip(Exception):
 
 @dataclass(frozen=True)
 class Recipient:
-    """A user the run is sent to, and the IRI its rule named them by."""
+    """A user the run is sent to, the IRI its rule named them by, and the
+    instance's content as they GET it (`read_view`: the type's
+    ``TypeOptions.read_view``, else as stored), shared with no other
+    recipient's (``None`` only where a test builds one)."""
 
     user: Any
     iri: str
+    content: Any = field(default=None, compare=False)
 
 
 @contextmanager
@@ -117,8 +123,14 @@ def check_still_there(run: ActionRun, resource: Resource) -> frozenset[str]:
     longer in the run's context, (`NO_WORKFLOW`) when no policy is in
     effect there, (`STATE_LEFT`) when the state the write entered is not
     among its states. A run of a transition rule is never skipped here (the
-    transition happened): its states, none without a policy."""
+    transition happened): with ``only_if_may_act``, its states, none
+    without a policy; without, none, and no policy is looked up (only
+    ``only_if_may_act`` asks of the states)."""
     if "enter" not in run.rule["on"]:
+        if not run.rule.get("only_if_may_act"):
+            # No state is asked of (`resolve_recipients`): no lookup, which a
+            # broken policy the rule does not need could fail.
+            return frozenset()
         try:
             return states_in_context(resource, run.context)
         except Skip:
@@ -141,12 +153,15 @@ def resolve_recipients(
     pk), in the order its rule's ``to`` names them (`recipients_of`, over
     the content now and the run's trigger): each IRI a user through
     scoped-rbac's ``USER_FROM_IRI`` hook (on `request`, the sender's), kept
-    when active, when they may GET the instance (`readable_content`, as its
-    detail route asks, under the serving version's hooks) and, with the
-    rule's ``only_if_may_act``, when an exit out of one of `states` is
-    answered yes or depends on their own grants (`may_act_on`,
-    ``grants_only``, as my-work counts it). A dropped one is logged at
-    INFO.
+    when active, when they may GET the instance as its detail route answers
+    a GET under the serving version's hooks (the type serves GET on its
+    item route, `served_methods`, else the route answers 405; and
+    `readable_content`) and, with the rule's ``only_if_may_act``, when an
+    exit out of one of `states` is answered yes or depends on their own
+    grants (`may_act_on`, ``grants_only``, as my-work counts it). A dropped
+    one is logged at INFO. Each kept one carries the content their GET
+    answers (`read_view`, deep-copied: a kind never sees the stored content
+    when the type's ``read_view`` redacts it, nor another recipient's).
 
     `Moves` merges the exits of every context and a `Move` names none, so
     an exit from a state of the same name under another context's policy
@@ -154,6 +169,7 @@ def resolve_recipients(
     is lent no host (`request` has none to lend)."""
     content = content_of(resource)
     requirement = requirement_for(resource.resource_type)
+    serves_get = "GET" in served_methods(resource.resource_type, item=True)
     only_if_may_act = bool(run.rule.get("only_if_may_act"))
     like = request if conf.base_url() is not None else None
     found: list[Recipient] = []
@@ -171,7 +187,11 @@ def resolve_recipients(
         if not user.is_active:
             _dropped(run, iri, f"the user {user.pk} is not active")
             continue
-        if not readable_content(as_get(outbox_request(user)), content, requirement):
+        if not serves_get:
+            _dropped(run, iri, "the type serves no GET of an instance")
+            continue
+        reading = as_get(outbox_request(user))
+        if not readable_content(reading, content, requirement):
             _dropped(run, iri, f"the user {user.pk} may not GET the instance")
             continue
         if only_if_may_act and not _may_move_on(user, resource, states, like):
@@ -179,7 +199,8 @@ def resolve_recipients(
                 run, iri, f"the user {user.pk} may make no move out of {sorted(states)}"
             )
             continue
-        found.append(Recipient(user, iri))
+        seen, _ = read_view(reading, resource.resource_type, resource)
+        found.append(Recipient(user, iri, copy.deepcopy(seen)))
     return found
 
 

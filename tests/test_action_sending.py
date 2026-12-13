@@ -121,7 +121,8 @@ def test_a_run_is_delivered_and_done():
     run.refresh_from_db()
     assert run.status == ActionRun.Status.DONE
     assert run.finished_at is not None
-    assert run.attempts == 0
+    # Its claim counted its one attempt.
+    assert run.attempts == 1
     assert run.last_error == ""
     assert run.claimed_until is None
     assert deliveries(run) == [str(me.pk)]
@@ -167,7 +168,7 @@ def test_skipped_runs_record_their_reason():
         assert run.status == ActionRun.Status.SKIPPED
         assert run.reason == reason
         assert run.finished_at is not None
-        assert run.attempts == 0
+        assert run.attempts == 1  # counted by its claim
     assert delivered() == []
     assert not ActionDelivery.objects.exists()
 
@@ -186,7 +187,7 @@ def test_empty_email_is_dropped_and_the_run_done(caplog):
     assert [m.to for m in mail.outbox] == [[addressed.email]]
     run.refresh_from_db()
     assert run.status == ActionRun.Status.DONE
-    assert run.attempts == 0
+    assert run.attempts == 1  # counted by its claim, not by the drop
     assert deliveries(run) == [str(addressed.pk)]
     assert any(
         r.levelno == logging.INFO
@@ -220,7 +221,7 @@ def test_a_kind_failing_on_the_second_recipient_keeps_the_first_delivered():
     assert delivered() == [(run.pk, first.pk), (run.pk, second.pk)]
     run.refresh_from_db()
     assert run.status == ActionRun.Status.DONE
-    assert run.attempts == 1
+    assert run.attempts == 2  # each claim counts one
     assert deliveries(run) == sorted([str(first.pk), str(second.pk)])
 
 
@@ -436,7 +437,8 @@ def test_a_stale_sender_cannot_change_a_reclaimed_run():
     work_run(pk, claim, "default")
     assert delivered() == []
     run.refresh_from_db()
-    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 0)
+    # The one attempt is the claim's; the stale sender added none.
+    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 1)
     assert run.finished_at is None
 
 
@@ -458,7 +460,8 @@ def test_a_lease_lost_mid_run_leaves_the_status_to_its_new_sender(monkeypatch):
     recording.RAISE_FOR.add(second.username)
     work_run(pk, claim, "default")
     run.refresh_from_db()
-    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 0)
+    # The one attempt is the claim's; its failure added none.
+    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 1)
     assert run.last_error == ""
     assert deliveries(run) == [str(first.pk)]
 
@@ -568,3 +571,205 @@ def test_an_enter_rule_asks_for_an_exit_out_of_the_state_entered(monkeypatch):
     assert delivered() == []
     assert ActionRun.objects.get(pk=entering.pk).status == "done"
     assert deliveries(entering) == []
+
+
+# What a recipient is shown: their GET (spec §5)
+
+
+def _redacted(request, resource_type, obj):
+    """``read_view``: the content without its ``secret``, marked."""
+    content = {key: value for key, value in obj.content.items() if key != "secret"}
+    return {**content, "redacted": True}, f"{obj.etag}r"
+
+
+def family_options(monkeypatch, **options):
+    """The action family's types given the hooks `options`."""
+    from scrud_django.core import families
+    from scrud_django.core.types import TypeOptions
+
+    from .fixtures import ACTION_PREFIX
+
+    monkeypatch.setitem(families._code_families, ACTION_PREFIX, TypeOptions(**options))
+
+
+@pytest.mark.django_db
+def test_an_email_shows_the_content_as_the_recipient_gets_it(monkeypatch):
+    """A type whose ``read_view`` redacts ``secret``: the email renders
+    what its recipient's GET answers, never the stored secret (the
+    anti-goal: an email showing a recipient content they can't GET)."""
+    family_options(monkeypatch, read_view=_redacted)
+    me = participant(CHECKLIST)
+    resource = store(
+        flow_type(), assignees={"filling": iri_of(me)}, title="Q3", secret="hunter2"
+    )
+    run = run_for(
+        resource,
+        kind="email",
+        config={
+            "subject": "{{ resource.title }}",
+            "body": "[{{ resource.secret }}] {{ resource.redacted }}",
+        },
+    )
+    assert send_actions() == 1
+    (sent,) = mail.outbox
+    assert sent.subject == "Q3"
+    assert "hunter2" not in sent.body
+    assert sent.body == "[] True"
+    assert ActionRun.objects.get(pk=run.pk).status == "done"
+    assert Resource.objects.get(pk=resource.pk).content["secret"] == "hunter2"
+
+
+@pytest.mark.django_db
+def test_a_type_serving_no_get_sends_no_mail(monkeypatch, caplog):
+    """A type whose ``methods`` leave out GET answers its detail GET 405:
+    nobody may GET it, so each recipient is dropped (at INFO) and the run
+    is done with nothing sent."""
+    family_options(monkeypatch, methods={"PUT", "POST"})
+    me = participant(CHECKLIST)
+    resource = store(flow_type(), assignees={"filling": iri_of(me)})
+    run = run_for(resource, kind="email")
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        assert send_actions() == 1
+    assert mail.outbox == []
+    run.refresh_from_db()
+    assert run.status == ActionRun.Status.DONE
+    assert deliveries(run) == []
+    assert any(
+        r.levelno == logging.INFO
+        and f"run {run.pk}" in r.getMessage()
+        and "serves no GET" in r.getMessage()
+        for r in caplog.records
+    ), caplog.text
+
+
+@pytest.mark.django_db
+def test_each_recipient_gets_copies_of_the_resource_and_trigger(monkeypatch):
+    """A kind emptying the content and the trigger it was given changes
+    neither the next recipient's nor the stored ones; an email template
+    calling ``resource.clear`` neither."""
+    resource, first, second = two_assignees()
+    resource.content["title"] = "Q3"
+    resource.save()
+    seen = []
+
+    def deliver(self, action):
+        seen.append((action.resource.get("title"), action.trigger.get("state")))
+        action.resource.clear()
+        action.trigger.clear()
+
+    monkeypatch.setattr(recording.RecordingKind, "deliver", deliver)
+    run = run_for(resource, to=to_all(first, second))
+    mailed = run_for(
+        resource,
+        kind="email",
+        to=to_all(first, second),
+        config={"subject": "s", "body": "{{ resource.title }}{{ resource.clear }}"},
+    )
+    assert send_actions() == 2
+    assert seen == [("Q3", "filling"), ("Q3", "filling")]
+    assert [m.body for m in mail.outbox] == ["Q3None", "Q3None"]
+    for done in (run, mailed):
+        done.refresh_from_db()
+        assert done.trigger["state"] == "filling"
+    assert Resource.objects.get(pk=resource.pk).content["title"] == "Q3"
+
+
+# Attempts are counted when a run is claimed
+
+
+@pytest.mark.django_db
+def test_each_claim_counts_an_attempt():
+    """`claim_runs` counts the attempt it starts, so a sender that crashes
+    or hangs (and never records a failure) still used one; a reclaimed
+    expired run counts another."""
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    ((pk, _),) = claim_runs(10, "default")
+    assert ActionRun.objects.get(pk=pk).attempts == 1
+    lease(ActionRun.objects.get(pk=pk), seconds=-1)
+    ((_, claim),) = claim_runs(10, "default")
+    run.refresh_from_db()
+    assert (run.status, run.claim, run.attempts) == ("sending", claim, 2)
+
+
+@pytest.mark.django_db
+def test_an_expired_lease_at_the_maximum_fails_without_delivering(caplog):
+    """A run whose sender crashed or hung on its last attempt (its lease
+    expired at ``ACTION_MAX_ATTEMPTS``) is failed when it would be claimed
+    again, logged at ERROR, never worked; it counts as finished, and the
+    next run is still sent."""
+    resource, first, second = two_assignees()
+    stuck = run_for(resource, to=to_all(first))
+    stuck.attempts = 3
+    lease(stuck, seconds=-1)
+    below = run_for(resource, to=to_all(second))
+    below.attempts = 2
+    lease(below, seconds=-1)
+    with (
+        outbox_settings(ACTION_MAX_ATTEMPTS=3),
+        caplog.at_level(logging.ERROR, logger=LOGGER),
+    ):
+        assert send_actions() == 2
+    stuck.refresh_from_db()
+    assert (stuck.status, stuck.attempts) == ("failed", 3)
+    assert stuck.finished_at is not None
+    assert stuck.claimed_until is None
+    assert "lease expired" in stuck.last_error
+    assert deliveries(stuck) == []
+    (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert f"run {stuck.pk}" in error.getMessage()
+    # The one below the maximum is reclaimed, counted, and sent.
+    below.refresh_from_db()
+    assert (below.status, below.attempts) == ("done", 3)
+    assert delivered() == [(below.pk, second.pk)]
+
+
+@pytest.mark.django_db
+def test_a_claim_takes_only_runs_still_claimable(monkeypatch):
+    """Each claim's update asks again that the run may be claimed: a run
+    another sender finished after this one read it is not taken (no row
+    locks needed, as on SQLite)."""
+    from scrud_django.outbox import sending
+
+    resource, first, second = two_assignees()
+    taken = run_for(resource, to=to_all(first))
+    finished = run_for(resource, to=to_all(second))
+    real = sending.uuid4
+    calls = []
+
+    def uuid4():
+        calls.append(1)
+        if len(calls) == 2:
+            ActionRun.objects.filter(pk=finished.pk).update(status="done")
+        return real()
+
+    monkeypatch.setattr(sending, "uuid4", uuid4)
+    claimed = claim_runs(10, "default")
+    assert [pk for pk, _ in claimed] == [taken.pk]
+    finished.refresh_from_db()
+    assert (finished.status, finished.claim, finished.attempts) == ("done", "", 0)
+
+
+@pytest.mark.django_db
+def test_working_a_run_renews_its_lease(monkeypatch):
+    """A run's lease is renewed when its work starts, so a long batch does
+    not let the leases of its later runs lapse."""
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    with outbox_settings(ACTION_LEASE=120):
+        ((pk, claim),) = claim_runs(10, "default")
+        ActionRun.objects.filter(pk=pk).update(
+            claimed_until=now() - timedelta(seconds=1)
+        )
+        leases = []
+
+        def deliver(self, action):
+            leases.append(ActionRun.objects.get(pk=action.run.pk).claimed_until)
+
+        monkeypatch.setattr(recording.RecordingKind, "deliver", deliver)
+        before = now()
+        work_run(pk, claim, "default")
+    (renewed,) = leases
+    assert before + timedelta(seconds=119) < renewed
+    assert renewed <= now() + timedelta(seconds=120)
+    assert ActionRun.objects.get(pk=run.pk).status == "done"

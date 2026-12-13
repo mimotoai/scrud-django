@@ -84,12 +84,58 @@ def test_email_missing_variable_renders_empty():
     assert mail.outbox[0].body == "!"
 
 
+@pytest.mark.parametrize(
+    "template, tag",
+    [
+        ('{% include "x.html" %}', "include"),
+        ('{% if resource %}{% include "x.html" %}{% endif %}', "include"),
+        ('{% extends "base.html" %}{% block b %}x{% endblock %}', "extends"),
+        ("{% debug %}", "debug"),
+        ("{% for x in resource %}{% debug %}{% endfor %}", "debug"),
+    ],
+)
+@pytest.mark.parametrize("field", ["subject", "body"])
+def test_email_refuses_debug_include_and_extends_at_validate(template, tag, field):
+    """``{% include %}`` and ``{% extends %}`` always fail to render with
+    the email engine (it has no loaders), and ``{% debug %}`` prints the
+    whole context: each is refused when the policy is written, wherever it
+    is nested."""
+    config = {"subject": "s", "body": "b", field: template}
+    (reason,) = EmailKind().validate(config)
+    assert reason.startswith(f"{field}: ")
+    assert f"{{% {tag} %}}" in reason
+
+
 @pytest.mark.django_db
-def test_email_include_is_refused_at_render():
+def test_email_include_and_extends_still_fail_at_render():
+    """A config stored before validation refused them still fails to
+    render (the engine has no loaders): no file is reached."""
     user = UserFactory(email="a@example.com")
-    config = {"subject": "s", "body": '{% include "x.html" %}'}
-    with pytest.raises(TemplateDoesNotExist):
-        EmailKind().deliver(make_action(user, config))
+    for body in ('{% include "x.html" %}', '{% extends "base.html" %}'):
+        config = {"subject": "s", "body": body}
+        with pytest.raises(TemplateDoesNotExist):
+            EmailKind().deliver(make_action(user, config))
+    assert mail.outbox == []
+
+
+@pytest.mark.django_db
+def test_email_renders_copies_of_resource_and_trigger():
+    """Django calls a callable a template looks up, so ``resource.clear``
+    would empty the mapping: the kind renders copies, and the action's
+    mappings (shared with nothing else) are left as they were."""
+    first = UserFactory(email="a@example.com")
+    second = UserFactory(email="b@example.com")
+    config = {
+        "subject": "{{ trigger.to }}{{ trigger.clear }}",
+        "body": "{{ resource.title }}{{ resource.clear }}",
+    }
+    action = make_action(first, config)
+    EmailKind().deliver(action)
+    EmailKind().deliver(make_action(second, config, resource=action.resource))
+    assert [m.body for m in mail.outbox] == ["Buy milkNone", "Buy milkNone"]
+    assert [m.subject for m in mail.outbox] == ["doneNone", "doneNone"]
+    assert action.resource == {"title": "Buy milk"}
+    assert action.trigger == {"to": "done"}
 
 
 @pytest.mark.django_db

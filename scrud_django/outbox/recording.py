@@ -34,7 +34,7 @@ def record_action_runs(sender, **kwargs):
     """Store an `ActionRun` for each rule of each stored ``ActionPolicy``
     that the write's decision triggers, on the write's database. Returns
     before any query unless `sender` is ``Resource`` and the signal carries a
-    decision. Only a database error writing a run propagates (so the write
+    decision with a context (a type with no workflow decides in none). Only a database error writing a run propagates (so the write
     rolls back)."""
     from scrud_django.models import Resource
 
@@ -44,6 +44,10 @@ def record_action_runs(sender, **kwargs):
     using = write_alias(sender, kwargs)
     type_uri = kwargs.get("resource_type_uri") or decision.type_iri
     contexts = [e.context for e in decision.contexts if e.context is not None]
+    if not contexts:
+        # No context a workflow decided in (a type with no workflow): no rule
+        # can fire, so no policy is looked up.
+        return
     policies = stored_action_policies(type_uri, contexts, using)
     if not policies:
         return

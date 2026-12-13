@@ -13,8 +13,9 @@ class Command(BaseCommand):
         "Send up to --batch due action runs (the emails and other actions of "
         "action policies), then deliver up to --batch unsent outbox events, "
         'oldest first, with SCRUD_OUTBOX["DELIVER"] (the dotted path of '
-        "deliver(event)); print how many of each were sent. Run it again (from "
-        "cron or a loop) to send more."
+        "deliver(event)), when DELIVER is set or TYPES records anything; print "
+        "how many of each were sent. Run it again (from cron or a loop) to "
+        "send more."
     )
 
     def add_arguments(self, parser):
@@ -37,7 +38,13 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, batch, actions_only=False, events_only=False, **options):
-        events = not actions_only and records_events()
+        # Events are sent whenever DELIVER is set (as before action policies:
+        # stored events drain even once TYPES records nothing), when TYPES
+        # records anything, and with --events-only; then a missing or
+        # unimportable DELIVER stops the command before anything is sent.
+        events = not actions_only and (
+            events_only or self.deliver_path() is not None or records_events()
+        )
         deliver = self.deliver_function() if events else None
         if batch < 1:
             raise CommandError(f"--batch must be at least 1, not {batch}.")
@@ -48,10 +55,15 @@ class Command(BaseCommand):
             sent = send_events(deliver, batch=batch)
             self.stdout.write(f"Sent {sent} outbox event{'' if sent == 1 else 's'}.")
 
-    def deliver_function(self):
+    def deliver_path(self):
+        """``SCRUD_OUTBOX["DELIVER"]``, ``None`` when unset or empty."""
         settings = outbox_settings()
         path = settings.get("DELIVER") if isinstance(settings, Mapping) else None
-        if not path:
+        return path or None
+
+    def deliver_function(self):
+        path = self.deliver_path()
+        if path is None:
             raise CommandError(
                 'Set SCRUD_OUTBOX["DELIVER"] to the dotted path of deliver(event).'
             )

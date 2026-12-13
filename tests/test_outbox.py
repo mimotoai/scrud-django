@@ -454,6 +454,51 @@ def test_the_command_sends_with_deliver():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("types", [None, [], ()])
+def test_the_command_drains_stored_events_with_deliver_and_no_types(types):
+    """A set ``DELIVER`` sends the stored events whatever ``TYPES`` records,
+    as before action policies: events stored while ``TYPES`` named
+    something drain once it no longer does."""
+    first, second = event(), event()
+    outbox = {"DELIVER": f"{__name__}.record_delivery"}
+    if types is not None:
+        outbox["TYPES"] = types
+    out = StringIO()
+    with override_settings(SCRUD_OUTBOX=outbox):
+        call_command("scrud_outbox_send", stdout=out)
+    assert delivered == [first.pk, second.pk]
+    assert not OutboxEvent.objects.filter(sent_at=None).exists()
+    assert out.getvalue() == "Sent 0 action runs.\nSent 2 outbox events.\n"
+
+
+@pytest.mark.django_db
+def test_the_command_fails_with_an_unimportable_deliver_and_no_types(monkeypatch):
+    """A set ``DELIVER`` that cannot be imported stops the command before
+    anything is sent, ``TYPES`` set or not."""
+    module = "scrud_django.outbox.management.commands.scrud_outbox_send"
+    monkeypatch.setattr(f"{module}.send_actions", pytest.fail)
+    event()
+    with override_settings(SCRUD_OUTBOX={"DELIVER": "no.such.deliver"}):
+        with pytest.raises(CommandError, match="cannot be imported"):
+            call_command("scrud_outbox_send")
+    assert OutboxEvent.objects.filter(sent_at=None).count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("outbox", [{}, {"TYPES": [TODO]}])
+def test_events_only_without_deliver_fails(monkeypatch, outbox):
+    """``--events-only`` asks for events: without ``DELIVER`` it is a
+    ``CommandError`` before anything is sent, ``TYPES`` set or not."""
+    module = "scrud_django.outbox.management.commands.scrud_outbox_send"
+    monkeypatch.setattr(f"{module}.send_actions", pytest.fail)
+    event()
+    with override_settings(SCRUD_OUTBOX=outbox):
+        with pytest.raises(CommandError, match="DELIVER"):
+            call_command("scrud_outbox_send", "--events-only")
+    assert OutboxEvent.objects.filter(sent_at=None).count() == 1
+
+
+@pytest.mark.django_db
 def test_the_command_sends_actions_without_deliver_or_types():
     out = StringIO()
     with override_settings(SCRUD_OUTBOX={}):

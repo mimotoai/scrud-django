@@ -203,13 +203,57 @@ def test_a_broken_policy_lookup_propagates():
 @pytest.mark.django_db
 def test_transition_rule_is_not_skipped_when_state_changed():
     """A transition happened: the run is not skipped when the instance has
-    moved on, nor left the context; its states are those it is in now."""
+    moved on, nor left the context; with ``only_if_may_act`` (which asks of
+    them) its states are those it is in now."""
     resource = store(flow_type(), state="filling")
-    run = run_for(resource, on={"transition": "submit"}, state="awaiting")
+    run = run_for(
+        resource, on={"transition": "submit"}, state="awaiting", only_if_may_act=True
+    )
     assert check_still_there(run, resource) == {"filling"}
     moved = store(resource.resource_type, context="legal")
-    run = run_for(moved, on={"transition": "submit"}, state="awaiting")
+    run = run_for(
+        moved, on={"transition": "submit"}, state="awaiting", only_if_may_act=True
+    )
     assert check_still_there(run, moved) == {"filling"}
+
+
+@pytest.mark.django_db
+def test_transition_rule_without_only_if_may_act_looks_up_no_policy(monkeypatch):
+    """A transition rule without ``only_if_may_act`` asks of no state: no
+    workflow policy is looked up, so a broken one (two policies for the
+    type in the context) neither fails it nor keeps its recipients from
+    being resolved; with ``only_if_may_act`` the lookup's
+    ``ImproperlyConfigured`` still propagates."""
+    from scrud_django.outbox import resolution
+
+    row = flow_type()
+    me = participant(CHECKLIST)
+    resource = store(row, assignees={"awaiting": iri_of(me)})
+    Resource.objects.create(
+        resource_type=workflow_policy_resource_type(),
+        content={"resource_type": CHECKLIST, **FLOW, "rbac_context": "org"},
+        etag=uuid4().hex,
+        modified_at=now(),
+    )
+    looked_up = []
+    real = resolution.workflow_policies_for
+
+    def workflow_policies_for(*args, **kwargs):
+        looked_up.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(resolution, "workflow_policies_for", workflow_policies_for)
+    run = run_for(resource, on={"transition": "submit"}, state="awaiting")
+    assert check_still_there(run, resource) == frozenset()
+    assert looked_up == []
+    with serving_outbox_version():
+        recipients = resolve_recipients(run, resource, frozenset(), outbox_request())
+    assert users_of(recipients) == [me]
+    acting = run_for(
+        resource, on={"transition": "submit"}, state="awaiting", only_if_may_act=True
+    )
+    with pytest.raises(ImproperlyConfigured):
+        check_still_there(acting, resource)
 
 
 # Steps 3-5: recipients

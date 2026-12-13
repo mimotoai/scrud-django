@@ -9,10 +9,16 @@ sent twice should a lease expire mid-run. Every update of a run's status
 is filtered by its claim token, so a sender whose lease was taken over
 changes nothing.
 
+Every claim counts an attempt, so a run whose sender crashes or hangs
+(its lease expiring) is not retried forever: an expired run already at
+``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`` is ``failed`` when it would be
+claimed again.
+
 Delivery is at least once per recipient: a crash after a kind sent and
 before its delivery row committed sends to that recipient again. Imports
 nothing from ``rest_framework``."""
 
+import copy
 import logging
 from datetime import timedelta
 from uuid import uuid4
@@ -20,10 +26,9 @@ from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, connections, router, transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
-from scrud_django.core.authz import content_of
 from scrud_django.core.signals import acting_as
 from scrud_django.outbox import conf
 from scrud_django.outbox.kinds import Action, NoAddress, kind_named
@@ -47,46 +52,88 @@ def send_actions(batch: int = 100) -> int:
     """Send up to `batch` action runs, oldest (lowest ``pk``) first, on
     ``router.db_for_write(ActionRun)``: claimed (`claim_runs`), then each
     worked (`work_run`). Returns how many it finished (done, skipped or
-    failed); a run whose attempt failed and is pending again is not
-    counted. A failing run never holds up the others."""
+    failed, an expired run failed at its claim included); a run whose
+    attempt failed and is pending again is not counted. A failing run never
+    holds up the others."""
     if batch < 1:
         raise ValueError(f"batch must be at least 1, not {batch!r}.")
     using = router.db_for_write(ActionRun)
-    return sum(_work(pk, claim, using) for pk, claim in claim_runs(batch, using))
+    claimed, failed = _claim(batch, using)
+    return failed + sum(_work(pk, claim, using) for pk, claim in claimed)
 
 
 def claim_runs(batch: int, using: str) -> list[tuple[int, str]]:
     """Claim up to `batch` runs, oldest first, in one transaction on
     `using`: those ``pending``, and those ``sending`` whose lease expired (a
-    crashed sender's), locked with ``select_for_update`` (``skip_locked``
-    where the backend supports it, as `send_events` does), each set
-    ``sending`` with a claim token of its own and a lease of
-    ``SCRUD_OUTBOX["ACTION_LEASE"]`` seconds. Returns ``(pk, claim)`` of
-    each, in order."""
+    crashed or hung sender's), locked with ``select_for_update``
+    (``skip_locked`` where the backend supports it, as `send_events` does),
+    each set ``sending`` with a claim token of its own, a lease of
+    ``SCRUD_OUTBOX["ACTION_LEASE"]`` seconds and one more attempt. An
+    expired run whose attempts already reached
+    ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`` is ``failed`` instead (logged
+    at ERROR), not claimed. Each update asks again that the run may be
+    claimed, so the claim holds without row locks (SQLite's). Returns
+    ``(pk, claim)`` of each run claimed, in order."""
+    return _claim(batch, using)[0]
+
+
+def _claimable(now):
+    """The runs a sender may claim at `now`: ``pending``, or ``sending``
+    with an expired lease."""
+    return Q(status=Status.PENDING) | Q(status=Status.SENDING, claimed_until__lt=now)
+
+
+def _claim(batch, using) -> tuple[list[tuple[int, str]], int]:
+    """`claim_runs`, and how many expired runs it failed."""
     started = timezone.now()
     until = started + timedelta(seconds=conf.lease_seconds())
+    most = conf.max_attempts()
     features = connections[using].features
     runs = ActionRun.objects.using(using)
     claimed = []
+    exhausted = []
     with transaction.atomic(using=using):
-        pks = list(
+        found = list(
             runs.select_for_update(
                 skip_locked=features.has_select_for_update_skip_locked
             )
-            .filter(
-                Q(status=Status.PENDING)
-                | Q(status=Status.SENDING, claimed_until__lt=started)
-            )
+            .filter(_claimable(started))
             .order_by("pk")
-            .values_list("pk", flat=True)[:batch]
+            .values_list("pk", "status", "attempts", "type_uri", "resource_pk")[:batch]
         )
-        for pk in pks:
+        for pk, status, attempts, type_uri, resource_pk in found:
+            mine = runs.filter(_claimable(started), pk=pk)
+            if status == Status.SENDING and attempts >= most:
+                failed = mine.filter(status=Status.SENDING, attempts__gte=most).update(
+                    status=Status.FAILED,
+                    claimed_until=None,
+                    finished_at=started,
+                    last_error=(
+                        f"Its lease expired at the maximum of {most} attempts "
+                        "(its sender crashed or hung)."
+                    ),
+                )
+                if failed:
+                    exhausted.append((pk, type_uri, resource_pk, attempts))
+                continue
             claim = uuid4().hex
-            runs.filter(pk=pk).update(
-                status=Status.SENDING, claim=claim, claimed_until=until
-            )
-            claimed.append((pk, claim))
-    return claimed
+            if mine.update(
+                status=Status.SENDING,
+                claim=claim,
+                claimed_until=until,
+                attempts=F("attempts") + 1,
+            ):
+                claimed.append((pk, claim))
+    for pk, type_uri, resource_pk, attempts in exhausted:
+        logger.error(
+            "Action run %s (%s %s) failed after %s attempts: its lease expired "
+            "at the maximum.",
+            pk,
+            type_uri,
+            resource_pk,
+            attempts,
+        )
+    return claimed, len(exhausted)
 
 
 def work_run(pk: int, claim: str, using: str) -> None:
@@ -99,18 +146,23 @@ def work_run(pk: int, claim: str, using: str) -> None:
     ``ActionDelivery`` row. All delivered or dropped: ``done``. A kind that
     raised, an unknown kind, or any other error (an ``ImproperlyConfigured``
     lookup, a hook failing): a failed attempt, ``pending`` again, or
-    ``failed`` at ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]``. Nothing changes
-    when the claim is no longer the run's."""
+    ``failed`` at ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`` (the claim
+    counted the attempt). Its lease is renewed first (another
+    ``SCRUD_OUTBOX["ACTION_LEASE"]`` seconds from now), so the runs late in
+    a long batch keep theirs. Nothing changes when the claim is no longer
+    the run's."""
     _work(pk, claim, using)
 
 
 def _work(pk, claim, using) -> bool:
     """`work_run`; whether the run finished (done, skipped or failed)."""
-    run = (
-        ActionRun.objects.using(using)
-        .filter(pk=pk, claim=claim, status=Status.SENDING)
-        .first()
+    runs = ActionRun.objects.using(using).filter(
+        pk=pk, claim=claim, status=Status.SENDING
     )
+    until = timezone.now() + timedelta(seconds=conf.lease_seconds())
+    if not runs.update(claimed_until=until):
+        return False
+    run = runs.first()
     if run is None:
         return False
     try:
@@ -152,21 +204,22 @@ def _deliver_run(run, using) -> list[str]:
     request = outbox_request()
     recipients = resolve_recipients(run, resource, states, request)
     href = instance_href(resource, request)
-    content = content_of(resource)
     already = _delivered_to(run, using)
     errors = []
     for recipient in recipients:
         user_id = str(recipient.user.pk)
         if user_id in already:
             continue
+        # The content as this recipient GETs it, and the trigger, copied
+        # for them alone: a kind changing either changes no one else's.
         action = Action(
             recipient=recipient.user,
             recipient_iri=recipient.iri,
-            resource=content,
+            resource=copy.deepcopy(recipient.content),
             href=href,
             type_uri=run.type_uri,
             resource_pk=run.resource_pk,
-            trigger=run.trigger,
+            trigger=copy.deepcopy(run.trigger),
             config=run.rule.get("config") or {},
             run=run,
         )
@@ -236,17 +289,17 @@ def _text(exc) -> str:
 
 
 def _attempt_failed(run, claim, using, error) -> bool:
-    """Step 7: one more attempt, with `error`; ``failed`` (logged at ERROR)
-    at the maximum, else ``pending`` again with no claim. Whether the run
+    """Step 7: the attempt (counted when the run was claimed) failed with
+    `error`; ``failed`` (logged at ERROR) once its attempts reached the
+    maximum, else ``pending`` again with no claim. Whether the run
     finished."""
-    attempts = run.attempts + 1
+    attempts = run.attempts
     if attempts >= conf.max_attempts():
         finished = _update(
             run,
             claim,
             using,
             status=Status.FAILED,
-            attempts=attempts,
             last_error=error,
         )
         if finished:
@@ -264,7 +317,6 @@ def _attempt_failed(run, claim, using, error) -> bool:
         claim,
         using,
         status=Status.PENDING,
-        attempts=attempts,
         last_error=error,
         release=True,
     )

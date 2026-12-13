@@ -89,11 +89,14 @@ app's `0003_actionrun_actiondelivery`).
   `manage.py scrud_outbox_send` send it later under a lease, deciding the
   recipients then from the instance as it is (a run for a state the
   instance has left is skipped), to recipients who may GET it (and, with
-  `only_if_may_act`, may move it on), at least once per recipient
-  (`ActionDelivery`). A malformed policy is a 400,
-  `action-policy-invalid`. The `email` kind renders `subject` and `body`
-  Django templates (no loaders, no autoescape) and mails the user's
-  address from `DEFAULT_FROM_EMAIL`. Writes of `ActionPolicy` are
+  `only_if_may_act`, may move it on), each shown the instance as their GET
+  returns it (the type's `read_view`), at least once per recipient
+  (`ActionDelivery`); each claim counts an attempt, so a run whose sender
+  crashes or hangs fails after `ACTION_MAX_ATTEMPTS`. A malformed policy is
+  a 400, `action-policy-invalid`. The `email` kind renders `subject` and
+  `body` Django templates (no loaders, no autoescape; `{% debug %}`,
+  `{% include %}` and `{% extends %}` refused) and mails the user's
+  address from `DEFAULT_FROM_EMAIL` (set `EMAIL_TIMEOUT`). Writes of `ActionPolicy` are
   administrative grants. See the README, "Action policies".
 * **`SCRUD_OUTBOX` keys** `BASE_URL` (the sender's links and hooks),
   `API_VERSION` (the API whose GET checks and links the sender uses),
@@ -132,12 +135,12 @@ app's `0003_actionrun_actiondelivery`).
 * **The `scrud_django.W007` warning of the stored-policy checks** names
   them as "scrud_django.E002, E003, E005, E021, W001 and W015".
 * **`manage.py scrud_outbox_send`** sends action runs first, then events,
-  printing a count for each. It delivers events only while
-  `SCRUD_OUTBOX["TYPES"]` records something: with `TYPES` unset or empty it
-  sends action runs alone and no longer needs (or checks) `DELIVER`, and
-  events stored while `TYPES` named something are left unsent until it does
-  again (or `send_events` is called). With `TYPES` set, a missing
-  `DELIVER` is still a `CommandError` before anything is sent.
+  printing a count for each. Settings keep working unchanged: a set
+  `SCRUD_OUTBOX["DELIVER"]` still sends the stored events whatever `TYPES`
+  records, and a missing or unimportable `DELIVER` is still a
+  `CommandError` before anything is sent while `TYPES` records something
+  (and now with `--events-only` too). Only with no `TYPES` and no
+  `DELIVER` does it send action runs alone, needing neither.
 * **`scrud_django.W010`** says that no write *events* are recorded, and that
   action policies run regardless.
 * **Where the outbox app is installed, every API serves `action-policies`**

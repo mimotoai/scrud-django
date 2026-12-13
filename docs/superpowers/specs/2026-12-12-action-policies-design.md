@@ -301,19 +301,28 @@ events.
 `scrud_django.outbox.send_actions(batch=100)` processes up to `batch` runs,
 oldest first, on `router.db_for_write(ActionRun)`, and returns how many it
 finished. `manage.py scrud_outbox_send` checks its configuration first (a
-missing `DELIVER` while `TYPES` records anything stays the `CommandError`
-it is today, before anything is sent), then sends action runs, then events
-(`send_events`, as today, when `TYPES` records anything), so a failing
-event never holds up an email **(call)**. `--batch` applies to each;
-`--actions-only` and `--events-only` run one of them (a project with its own
-`send_events` worker runs `--actions-only`). With no `TYPES` and no
-`DELIVER`, it sends action runs alone.
+missing or unimportable `DELIVER` while `TYPES` records anything, or with
+`--events-only`, is a `CommandError` before anything is sent; a set
+`DELIVER` that cannot be imported, too), then sends action runs, then
+events (`send_events`, as before #63, whenever `DELIVER` is set, and when
+`TYPES` records anything), so a failing event never holds up an email
+**(call)**. `--batch` applies to each; `--actions-only` and `--events-only`
+run one of them (a project with its own `send_events` worker runs
+`--actions-only`). With no `TYPES`, no `DELIVER` and no `--events-only`, it
+sends action runs alone.
 
 **Claiming: a lease.** A short transaction claims runs that are `pending`,
 or `sending` with an expired `claimed_until` (a crashed sender's), with
 `select_for_update` (`skip_locked` where supported, as `send_events`
 does), sets them `sending` with `claimed_until = now +
-SCRUD_OUTBOX["ACTION_LEASE"]` (default 300 seconds), and commits. Each run
+SCRUD_OUTBOX["ACTION_LEASE"]` (default 300 seconds) and `attempts + 1`
+(each update asking again that the run may be claimed, so the claim holds
+without row locks), and commits. Counting the attempt at its claim keeps a
+run whose sender crashes or hangs from being retried forever: an expired
+run whose `attempts` already reached `ACTION_MAX_ATTEMPTS` is `failed` at
+the claim instead ("its lease expired at the maximum", logged at ERROR),
+not worked. A run's lease is renewed when its work starts, so the later
+runs of a long batch keep theirs. Each run
 is then worked outside that transaction, so each recipient's delivery can
 commit on its own; the lease keeps other senders off it meanwhile, and the
 unique `ActionDelivery` row keeps a recipient from being sent twice should
@@ -341,9 +350,13 @@ For each claimed run:
    collapse. Each IRI becomes a user through scoped-rbac's `USER_FROM_IRI`
    hook (`scoped_rbac.iris.user_from_iri`); `None`, or a user not
    `is_active`, is dropped (logged).
-4. **May they GET it?** `readable_content` for the user on the instance's
-   content with `requirement_for` its type, as a GET of its detail route.
-   No: dropped, logged at INFO.
+4. **May they GET it?** As a GET of its detail route answers: the type
+   serves GET on its item route (`served_methods`; a type whose `methods`
+   leave GET out answers 405), and `readable_content` for the user on the
+   instance's content with `requirement_for` its type. No: dropped, logged
+   at INFO. What the kind is given as `resource` is what that GET returns:
+   the type's `TypeOptions.read_view` for that user (`core.lists.read_view`),
+   else the stored content, copied for each recipient.
 5. **May they act?** With `only_if_may_act`, `may_act_on(user, instance,
    grants_only=True, like=<the sender's request>)` must have an exit whose
    `from_state` is one of the instance's states in the run's context
@@ -359,10 +372,10 @@ For each claimed run:
    delivered, skip), call the kind, commit. A kind that raises rolls back
    that recipient's row only.
 7. All recipients delivered or dropped: `done`. A kind that raised, or a
-   failed lookup: the run goes back to `pending` with `attempts + 1` and
-   `last_error`; at `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]` (default 5) it
-   becomes `failed` **(call)**, logged at ERROR. A failing run never holds
-   up the others.
+   failed lookup: the run goes back to `pending` with `last_error` (its
+   claim counted the attempt); once `attempts` reaches
+   `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]` (default 5) it becomes `failed`
+   **(call)**, logged at ERROR. A failing run never holds up the others.
 
 Recipients are decided again on every attempt, from the instance as it is
 then.
@@ -405,9 +418,11 @@ object with:
 - `validate(config) -> list[str]`: the reasons `config` is invalid (empty
   when valid); called when a policy is written.
 - `deliver(action)`: send to one recipient. `action` carries `recipient`
-  (the user), `recipient_iri`, `resource` (the current content), `href`,
-  `type_uri`, `resource_pk`, `trigger` (with `actor`), `config`, `run` (the
-  `ActionRun`).
+  (the user), `recipient_iri`, `resource` (the content as the recipient
+  GETs it: the type's `read_view` for them, else the current content),
+  `href`, `type_uri`, `resource_pk`, `trigger` (with `actor`), `config`,
+  `run` (the `ActionRun`); `resource` and `trigger` are the recipient's own
+  copies.
 
 A kind name a policy uses but the setting no longer has: the run fails with
 that reason; `manage.py check` warns where stored policies name an unknown
@@ -416,9 +431,11 @@ kind.
 **The email kind.** `config`:
 
 - `subject`, `body` (required strings): Django templates, compiled at
-  validation (a syntax error is a reason), rendered with an engine that has
-  no loaders (`{% include %}` and `{% extends %}` can't reach files) and
-  plain data only: `resource` (the content), `href`, `trigger`,
+  validation (a syntax error is a reason, and so is `{% debug %}`,
+  `{% include %}` or `{% extends %}` anywhere in one), rendered with an
+  engine that has no loaders (`{% include %}` and `{% extends %}` can't
+  reach files) and plain data only: `resource` (the content as the
+  recipient GETs it), `href`, `trigger`,
   `type_uri`, `recipient` (`{"iri", "name"}`, the name from
   `get_full_name()` or the username). Autoescaping off (plain text), the
   subject on one line.
