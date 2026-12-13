@@ -33,9 +33,11 @@ def actor_of(user) -> str | None:
 def record_action_runs(sender, **kwargs):
     """Store an `ActionRun` for each rule of each stored ``ActionPolicy``
     that the write's decision triggers, on the write's database. Returns
-    before any query unless `sender` is ``Resource`` and the signal carries a
-    decision with a context (a type with no workflow decides in none). Only a database error writing a run propagates (so the write
-    rolls back)."""
+    before any query unless `sender` is ``Resource`` and the signal carries
+    a decision with a context (a type with no workflow decides in none). A
+    malformed stored policy or rule is skipped with a warning, and a
+    failing ``USER_IRI`` hook records no actor; a database error reading
+    the policies or writing a run propagates (so the write rolls back)."""
     from scrud_django.models import Resource
 
     decision = kwargs.get("decision")

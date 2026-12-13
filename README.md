@@ -3437,12 +3437,16 @@ decision's contexts and stores one `scrud_django.outbox.models.ActionRun`
 per rule and trigger, on the write's database, in the write's transaction:
 a write rolled back records nothing, and one committed has its runs (the
 caveat of a bare save in autocommit is the outbox's, above). It reads
-nothing for an own model's write or a save without a decision; for any
-other `Resource` write it queries the policies, whether or not any
-exist (`docs/follow-ups.md`, `action-policy-lookup-cost`). A stored
-rule that is malformed (stored past the API) is skipped, logged at WARNING,
-and never fails the write; a key a rule does not have (stored before it was
-refused) is copied with the rule and ignored, the rule recorded. A run holds `type_uri`, `resource_pk`, `context`,
+nothing for an own model's write, a save without a decision, or a write
+whose decision has no context (a type no workflow policy applies to, where
+no rule can fire); for a `Resource` write decided in a context (a type
+under a workflow) it queries the policies, whether or not any exist
+(`docs/follow-ups.md`, `action-policy-lookup-cost`). A stored rule that is
+malformed (stored past the API) is skipped, logged at WARNING, and never
+fails the write; a key a rule does not have (stored before it was refused)
+is copied with the rule and ignored, the rule recorded. A database error
+reading the policies or writing a run propagates, so the write rolls back.
+A run holds `type_uri`, `resource_pk`, `context`,
 `policy_pk`, `rule`, `trigger`, `user_id` (the actor's pk as text),
 `api_label` (for audit only, as an event's), `status` (`pending`,
 `sending`, `done`, `skipped` or `failed`), `attempts`, `last_error`,

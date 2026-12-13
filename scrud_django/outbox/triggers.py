@@ -55,8 +55,10 @@ def valid_on(on) -> bool:
 def triggers_for(
     on: Mapping, entry: ContextDecision, actor: str | None
 ) -> list[Trigger]:
-    """The triggers of the rule condition `on` (``{"transition": name}`` or
-    ``{"enter": state}``, ``"*"`` any) in `entry`."""
+    """The triggers of the rule condition `on` (``{"transition": name}``,
+    or ``{"enter": state}`` where ``"*"`` is any state entered; a
+    transition named ``"*"`` is refused when a policy is written, and a
+    stored one matches only a transition of that name) in `entry`."""
     transition = entry.transition
     if transition is None or not valid_on(on):
         return []

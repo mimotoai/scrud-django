@@ -245,7 +245,8 @@ def outbox_type_specs() -> list:
             revision="1",
             options=TypeOptions(
                 prepare_write=prepare_action_policy_write,
-                # The viewset adds no authorization beyond the hook.
+                # The core's checks (the type's grants and its hooks) are
+                # complete for the type: no extra UI authorization.
                 ui_authorization="core",
             ),
             schema_func=lambda: _static_document("ActionPolicy-schema.json"),

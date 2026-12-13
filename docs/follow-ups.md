@@ -3721,23 +3721,138 @@ user is emailed; with a context on `Move` (or exits asked per context) they
 would be dropped.
 
 <a id="action-policy-lookup-cost"></a>
-## action-policy-lookup-cost: every `Resource` write reads every stored action policy while the outbox is installed
+## action-policy-lookup-cost: every `Resource` write decided under a workflow reads every stored action policy while the outbox is installed
 
 `scrud_django.outbox.recording.record_action_runs` runs for every
-`scrud_post_save` of a `Resource` that carries a decision, and calls
-`stored_action_policies`, which reads the `ActionPolicy` type row and then
-every stored `ActionPolicy` resource, filtering them by `resource_type` and
-`rbac_context` in Python (JSON querying differs on each database). Only the
-query can tell whether a policy exists, so a write of a type with no policy
-pays two queries, and the rows read grow with the policies of every type.
-Nothing caches the lookup. A cache would have to be keyed so that a policy
-write is seen by the next write, in every process (a per-process cache
-cleared by the policy's own `scrud_post_save` misses other processes'
-writes); a column or an index for the policy's type would bound the rows
-read. The test that would expose it: with the outbox installed and N
-`ActionPolicy` resources stored for other types, wrap a `ResourceRegistration`
-save of a type with no policy in `django_assert_num_queries`: it makes two
-queries more than without the outbox's receiver, and reads all N policy rows.
+`scrud_post_save` of a `Resource` that carries a decision. A decision with
+no context (a type no workflow policy applies to) returns before any
+query; any other (a type under a workflow, stored policy or settings
+default) calls `stored_action_policies`, which reads the `ActionPolicy`
+type row and then every stored `ActionPolicy` resource, filtering them by
+`resource_type` and `rbac_context` in Python (JSON querying differs on each
+database). Only the query can tell whether a policy exists, so a write of
+a type under a workflow with no action policy pays two queries, and the
+rows read grow with the policies of every type. Nothing caches the lookup.
+A cache would have to be keyed so that a policy write is seen by the next
+write, in every process (a per-process cache cleared by the policy's own
+`scrud_post_save` misses other processes' writes); a column or an index for
+the policy's type would bound the rows read. The test that would expose
+it: with the outbox installed and N `ActionPolicy` resources stored for
+other types, wrap in `django_assert_num_queries` a `ResourceRegistration`
+save, in "org", of a type that a workflow policy governs there (so its
+decision has that context) and that has no action policy: it makes two
+queries more than without the outbox's receiver, and reads all N policy
+rows. (A type with no workflow makes none,
+`tests/test_action_recording.py::test_a_decision_in_no_context_makes_no_query`.)
+
+<a id="action-run-check-constraints"></a>
+## action-run-check-constraints: an `ActionRun` row's fields are not constrained together
+
+`ActionRun` (`scrud_django/outbox/models.py`) relies on the sender to keep
+its fields in step: `claim` and `claimed_until` set exactly while `status`
+is `sending`, `finished_at` set exactly when it is `done`, `skipped` or
+`failed`, `reason` one of the skip reasons and set only on a skip. No
+database `CheckConstraint` says so, and `reason` has no `choices`. A row
+written otherwise (by hand, a migration, the admin) can be stuck: a
+`sending` row with a NULL `claimed_until` is never claimable
+(`sending._claimable` asks `claimed_until < now`, which NULL never is), so
+it is neither sent nor failed, ever. The test that would expose it: create
+an `ActionRun` with `status="sending"`, `claim="x"`, `claimed_until=None`,
+and run `send_actions()` (again after `ACTION_LEASE`): it returns 0 and the
+row stays `sending`. A fix: a `CheckConstraint` (`status = 'sending'` iff
+`claimed_until IS NOT NULL`, the finished statuses iff `finished_at`) with
+its migration, `choices` on `reason`, and `_claimable` treating a `sending`
+row with no lease as expired.
+
+<a id="action-kind-protocol-check"></a>
+## action-kind-protocol-check: a configured action kind is checked late, and one bad path breaks every kind
+
+`scrud_django.E022` checks that `SCRUD_OUTBOX["ACTION_KINDS"]` maps names to
+dotted paths, not what they name. A class lacking `validate` or `deliver`
+fails only when used: writing a policy that names it raises
+`AttributeError` (a 500, not the 400 `action-policy-invalid`), and every
+run of it fails each attempt until `failed`. `kinds.action_kinds()`
+imports and instantiates every configured kind at once, so one path that
+does not import (or a constructor that raises) makes `kind_named` raise
+for every kind, `email` included: no policy can be written and no run
+sent. The test that would expose it: with `ACTION_KINDS = {"email":
+"scrud_django.outbox.kinds.EmailKind", "bad": "tests.nowhere.Kind"}`, POST
+a valid email policy: it answers 500 (`ImportError`) rather than 201; and
+with a `"half"` kind whose class has no `deliver`, `manage.py check` reports
+nothing. A fix: an Error check importing each path and asking for
+`validate` and `deliver`, and `action_kinds` building each kind on its own
+(a kind that fails to build is that kind's failure, logged, not the
+others').
+
+<a id="action-policy-stored-malformed-check"></a>
+## action-policy-stored-malformed-check: no check reports a stored action policy malformed outside the API
+
+A policy written through the API is validated by its `prepare_write` hook,
+but one stored otherwise (`ResourceRegistration`, the admin, a migration,
+a fixture, or stored before a validation rule existed, such as the refusal
+of unknown rule keys) is met only when a write triggers it: recording
+skips a malformed rule with a WARNING per write
+(`recording.record_action_runs`), ignores an unknown key, and a `to` that
+no longer compiles gives no recipient with a WARNING per run. The database
+checks say only that a rule's kind is unknown (`W016`) or its type
+unregistered (`W017`). The test that would expose it: store, with
+`ResourceRegistration.register`, an `ActionPolicy` whose `rules` is
+`["junk"]` (or whose rule's `to` is `"(("`, or which has
+`only_if_may_acts`): `manage.py check --database default` reports nothing
+for it. A fix: a database Warning running the policy's own validation
+(`prepare_action_policy_write`, without the resource-type change check)
+over each stored policy, naming it and the field.
+
+<a id="action-send-command-report"></a>
+## action-send-command-report: `scrud_outbox_send` reports only finished runs, and a lost claim is silent
+
+`manage.py scrud_outbox_send` prints `send_actions()`'s count, the runs it
+finished (done, skipped or failed). A run whose attempt failed and is
+`pending` again is not in it, so a sender failing every run prints "Sent 0
+action runs." exactly as an idle one does (the failures are logged at
+WARNING, which a cron job's output may not carry). And when a sender's
+claim was taken over (its lease expired mid-run), `sending._update` and
+the lease renewal in `_work` change no row and say nothing: the run's
+outcome is the new sender's, but nothing tells an operator that leases
+expire mid-run (`ACTION_LEASE` too short, or a hung kind). The test that
+would expose it: with the `recording` kind raising for the only recipient,
+`call_command("scrud_outbox_send", "--actions-only")` prints "Sent 0 action
+runs." with no mention of the failed attempt; and
+`test_a_lease_lost_mid_run_leaves_the_status_to_its_new_sender` logs no
+WARNING. A fix: `send_actions` returning (or the command printing) counts
+of done, skipped, failed and retried runs, and a WARNING naming the run
+when an update finds its claim gone.
+
+<a id="type-routed-lookup-error"></a>
+## type-routed-lookup-error: `type_routed` reads any `LookupError` as "no route"
+
+`scrud_django.core.urls.type_routed` returns `False` for `NoReverseMatch`
+and for any `LookupError`, meant for `_type_route`'s "the serving version
+does not serve this type". `LookupError` is also `KeyError` and
+`IndexError`, so a bug in `_type_route` or in a registry it reads (a
+`KeyError` from a missing entry) reads as "no route": the outbox's `href`
+is silently `None`, the email carries no link, and nothing is logged. The
+test that would expose it: monkeypatch `scrud_django.core.types.route_name`
+to raise `KeyError("bug")` and call `type_routed(row, "detail", key=1)`: it
+returns `False` rather than raising. A fix: a `LookupError` subclass of its
+own for "not served by this version", raised by `_type_route` and caught
+alone.
+
+<a id="action-email-template-cost"></a>
+## action-email-template-cost: an email template's loops are unbounded
+
+The email kind's engine lacks the built-ins whose output an argument
+alone makes unbounded (`{% lorem %}`, `ljust`, `rjust`, `center`,
+`stringformat`, `floatformat`; `kinds._bounded_engine`), but nested
+`{% for %}` loops still multiply: `{% for a in "xxxxxxxxxx" %}` nested
+eight deep runs 10^8 iterations from a body of a few hundred characters,
+holding the sender (and, past `ACTION_LEASE`, its lease) and building a
+large message. Whoever may write an `ActionPolicy` (an administrative
+grant) can do it. The test that would expose it: validate a body of eight
+nested loops over a ten-character literal: `EmailKind().validate` accepts
+it, and rendering it takes minutes. A fix: refuse loops over literals (or
+nesting deeper than a few levels) at validate, and cap the rendered size
+(render into a bounded buffer, failing the delivery past it).
 
 # Decided
 

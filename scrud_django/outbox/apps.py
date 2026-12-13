@@ -9,9 +9,12 @@ class OutboxConfig(AppConfig):
 
     def ready(self):
         """Connect `scrud_django.outbox.receivers.store_event` to
-        ``scrud_post_save`` and ``scrud_post_delete`` (one ``dispatch_uid``,
-        so that a second ``ready()`` does not record twice), and register the
-        ``SCRUD_OUTBOX`` check (`scrud_django.outbox.checks`)."""
+        ``scrud_post_save`` and ``scrud_post_delete`` and
+        `scrud_django.outbox.recording.record_action_runs` to
+        ``scrud_post_save`` (each with a ``dispatch_uid`` of its own, so that
+        a second ``ready()`` does not record twice), and register the
+        outbox's system checks (`scrud_django.outbox.checks`: the
+        ``SCRUD_OUTBOX`` settings and the stored action policies)."""
         from scrud_django.core.signals import scrud_post_delete, scrud_post_save
         from scrud_django.outbox import checks  # noqa: F401 (registers its check)
         from scrud_django.outbox.receivers import store_event
