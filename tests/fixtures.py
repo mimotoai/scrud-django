@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import json
 import os
@@ -591,3 +592,150 @@ def store_defined_type(type_uri, slug, schema, context, *, served=None):
         Resource(content=content, resource_type=definition_type)
     )
     return row
+
+
+# Action policies (#63): a code family (`ACTION_PREFIX`) whose types are
+# stored with their definitions, the two-state flow ``filling --submit-->
+# awaiting`` stored for each in "org", and the README's Participant grant
+# (``when`` the requester is the assignee of the stored state), as
+# `tests.test_my_work` has them; shared by the action run tests.
+
+ACTION_PREFIX = "https://action-resolution.test/types/"
+CHECKLIST = ACTION_PREFIX + "Checklist"
+CHECKLIST_SLUG = "action-resolution-checklists"
+OVERLAPPING = ACTION_PREFIX + "Overlapping"
+OVERLAPPING_SLUG = "action-resolution-overlapping"
+FAMILY_SCHEMA = {"type": "object"}
+FAMILY_CONTEXT = {"@context": {"state": "https://action-resolution.test/terms/state"}}
+
+FLOW = {
+    "initial_states": {"filling": 'state == "filling"'},
+    "states": {"awaiting": 'state == "awaiting"'},
+    "transitions": {"submit": {"from": "filling", "to": "awaiting"}},
+}
+
+#: A flow whose states overlap: content ready and filling is in both.
+OVERLAPPING_FLOW = {
+    "initial_states": {"filling": 'state == "filling"'},
+    "states": {"awaiting": "ready == true"},
+    "transitions": {"submit": {"from": "filling", "to": "awaiting"}},
+}
+
+ASSIGNEE_ACTS = (
+    "prior_states.exists(s, s in stored.assignees"
+    " && stored.assignees[s] == requester.iri)"
+)
+
+#: The README's Participant's ``http.PUT`` grant on a type.
+PARTICIPANT_PUT = {
+    "condition": {
+        "operator": "scrud_workflow",
+        "authorized_transitions": ["__SAME_STATE__", "submit"],
+        "when": ASSIGNEE_ACTS,
+    }
+}
+
+ASSIGNEE = 'content.assignees[trigger.state]'
+
+
+@contextlib.contextmanager
+def serving_action_family(monkeypatch):
+    """The code family `ACTION_PREFIX`, forgotten after the block, served by
+    the ninja test API (`tests.ninja_urls`)."""
+    from django.urls import clear_url_caches, set_urlconf
+
+    from scrud_django import families as public
+
+    from .front_ends import serve_ninja
+
+    isolate_code_families(monkeypatch)
+    public.type_family(ACTION_PREFIX)
+    with override_settings(ROOT_URLCONF="tests.ninja_urls"):
+        clear_url_caches()
+        set_urlconf(None)
+        serve_ninja()
+        try:
+            yield
+        finally:
+            clear_url_caches()
+            set_urlconf(None)
+
+
+def flow_type(type_uri=CHECKLIST, slug=CHECKLIST_SLUG, flow=FLOW):
+    """`type_uri` stored under its family with its definition, and `flow`
+    stored for it in "org"."""
+    from scrud_django.registration import workflow_policy_resource_type
+
+    row = store_defined_type(type_uri, slug, FAMILY_SCHEMA, FAMILY_CONTEXT)
+    workflow_policy_resource_type()
+    ResourceRegistration.register(
+        {"resource_type": type_uri, **flow, "rbac_context": "org"},
+        "workflow-policies",
+    )
+    return row
+
+
+def participant(*type_uris, get=True, put=True, superuser=False):
+    """A user holding, in "org", the README's Participant grant on each of
+    `type_uris`: ``http.GET`` (unless not `get`) and the conditional
+    ``http.PUT`` (unless not `put`)."""
+    definition = {}
+    if get:
+        definition["http.GET"] = list(type_uris)
+    if put:
+        definition["http.PUT"] = {t: PARTICIPANT_PUT for t in type_uris}
+    user = user_with((definition, "org")) if definition else UserFactory()
+    if superuser:
+        user.is_superuser = True
+        user.save()
+    return user
+
+
+def iri_of(user):
+    """`user`'s IRI, as the ``requester`` fact names it."""
+    from django.test import RequestFactory
+    from scoped_rbac import iris
+
+    return iris.user_iri(RequestFactory().get("/"), user)
+
+
+def store(row, *, state="filling", context="org", **content):
+    """A resource of the type `row` in `context`, in `state`, with
+    `content` beside them."""
+    from scrud_django.models import Resource
+
+    return Resource.objects.create(
+        resource_type=row,
+        content={"rbac_context": context, "state": state, **content},
+        etag=uuid4().hex,
+        modified_at=now(),
+    )
+
+
+def run_for(resource, *, on=None, to=ASSIGNEE, state="filling", **rule):
+    """A recorded run of `resource` in "org": a rule ``on`` entering
+    `state` (unless `on` says otherwise) sending to `to`, triggered by
+    entering `state` by ``submit``."""
+    from scrud_django.outbox.models import ActionRun
+
+    return ActionRun.objects.create(
+        type_uri=resource.resource_type.type_uri,
+        resource_pk=str(resource.pk),
+        context="org",
+        policy_pk="1",
+        rule={
+            "on": {"enter": state} if on is None else on,
+            "to": to,
+            "kind": "email",
+            "config": {"subject": "s", "body": "b"},
+            **rule,
+        },
+        trigger={
+            "context": "org",
+            "state": state,
+            "transition": "submit",
+            "prior_state": None,
+            "leaving": False,
+            "actor": None,
+        },
+    )

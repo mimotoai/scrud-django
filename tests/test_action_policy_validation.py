@@ -44,6 +44,19 @@ def test_recipients_of_null_missing_key_and_non_string_give_none(expression, cap
     assert expression in caplog.text
 
 
+@pytest.mark.parametrize("expression", ["content.nope['x']", "[1]"])
+def test_recipients_of_warning_names_its_log_context(expression, caplog):
+    """A caller's `log_context` (the sender's ``action run <pk>``) is in
+    the WARNING, for an error and for a result that is no recipient; none
+    is named without it."""
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow_actions"):
+        assert recipients_of(expression, {}, {}, log_context="action run 7") == []
+        assert recipients_of(expression, {}, {}) == []
+    named, unnamed = [r.getMessage() for r in caplog.records]
+    assert "action run 7" in named and expression in named
+    assert "action run" not in unnamed and expression in unnamed
+
+
 @pytest.mark.parametrize(
     "state, expected", [("filling", ["u1"]), ("review", ["u2"]), (None, [])]
 )

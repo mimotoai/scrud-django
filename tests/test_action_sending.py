@@ -1,0 +1,570 @@
+"""Sending recorded action runs (#63, spec
+``2026-12-12-action-policies-design`` §4): `send_actions` claims runs under
+a lease (`claim_runs`), then works each outside that transaction
+(`work_run`): skipped when it no longer applies, delivered once per
+recipient (an ``ActionDelivery`` row each, committed with its delivery),
+retried when a kind or a lookup fails, failed at
+``ACTION_MAX_ATTEMPTS``. Every status update checks the lease is still the
+sender's.
+
+The family types, flows, grants and runs are `tests.fixtures`' action
+helpers; `tests.action_kinds.RecordingKind` is the kind ``recording``."""
+
+import json
+import logging
+import threading
+from datetime import timedelta
+
+import pytest
+from django.core import mail
+from django.db import connection, transaction
+from django.test import override_settings
+from django.utils.timezone import now
+from scoped_rbac import iris
+
+from scrud_django.models import Resource
+from scrud_django.outbox import send_actions
+from scrud_django.outbox.models import ActionDelivery, ActionRun
+from scrud_django.outbox.sending import claim_runs, work_run
+from scrud_django.registration import workflow_policy_resource_type
+
+from . import action_kinds as recording
+from .factories import UserFactory
+from .fixtures import (
+    CHECKLIST,
+    FLOW,
+    OVERLAPPING,
+    OVERLAPPING_FLOW,
+    OVERLAPPING_SLUG,
+    TWO_WRITERS,
+    flow_type,
+    iri_of,
+    participant,
+    run_together,
+    serving_action_family,
+    store,
+)
+from .fixtures import run_for as recorded_run
+from .front_ends import api_url
+
+BASE_URL = "https://outbox.example"
+KINDS = {"email": "scrud_django.outbox.kinds.EmailKind", "recording": recording.PATH}
+LOGGER = "scrud_django.workflow_actions"
+
+
+def outbox_settings(**extra):
+    """``SCRUD_OUTBOX`` with the kinds ``email`` and ``recording`` and
+    ``BASE_URL`` (unless `extra` sets it to ``None``), and `extra`."""
+    found = {"ACTION_KINDS": KINDS, "BASE_URL": BASE_URL, **extra}
+    return override_settings(
+        SCRUD_OUTBOX={k: v for k, v in found.items() if v is not None}
+    )
+
+
+@pytest.fixture(autouse=True)
+def served(monkeypatch):
+    """The action family served, the outbox's settings, and the recording
+    kind's record emptied before and after."""
+    recording.reset()
+    with serving_action_family(monkeypatch), outbox_settings():
+        yield
+    recording.reset()
+
+
+def run_for(resource, **rule):
+    """A recorded run of `resource` sent by the ``recording`` kind (unless
+    `rule` names another)."""
+    return recorded_run(resource, **{"kind": "recording", **rule})
+
+
+def to_all(*users):
+    """A ``to`` naming each of `users` by IRI, in order."""
+    return json.dumps([iri_of(user) for user in users])
+
+
+def delivered():
+    """``(run pk, user pk)`` of each delivery the recording kind made."""
+    return [(run.pk, user.pk) for run, user in recording.DELIVERED]
+
+
+def deliveries(run):
+    return sorted(
+        ActionDelivery.objects.filter(run=run).values_list("user_id", flat=True)
+    )
+
+
+def two_assignees():
+    """A checklist in "filling" and two participants it is sent to."""
+    first, second = participant(CHECKLIST), participant(CHECKLIST)
+    return store(flow_type()), first, second
+
+
+# Delivered, skipped, counted
+
+
+@pytest.mark.django_db
+def test_a_run_is_delivered_and_done():
+    row = flow_type()
+    me = participant(CHECKLIST)
+    resource = store(row, assignees={"filling": iri_of(me)})
+    run = run_for(
+        resource, kind="email", config={"subject": "Your turn", "body": "{{ href }}"}
+    )
+    assert send_actions() == 1
+    (sent,) = mail.outbox
+    assert sent.to == [me.email]
+    assert sent.subject == "Your turn"
+    path = api_url(
+        "ninja", "family-detail", kwargs={"type_slug": row.slug, "slug": resource.pk}
+    )
+    assert sent.body == BASE_URL + path
+    run.refresh_from_db()
+    assert run.status == ActionRun.Status.DONE
+    assert run.finished_at is not None
+    assert run.attempts == 0
+    assert run.last_error == ""
+    assert run.claimed_until is None
+    assert deliveries(run) == [str(me.pk)]
+
+
+@pytest.mark.django_db
+def test_send_actions_returns_finished_count():
+    """Done and skipped runs count; a run that failed an attempt and is
+    pending again does not; `batch` bounds the runs claimed."""
+    resource, first, second = two_assignees()
+    done = run_for(resource, to=to_all(first))
+    skipped = run_for(store(resource.resource_type, state="awaiting"))
+    retried = run_for(resource, to=to_all(second))
+    recording.RAISE_FOR.add(second.username)
+    assert send_actions() == 2
+    assert {r.pk: r.status for r in ActionRun.objects.all()} == {
+        done.pk: "done",
+        skipped.pk: "skipped",
+        retried.pk: "pending",
+    }
+    recording.RAISE_FOR.clear()
+    later = run_for(resource, to=to_all(first))
+    assert send_actions(batch=1) == 1
+    assert ActionRun.objects.get(pk=later.pk).status == "pending"
+    assert send_actions(batch=1) == 1
+    assert send_actions() == 0
+    with pytest.raises(ValueError):
+        send_actions(batch=0)
+
+
+@pytest.mark.django_db
+def test_skipped_runs_record_their_reason():
+    me = participant(CHECKLIST)
+    row = flow_type()
+    gone = store(row, assignees={"filling": iri_of(me)})
+    deleted = run_for(gone)
+    gone.delete()
+    moved_on = store(row, state="awaiting", assignees={"filling": iri_of(me)})
+    left = run_for(moved_on, state="filling")
+    assert send_actions() == 2
+    for run, reason in ((deleted, "deleted"), (left, "state left")):
+        run.refresh_from_db()
+        assert run.status == ActionRun.Status.SKIPPED
+        assert run.reason == reason
+        assert run.finished_at is not None
+        assert run.attempts == 0
+    assert delivered() == []
+    assert not ActionDelivery.objects.exists()
+
+
+@pytest.mark.django_db
+def test_empty_email_is_dropped_and_the_run_done(caplog):
+    """A recipient without an email address is dropped (logged at INFO),
+    not a failure: their delivery row is rolled back, the others get
+    theirs, and the run is done."""
+    resource, silent, addressed = two_assignees()
+    silent.email = ""
+    silent.save()
+    run = run_for(resource, kind="email", to=to_all(silent, addressed))
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        assert send_actions() == 1
+    assert [m.to for m in mail.outbox] == [[addressed.email]]
+    run.refresh_from_db()
+    assert run.status == ActionRun.Status.DONE
+    assert run.attempts == 0
+    assert deliveries(run) == [str(addressed.pk)]
+    assert any(
+        r.levelno == logging.INFO
+        and f"run {run.pk}" in r.getMessage()
+        and silent.username in r.getMessage()
+        for r in caplog.records
+    ), caplog.text
+
+
+# Retries
+
+
+@pytest.mark.django_db
+def test_a_kind_failing_on_the_second_recipient_keeps_the_first_delivered():
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    recording.RAISE_FOR.add(second.username)
+    assert send_actions() == 0
+    run.refresh_from_db()
+    assert run.status == ActionRun.Status.PENDING
+    assert run.attempts == 1
+    assert f"refused for {second.username}" in run.last_error
+    assert run.claim == ""
+    assert run.claimed_until is None
+    assert run.finished_at is None
+    assert delivered() == [(run.pk, first.pk)]
+    assert deliveries(run) == [str(first.pk)]
+
+    recording.RAISE_FOR.clear()
+    assert send_actions() == 1
+    assert delivered() == [(run.pk, first.pk), (run.pk, second.pk)]
+    run.refresh_from_db()
+    assert run.status == ActionRun.Status.DONE
+    assert run.attempts == 1
+    assert deliveries(run) == sorted([str(first.pk), str(second.pk)])
+
+
+@pytest.mark.django_db
+def test_attempts_reaching_the_maximum_fail_the_run(caplog):
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    recording.RAISE_FOR.add(first.username)
+    with outbox_settings(ACTION_MAX_ATTEMPTS=2):
+        assert send_actions() == 0
+        run.refresh_from_db()
+        assert (run.status, run.attempts) == ("pending", 1)
+        with caplog.at_level(logging.ERROR, logger=LOGGER):
+            assert send_actions() == 1
+        run.refresh_from_db()
+        assert (run.status, run.attempts) == ("failed", 2)
+        assert run.finished_at is not None
+        assert f"refused for {first.username}" in run.last_error
+        assert send_actions() == 0
+    (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert error.name == LOGGER
+    assert f"run {run.pk}" in error.getMessage()
+    assert delivered() == []
+
+
+@pytest.mark.django_db
+def test_unknown_kind_fails_the_run():
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first), kind="carrier-pigeon")
+    assert send_actions() == 0
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert "carrier-pigeon" in run.last_error
+    with outbox_settings(ACTION_MAX_ATTEMPTS=2):
+        assert send_actions() == 1
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("failed", 2)
+    assert delivered() == []
+
+
+@pytest.mark.django_db
+def test_a_failing_run_does_not_hold_up_the_next():
+    resource, first, second = two_assignees()
+    failing = run_for(resource, to=to_all(first))
+    next_run = run_for(resource, to=to_all(second))
+    recording.RAISE_FOR.add(first.username)
+    assert send_actions() == 1
+    assert delivered() == [(next_run.pk, second.pk)]
+    assert ActionRun.objects.get(pk=failing.pk).status == "pending"
+    assert ActionRun.objects.get(pk=next_run.pk).status == "done"
+
+
+@pytest.mark.django_db
+def test_an_unexpected_error_is_a_failed_attempt(monkeypatch):
+    """A hook raising while recipients are decided fails that run's
+    attempt (recorded in ``last_error``); the next run is still sent."""
+    resource, first, second = two_assignees()
+    broken = run_for(resource, to=to_all(first))
+    fine = run_for(resource, to=to_all(second))
+    default = iris.user_from_iri
+
+    def user_from_iri(request, iri):
+        if iri == iri_of(first):
+            raise RuntimeError("the directory is down")
+        return default(request, iri)
+
+    monkeypatch.setattr(iris, "user_from_iri", user_from_iri)
+    assert send_actions() == 1
+    broken.refresh_from_db()
+    assert (broken.status, broken.attempts) == ("pending", 1)
+    assert "the directory is down" in broken.last_error
+    assert delivered() == [(fine.pk, second.pk)]
+
+
+# Misconfiguration is a failed attempt (spec §4 step 7)
+
+
+@pytest.mark.django_db
+def test_an_unrouted_api_version_fails_the_attempt():
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    with outbox_settings(API_VERSION="no-such-version"):
+        assert send_actions() == 0
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert "no-such-version" in run.last_error
+    assert delivered() == []
+
+
+@pytest.mark.django_db
+def test_a_broken_policy_lookup_fails_the_attempt():
+    """Two workflow policies for the type in the run's context: the
+    lookup's ``ImproperlyConfigured`` is a failed attempt, not a skip."""
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    Resource.objects.create(
+        resource_type=workflow_policy_resource_type(),
+        content={"resource_type": CHECKLIST, **FLOW, "rbac_context": "org"},
+        etag="x",
+        modified_at=now(),
+    )
+    assert send_actions() == 0
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert run.last_error
+    assert delivered() == []
+
+
+@pytest.mark.django_db
+def test_a_hook_needing_a_host_without_base_url_fails_the_attempt(monkeypatch):
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    default = iris.user_from_iri
+
+    def user_from_iri(request, iri):
+        request.get_host()
+        return default(request, iri)
+
+    monkeypatch.setattr(iris, "user_from_iri", user_from_iri)
+    with outbox_settings(BASE_URL=None):
+        assert send_actions() == 0
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert "BASE_URL" in run.last_error
+    assert delivered() == []
+
+
+# Leases
+
+
+def lease(run, *, claim="old-sender", seconds):
+    """`run` claimed by `claim` until `seconds` from now (in the past when
+    negative)."""
+    run.status = ActionRun.Status.SENDING
+    run.claim = claim
+    run.claimed_until = now() + timedelta(seconds=seconds)
+    run.save()
+
+
+@pytest.mark.django_db
+def test_an_expired_lease_is_reclaimed_without_resending():
+    """A crashed sender's run (its lease expired) after delivering to the
+    first recipient: reclaimed, and sent to the second only."""
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    lease(run, seconds=-1)
+    ActionDelivery.objects.create(run=run, user_id=str(first.pk))
+    assert send_actions() == 1
+    assert delivered() == [(run.pk, second.pk)]
+    run.refresh_from_db()
+    assert run.status == ActionRun.Status.DONE
+    assert deliveries(run) == sorted([str(first.pk), str(second.pk)])
+
+
+@pytest.mark.django_db
+def test_an_already_delivered_recipient_is_not_sent_again(monkeypatch):
+    """A delivery row committed by another sender after this one read the
+    run's deliveries: its insert's ``IntegrityError`` reads as already
+    delivered, and the kind is not called."""
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    from scrud_django.outbox import sending
+
+    real = sending._delivered_to
+
+    def raced(run, using):
+        found = real(run, using)
+        ActionDelivery.objects.create(run=run, user_id=str(first.pk))
+        return found
+
+    monkeypatch.setattr(sending, "_delivered_to", raced)
+    assert send_actions() == 1
+    assert delivered() == [(run.pk, second.pk)]
+    assert ActionRun.objects.get(pk=run.pk).status == "done"
+
+
+@pytest.mark.django_db
+def test_a_live_lease_is_not_reclaimed():
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    lease(run, seconds=60)
+    assert send_actions() == 0
+    assert delivered() == []
+    run.refresh_from_db()
+    assert (run.status, run.claim) == ("sending", "old-sender")
+
+
+@pytest.mark.django_db
+def test_claim_runs_sets_the_lease():
+    resource, first, _ = two_assignees()
+    runs = [run_for(resource, to=to_all(first)) for _ in range(3)]
+    with outbox_settings(ACTION_LEASE=120):
+        before = now()
+        claimed = claim_runs(2, "default")
+    assert [pk for pk, _ in claimed] == [runs[0].pk, runs[1].pk]
+    assert len({token for _, token in claimed}) == 2
+    for pk, token in claimed:
+        run = ActionRun.objects.get(pk=pk)
+        assert (run.status, run.claim) == ("sending", token)
+        assert before + timedelta(seconds=119) < run.claimed_until
+        assert run.claimed_until <= now() + timedelta(seconds=120)
+    assert ActionRun.objects.get(pk=runs[2].pk).status == "pending"
+
+
+@pytest.mark.django_db
+def test_a_stale_sender_cannot_change_a_reclaimed_run():
+    """`work_run` with a claim another sender has since replaced changes
+    nothing and sends nothing."""
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    ((pk, claim),) = claim_runs(10, "default")
+    ActionRun.objects.filter(pk=pk).update(claim="newer-sender")
+    work_run(pk, claim, "default")
+    assert delivered() == []
+    run.refresh_from_db()
+    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 0)
+    assert run.finished_at is None
+
+
+@pytest.mark.django_db
+def test_a_lease_lost_mid_run_leaves_the_status_to_its_new_sender(monkeypatch):
+    """The lease taken over while this sender delivers: the delivery it
+    made stands (its row committed), but its done changes nothing, and its
+    failure neither."""
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    real = recording.RecordingKind.deliver
+
+    def deliver(self, action):
+        ActionRun.objects.filter(pk=action.run.pk).update(claim="newer-sender")
+        real(self, action)
+
+    monkeypatch.setattr(recording.RecordingKind, "deliver", deliver)
+    ((pk, claim),) = claim_runs(10, "default")
+    recording.RAISE_FOR.add(second.username)
+    work_run(pk, claim, "default")
+    run.refresh_from_db()
+    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 0)
+    assert run.last_error == ""
+    assert deliveries(run) == [str(first.pk)]
+
+
+@TWO_WRITERS
+@pytest.mark.django_db(transaction=True)
+def test_two_senders_take_different_runs():
+    """While one sender's claiming transaction holds its runs' rows, a
+    second takes the next runs (``SKIP LOCKED``), never the same."""
+    runs = [
+        ActionRun.objects.create(
+            type_uri="urn:sending-test",
+            resource_pk=str(i),
+            context="org",
+            policy_pk="1",
+            rule={},
+            trigger={},
+        )
+        for i in range(4)
+    ]
+    holding = threading.Event()
+    released = threading.Event()
+
+    def first():
+        with transaction.atomic():
+            claimed = claim_runs(2, "default")
+            holding.set()
+            # Held until the second sender has claimed (or 10 seconds).
+            released.wait(10)
+        return claimed
+
+    def second():
+        holding.wait(10)
+        try:
+            return claim_runs(2, "default"), not released.is_set()
+        finally:
+            released.set()
+
+    taken, (other, while_held) = run_together(first, second, delay=0)
+    assert [pk for pk, _ in taken] == [runs[0].pk, runs[1].pk]
+    assert [pk for pk, _ in other] == [runs[2].pk, runs[3].pk]
+    if connection.features.has_select_for_update_skip_locked:
+        assert while_held
+    claims = dict(ActionRun.objects.values_list("pk", "claim"))
+    assert claims == dict(taken + other)
+
+
+# Recipients and the actor
+
+
+@pytest.mark.django_db
+def test_the_kind_runs_as_the_writes_actor():
+    resource, first, _ = two_assignees()
+    writer = UserFactory()
+    gone = UserFactory()
+    by_writer = run_for(resource, to=to_all(first))
+    by_writer.user_id = str(writer.pk)
+    by_writer.save()
+    by_gone = run_for(resource, to=to_all(first))
+    by_gone.user_id = str(gone.pk)
+    by_gone.save()
+    gone.delete()
+    run_for(resource, to=to_all(first))
+    assert send_actions() == 3
+    assert recording.ACTORS == [writer, None, None]
+
+
+@pytest.mark.django_db
+def test_an_enter_rule_asks_for_an_exit_out_of_the_state_entered(monkeypatch):
+    """Content ambiguous between ``filling`` and ``awaiting``, entering
+    ``awaiting`` (which has no exit), for a user whose only exit is out of
+    ``filling``: under ``only_if_may_act`` the rule entering ``awaiting``
+    asks for an exit out of ``awaiting`` alone (spec §4 step 5: the state
+    entered, for a state trigger) and drops them, while a transition rule
+    asks about every state the content is in.
+
+    (`may_act_on` answers no to every exit of content ambiguous in a
+    context, whose PUT the policy itself refuses, so the states asked are
+    pinned where they are handed to `resolve_recipients`.)"""
+    from scrud_django.outbox import sending
+
+    asked = {}
+    real = sending.resolve_recipients
+
+    def resolve_recipients(run, resource, states, request):
+        asked[run.pk] = states
+        return real(run, resource, states, request)
+
+    monkeypatch.setattr(sending, "resolve_recipients", resolve_recipients)
+    row = flow_type(OVERLAPPING, OVERLAPPING_SLUG, OVERLAPPING_FLOW)
+    me = participant(OVERLAPPING)
+    resource = store(
+        row, ready=True, assignees={"filling": iri_of(me), "awaiting": iri_of(me)}
+    )
+    entering = run_for(resource, state="awaiting", only_if_may_act=True)
+    moved = run_for(
+        resource,
+        on={"transition": "submit"},
+        state="awaiting",
+        only_if_may_act=True,
+    )
+    assert send_actions() == 2
+    assert asked == {
+        entering.pk: {"awaiting"},
+        moved.pk: {"filling", "awaiting"},
+    }
+    assert delivered() == []
+    assert ActionRun.objects.get(pk=entering.pk).status == "done"
+    assert deliveries(entering) == []

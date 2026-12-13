@@ -35,12 +35,20 @@ def compile_to(expression: str):
         raise ActionPolicyInvalidError(str(exc)) from exc
 
 
-def recipients_of(expression: str, content: Mapping, trigger: Mapping) -> list[str]:
+def recipients_of(
+    expression: str,
+    content: Mapping,
+    trigger: Mapping,
+    *,
+    log_context: str | None = None,
+) -> list[str]:
     """The recipient IRIs `expression` gives for `content` and `trigger`: a
     string, or a list of strings, in order, without duplicates. Anything else
-    (null, a missing key, another type, an error) gives ``[]`` and a warning."""
+    (null, a missing key, another type, an error) gives ``[]`` and a warning,
+    naming `log_context` (the sender's ``"action run <pk>"``) when given."""
     from cel_expr_python import cel
 
+    where = f" ({log_context})" if log_context else ""
     try:
         result = compile_to(expression).eval(
             data={"content": content, "trigger": trigger}
@@ -56,13 +64,14 @@ def recipients_of(expression: str, content: Mapping, trigger: Mapping) -> list[s
         else:
             found = None
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Recipient expression %r failed: %s", expression, exc)
+        logger.warning("Recipient expression %r%s failed: %s", expression, where, exc)
         return []
     if found is None:
         logger.warning(
-            "Recipient expression %r gave no recipients (a %s result, not a string "
-            "or a list of strings).",
+            "Recipient expression %r%s gave no recipients (a %s result, not a "
+            "string or a list of strings).",
             expression,
+            where,
             kind,
         )
         return []

@@ -158,7 +158,9 @@ def resolve_recipients(
     like = request if conf.base_url() is not None else None
     found: list[Recipient] = []
     decided = set()
-    for iri in recipients_of(run.rule["to"], content, run.trigger):
+    for iri in recipients_of(
+        run.rule["to"], content, run.trigger, log_context=f"action run {run.pk}"
+    ):
         user = iris.user_from_iri(request, iri)
         if user is None:
             _dropped(run, iri, "it names no user")

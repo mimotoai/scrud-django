@@ -6,10 +6,8 @@ users, active, may GET it under the one API version the sender serves and,
 with ``only_if_may_act``, have an exit out of its state
 (`resolve_recipients`), and its link (`instance_href`).
 
-A code family (`PREFIX`) whose types are stored with their definitions,
-the two-state flow ``filling --submit--> awaiting`` stored for each in
-"org", and the README's Participant grant (``when`` the requester is the
-assignee of the stored state), as `tests.test_my_work` has them."""
+The family types, flows, grants and runs are `tests.fixtures`' action
+helpers (`flow_type`, `participant`, `store`, `run_for`)."""
 
 import logging
 import sys
@@ -17,16 +15,14 @@ from uuid import uuid4
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.test import RequestFactory, override_settings
+from django.test import override_settings
 from django.urls import clear_url_caches, set_urlconf
 from django.utils.timezone import now
 from scoped_rbac import iris
 
-from scrud_django import families as public
 from scrud_django.core import types
 from scrud_django.core.versions import versions
 from scrud_django.models import Resource, ResourceType
-from scrud_django.outbox.models import ActionRun
 from scrud_django.outbox.requests import outbox_request
 from scrud_django.outbox.resolution import (
     Recipient,
@@ -38,22 +34,25 @@ from scrud_django.outbox.resolution import (
     serving_outbox_version,
     states_in_context,
 )
-from scrud_django.registration import (
-    ResourceRegistration,
-    workflow_policy_resource_type,
-)
+from scrud_django.registration import workflow_policy_resource_type
 
 from .factories import UserFactory
-from .fixtures import isolate_code_families, store_defined_type, user_with
-from .front_ends import api_url, serve_ninja
+from .fixtures import (
+    CHECKLIST,
+    FLOW,
+    OVERLAPPING,
+    OVERLAPPING_FLOW,
+    OVERLAPPING_SLUG,
+    flow_type,
+    iri_of,
+    participant,
+    run_for,
+    serving_action_family,
+    store,
+    user_with,
+)
+from .front_ends import api_url
 
-PREFIX = "https://action-resolution.test/types/"
-CHECKLIST = PREFIX + "Checklist"
-CHECKLIST_SLUG = "action-resolution-checklists"
-OVERLAPPING = PREFIX + "Overlapping"
-OVERLAPPING_SLUG = "action-resolution-overlapping"
-SCHEMA = {"type": "object"}
-CONTEXT = {"@context": {"state": "https://action-resolution.test/terms/state"}}
 BASE_URL = "https://outbox.example"
 
 #: `tests.action_resolution_urls`: the API version ``action-v1`` serving
@@ -63,122 +62,12 @@ VERSIONED_URLCONF = "tests.action_resolution_urls"
 VERSION_LABEL = "action-v1"
 GUARDED = "https://action-resolution.test/types/Guarded"
 
-FLOW = {
-    "initial_states": {"filling": 'state == "filling"'},
-    "states": {"awaiting": 'state == "awaiting"'},
-    "transitions": {"submit": {"from": "filling", "to": "awaiting"}},
-}
-
-#: A flow whose states overlap: content ready and filling is in both.
-OVERLAPPING_FLOW = {
-    "initial_states": {"filling": 'state == "filling"'},
-    "states": {"awaiting": "ready == true"},
-    "transitions": {"submit": {"from": "filling", "to": "awaiting"}},
-}
-
-ASSIGNEE_ACTS = (
-    "prior_states.exists(s, s in stored.assignees"
-    " && stored.assignees[s] == requester.iri)"
-)
-
-#: The README's Participant's ``http.PUT`` grant on a type.
-PARTICIPANT_PUT = {
-    "condition": {
-        "operator": "scrud_workflow",
-        "authorized_transitions": ["__SAME_STATE__", "submit"],
-        "when": ASSIGNEE_ACTS,
-    }
-}
-
-ASSIGNEE = 'content.assignees[trigger.state]'
-
 
 @pytest.fixture(autouse=True)
 def served(monkeypatch):
-    """The code family `PREFIX`, forgotten after the test, served by the
-    ninja test API (`tests.ninja_urls`)."""
-    isolate_code_families(monkeypatch)
-    public.type_family(PREFIX)
-    with override_settings(ROOT_URLCONF="tests.ninja_urls"):
-        clear_url_caches()
-        set_urlconf(None)
-        serve_ninja()
-        try:
-            yield
-        finally:
-            clear_url_caches()
-            set_urlconf(None)
-
-
-def flow_type(type_uri=CHECKLIST, slug=CHECKLIST_SLUG, flow=FLOW):
-    """`type_uri` stored under its family with its definition, and `flow`
-    stored for it in "org"."""
-    row = store_defined_type(type_uri, slug, SCHEMA, CONTEXT)
-    workflow_policy_resource_type()
-    ResourceRegistration.register(
-        {"resource_type": type_uri, **flow, "rbac_context": "org"},
-        "workflow-policies",
-    )
-    return row
-
-
-def participant(*type_uris, get=True, put=True, superuser=False):
-    """A user holding, in "org", the README's Participant grant on each of
-    `type_uris`: ``http.GET`` (unless not `get`) and the conditional
-    ``http.PUT`` (unless not `put`)."""
-    definition = {}
-    if get:
-        definition["http.GET"] = list(type_uris)
-    if put:
-        definition["http.PUT"] = {t: PARTICIPANT_PUT for t in type_uris}
-    user = user_with((definition, "org")) if definition else UserFactory()
-    if superuser:
-        user.is_superuser = True
-        user.save()
-    return user
-
-
-def iri_of(user):
-    """`user`'s IRI, as the ``requester`` fact names it."""
-    return iris.user_iri(RequestFactory().get("/"), user)
-
-
-def store(row, *, state="filling", context="org", **content):
-    """A resource of the type `row` in `context`, in `state`, with
-    `content` beside them."""
-    return Resource.objects.create(
-        resource_type=row,
-        content={"rbac_context": context, "state": state, **content},
-        etag=uuid4().hex,
-        modified_at=now(),
-    )
-
-
-def run_for(resource, *, on=None, to=ASSIGNEE, state="filling", **rule):
-    """A recorded run of `resource` in "org": a rule ``on`` entering
-    `state` (unless `on` says otherwise) sending to `to`, triggered by
-    entering `state` by ``submit``."""
-    return ActionRun.objects.create(
-        type_uri=resource.resource_type.type_uri,
-        resource_pk=str(resource.pk),
-        context="org",
-        policy_pk="1",
-        rule={
-            "on": {"enter": state} if on is None else on,
-            "to": to,
-            "kind": "email",
-            "config": {"subject": "s", "body": "b"},
-            **rule,
-        },
-        trigger={
-            "context": "org",
-            "state": state,
-            "transition": "submit",
-            "prior_state": None,
-            "leaving": False,
-            "actor": None,
-        },
-    )
+    """The code family `ACTION_PREFIX`, served by the ninja test API."""
+    with serving_action_family(monkeypatch):
+        yield
 
 
 def resolve(run, resource):
@@ -353,6 +242,18 @@ def test_unknown_iri_and_inactive_user_are_dropped(caplog):
     ]
     assert any(unknown in m and f"run {run.pk}" in m for m in dropped), dropped
     assert any(iri_of(gone) in m and f"run {run.pk}" in m for m in dropped), dropped
+
+
+@pytest.mark.django_db
+def test_a_recipient_expression_error_names_the_run(caplog):
+    """``to`` failing over the content (a missing key) sends to no one,
+    and its WARNING names the run (spec §4 step 3)."""
+    resource = store(flow_type())
+    run = run_for(resource, to="content.nobody['x']")
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow_actions"):
+        assert resolve(run, resource) == []
+    (warning,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert f"action run {run.pk}" in warning.getMessage()
 
 
 @pytest.mark.django_db
