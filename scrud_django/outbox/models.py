@@ -53,7 +53,12 @@ class ActionRun(models.Model):
     transaction and sent later by the outbox sender. `policy_pk` and `rule`
     (a copy) name what fired, `trigger` what fired it. `claim` is the
     sender's lease token (a uuid4 hex) while `status` is ``sending``, until
-    `claimed_until`; `reason` says why a run was skipped or failed."""
+    `claimed_until`; both are cleared when the run is ``pending`` again or
+    finished (``done``, ``skipped`` or ``failed``). `attempts` counts the
+    attempts whose work started. `reason` is set only on a skip, saying
+    why (``"deleted"``, ``"context left"``, ``"state left"``, ``"no
+    workflow"``); `last_error` holds the failure of the latest failed
+    attempt (that of a ``failed`` run among them)."""
 
     class Status(models.TextChoices):
         PENDING = "pending"

@@ -3457,14 +3457,16 @@ transaction claims up to `batch` runs, those `pending` and those `sending`
 whose lease expired (a crashed sender's), locked with `select_for_update`
 (`skip_locked` where the database supports it; SQLite locks nothing, so run
 one sender there), sets each `sending` with a lease of
-`SCRUD_OUTBOX["ACTION_LEASE"]` seconds and counts the attempt (`attempts`
-one more; each update asks again that the run may be claimed), and
-commits. A run whose lease expired with its `attempts` already at
-`SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]` (its sender crashed or hung on its
-last attempt) is `failed` there instead, logged at ERROR, and not sent.
-Each claimed run is then worked on its own, outside that transaction, as
-the run's actor (`acting_as`), its lease renewed when its work starts, and
-every change of its status checks that the lease is still this sender's:
+`SCRUD_OUTBOX["ACTION_LEASE"]` seconds (each update asks again that the run
+may be claimed), and commits. A run whose lease expired with its `attempts`
+already at `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]` (its sender crashed or
+hung on its last attempt) is `failed` there instead, logged at ERROR, and
+not sent. Each claimed run is then worked on its own, outside that
+transaction, as the run's actor (`acting_as`). Its work starts by renewing
+its lease and counting the attempt (`attempts` one more), so a run claimed
+by a sender that stopped before reaching it keeps its attempts; every
+change of its status checks that the lease is still this sender's, and a
+finished run keeps no claim:
 
 1. The instance is read again: gone, the run is `skipped` (`reason`
    `"deleted"`).
@@ -3498,7 +3500,7 @@ every change of its status checks that the lease is still this sender's:
 7. Every recipient delivered or dropped: `done`. A kind that raised, a kind
    name `ACTION_KINDS` lacks, or a lookup that failed (two policies for a
    type in a context, a hook failing for want of `BASE_URL`) is a failed
-   attempt: the run is `pending` again with `last_error` (its claim
+   attempt: the run is `pending` again with `last_error` (its work
    counted the attempt), and `failed` once `attempts` reaches
    `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`. A failing run never holds up the
    others.
@@ -3573,7 +3575,7 @@ until its lease expires, and that attempt then counts as failed.
 | `API_VERSION` | unset (the unversioned API) | The API version label the sender's GET checks and links use. |
 | `ACTION_KINDS` | `{"email": "scrud_django.outbox.kinds.EmailKind"}` | Kind name to the dotted path of its class. |
 | `ACTION_MAX_ATTEMPTS` | `5` | Attempts before a run is `failed`. |
-| `ACTION_LEASE` | `300` | Seconds a sender holds the runs it claimed. |
+| `ACTION_LEASE` | `300` | Seconds a claimed run is held, renewed when its work starts. |
 
 **The command.** `manage.py scrud_outbox_send [--batch N] [--actions-only |
 --events-only]` sends up to `N` action runs and then up to `N` events (so a

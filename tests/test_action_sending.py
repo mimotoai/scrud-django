@@ -121,9 +121,11 @@ def test_a_run_is_delivered_and_done():
     run.refresh_from_db()
     assert run.status == ActionRun.Status.DONE
     assert run.finished_at is not None
-    # Its claim counted its one attempt.
+    # Its work counted its one attempt.
     assert run.attempts == 1
     assert run.last_error == ""
+    # Finished, it keeps neither claim nor lease.
+    assert run.claim == ""
     assert run.claimed_until is None
     assert deliveries(run) == [str(me.pk)]
 
@@ -168,7 +170,8 @@ def test_skipped_runs_record_their_reason():
         assert run.status == ActionRun.Status.SKIPPED
         assert run.reason == reason
         assert run.finished_at is not None
-        assert run.attempts == 1  # counted by its claim
+        assert run.attempts == 1  # counted when its work started
+        assert run.claim == ""
     assert delivered() == []
     assert not ActionDelivery.objects.exists()
 
@@ -187,7 +190,7 @@ def test_empty_email_is_dropped_and_the_run_done(caplog):
     assert [m.to for m in mail.outbox] == [[addressed.email]]
     run.refresh_from_db()
     assert run.status == ActionRun.Status.DONE
-    assert run.attempts == 1  # counted by its claim, not by the drop
+    assert run.attempts == 1  # counted when its work started, not by the drop
     assert deliveries(run) == [str(addressed.pk)]
     assert any(
         r.levelno == logging.INFO
@@ -221,7 +224,7 @@ def test_a_kind_failing_on_the_second_recipient_keeps_the_first_delivered():
     assert delivered() == [(run.pk, first.pk), (run.pk, second.pk)]
     run.refresh_from_db()
     assert run.status == ActionRun.Status.DONE
-    assert run.attempts == 2  # each claim counts one
+    assert run.attempts == 2  # each attempt's work counts one
     assert deliveries(run) == sorted([str(first.pk), str(second.pk)])
 
 
@@ -437,8 +440,9 @@ def test_a_stale_sender_cannot_change_a_reclaimed_run():
     work_run(pk, claim, "default")
     assert delivered() == []
     run.refresh_from_db()
-    # The one attempt is the claim's; the stale sender added none.
-    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 1)
+    # The claim counts no attempt, and the stale sender's work never
+    # started (its renewal found the claim replaced): none.
+    assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 0)
     assert run.finished_at is None
 
 
@@ -460,7 +464,8 @@ def test_a_lease_lost_mid_run_leaves_the_status_to_its_new_sender(monkeypatch):
     recording.RAISE_FOR.add(second.username)
     work_run(pk, claim, "default")
     run.refresh_from_db()
-    # The one attempt is the claim's; its failure added none.
+    # The one attempt is its work's (started before the lease was lost);
+    # its failure added none.
     assert (run.status, run.claim, run.attempts) == ("sending", "newer-sender", 1)
     assert run.last_error == ""
     assert deliveries(run) == [str(first.pk)]
@@ -674,22 +679,61 @@ def test_each_recipient_gets_copies_of_the_resource_and_trigger(monkeypatch):
     assert Resource.objects.get(pk=resource.pk).content["title"] == "Q3"
 
 
-# Attempts are counted when a run is claimed
+# Attempts are counted when a run's work starts
 
 
 @pytest.mark.django_db
-def test_each_claim_counts_an_attempt():
-    """`claim_runs` counts the attempt it starts, so a sender that crashes
-    or hangs (and never records a failure) still used one; a reclaimed
-    expired run counts another."""
+def test_an_attempt_is_counted_when_the_work_starts_not_at_claim():
+    """`claim_runs` counts no attempt; `work_run` counts one with its
+    lease's renewal. A run claimed and never worked (its sender stopped
+    before reaching it), its lease then expiring and the run reclaimed,
+    keeps its attempts until it is worked. (Each claim counted one before:
+    a batch whose sender died early used up the attempts of every run it
+    had claimed and never touched.)"""
     resource, first, _ = two_assignees()
     run = run_for(resource, to=to_all(first))
     ((pk, _),) = claim_runs(10, "default")
-    assert ActionRun.objects.get(pk=pk).attempts == 1
-    lease(ActionRun.objects.get(pk=pk), seconds=-1)
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("sending", 0)
+    lease(run, seconds=-1)
     ((_, claim),) = claim_runs(10, "default")
     run.refresh_from_db()
-    assert (run.status, run.claim, run.attempts) == ("sending", claim, 2)
+    assert (run.status, run.claim, run.attempts) == ("sending", claim, 0)
+    assert delivered() == []
+    work_run(pk, claim, "default")
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("done", 1)
+    assert delivered() == [(run.pk, first.pk)]
+
+
+class Crash(BaseException):
+    """A sender dying mid-run: not an ``Exception``, so no failed attempt
+    is recorded."""
+
+
+@pytest.mark.django_db
+def test_a_run_whose_work_started_and_died_is_failed_at_the_maximum(monkeypatch):
+    """A sender that died while working the run's last attempt (its work
+    counted it, and nothing recorded the failure): the expired lease at
+    ``ACTION_MAX_ATTEMPTS`` fails it when it would be claimed again."""
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+
+    def deliver(self, action):
+        raise Crash()
+
+    monkeypatch.setattr(recording.RecordingKind, "deliver", deliver)
+    with outbox_settings(ACTION_MAX_ATTEMPTS=1):
+        ((pk, claim),) = claim_runs(10, "default")
+        with pytest.raises(Crash):
+            work_run(pk, claim, "default")
+        run.refresh_from_db()
+        assert (run.status, run.attempts) == ("sending", 1)
+        lease(run, claim=claim, seconds=-1)
+        assert send_actions() == 1
+    run.refresh_from_db()
+    assert (run.status, run.attempts, run.claim) == ("failed", 1, "")
+    assert "lease expired" in run.last_error
 
 
 @pytest.mark.django_db
@@ -714,11 +758,12 @@ def test_an_expired_lease_at_the_maximum_fails_without_delivering(caplog):
     assert (stuck.status, stuck.attempts) == ("failed", 3)
     assert stuck.finished_at is not None
     assert stuck.claimed_until is None
+    assert stuck.claim == ""
     assert "lease expired" in stuck.last_error
     assert deliveries(stuck) == []
     (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert f"run {stuck.pk}" in error.getMessage()
-    # The one below the maximum is reclaimed, counted, and sent.
+    # The one below the maximum is reclaimed, counted when worked, and sent.
     below.refresh_from_db()
     assert (below.status, below.attempts) == ("done", 3)
     assert delivered() == [(below.pk, second.pk)]

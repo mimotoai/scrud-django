@@ -91,8 +91,10 @@ app's `0003_actionrun_actiondelivery`).
   instance has left is skipped), to recipients who may GET it (and, with
   `only_if_may_act`, may move it on), each shown the instance as their GET
   returns it (the type's `read_view`), at least once per recipient
-  (`ActionDelivery`); each claim counts an attempt, so a run whose sender
-  crashes or hangs fails after `ACTION_MAX_ATTEMPTS`. A malformed policy is
+  (`ActionDelivery`); an attempt is counted when a run's work starts (not
+  when it is claimed), so a run whose sender crashes or hangs while working
+  it fails after `ACTION_MAX_ATTEMPTS`, and a run claimed and never worked
+  keeps its attempts. A malformed policy is
   a 400, `action-policy-invalid`. The `email` kind renders `subject` and
   `body` Django templates (no loaders, no autoescape; `{% debug %}`,
   `{% include %}` and `{% extends %}` refused) and mails the user's

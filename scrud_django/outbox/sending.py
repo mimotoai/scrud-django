@@ -1,5 +1,5 @@
-"""`send_actions`: sending recorded `ActionRun` rows (#63, spec
-``2026-12-12-action-policies-design`` §4).
+"""`send_actions`: sending recorded `ActionRun` rows (#63; the README's
+"Action policies", **Sending**, numbers its steps).
 
 A short transaction claims runs under a lease (`claim_runs`); each is then
 worked outside it (`work_run`), so that each recipient's delivery commits
@@ -9,8 +9,11 @@ sent twice should a lease expire mid-run. Every update of a run's status
 is filtered by its claim token, so a sender whose lease was taken over
 changes nothing.
 
-Every claim counts an attempt, so a run whose sender crashes or hangs
-(its lease expiring) is not retried forever: an expired run already at
+An attempt is counted when a run's work starts (`work_run`, with the
+lease's renewal), not when it is claimed: a run claimed and never worked
+(its sender stopped before reaching it) keeps its attempts. A run whose
+sender crashes or hangs while working it (its lease expiring) is not
+retried forever: an expired run already at
 ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`` is ``failed`` when it would be
 claimed again.
 
@@ -67,9 +70,9 @@ def claim_runs(batch: int, using: str) -> list[tuple[int, str]]:
     `using`: those ``pending``, and those ``sending`` whose lease expired (a
     crashed or hung sender's), locked with ``select_for_update``
     (``skip_locked`` where the backend supports it, as `send_events` does),
-    each set ``sending`` with a claim token of its own, a lease of
-    ``SCRUD_OUTBOX["ACTION_LEASE"]`` seconds and one more attempt. An
-    expired run whose attempts already reached
+    each set ``sending`` with a claim token of its own and a lease of
+    ``SCRUD_OUTBOX["ACTION_LEASE"]`` seconds (the attempt is counted when
+    its work starts, `work_run`). An expired run whose attempts already reached
     ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`` is ``failed`` instead (logged
     at ERROR), not claimed. Each update asks again that the run may be
     claimed, so the claim holds without row locks (SQLite's). Returns
@@ -106,6 +109,7 @@ def _claim(batch, using) -> tuple[list[tuple[int, str]], int]:
             if status == Status.SENDING and attempts >= most:
                 failed = mine.filter(status=Status.SENDING, attempts__gte=most).update(
                     status=Status.FAILED,
+                    claim="",
                     claimed_until=None,
                     finished_at=started,
                     last_error=(
@@ -117,12 +121,7 @@ def _claim(batch, using) -> tuple[list[tuple[int, str]], int]:
                     exhausted.append((pk, type_uri, resource_pk, attempts))
                 continue
             claim = uuid4().hex
-            if mine.update(
-                status=Status.SENDING,
-                claim=claim,
-                claimed_until=until,
-                attempts=F("attempts") + 1,
-            ):
+            if mine.update(status=Status.SENDING, claim=claim, claimed_until=until):
                 claimed.append((pk, claim))
     for pk, type_uri, resource_pk, attempts in exhausted:
         logger.error(
@@ -137,20 +136,22 @@ def _claim(batch, using) -> tuple[list[tuple[int, str]], int]:
 
 
 def work_run(pk: int, claim: str, using: str) -> None:
-    """Work the run `pk` claimed with `claim` on `using` (spec §4 steps
-    1-7), outside any transaction of its own, inside the API version the
-    outbox serves (`serving_outbox_version`) and acting as the run's actor
-    (``None`` when the user is gone): reread the instance, skipped
-    (``reason``) when the run no longer applies; else deliver to each
-    recipient not yet delivered, in a transaction each with its
-    ``ActionDelivery`` row. All delivered or dropped: ``done``. A kind that
-    raised, an unknown kind, or any other error (an ``ImproperlyConfigured``
-    lookup, a hook failing): a failed attempt, ``pending`` again, or
-    ``failed`` at ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`` (the claim
-    counted the attempt). Its lease is renewed first (another
-    ``SCRUD_OUTBOX["ACTION_LEASE"]`` seconds from now), so the runs late in
-    a long batch keep theirs. Nothing changes when the claim is no longer
-    the run's."""
+    """Work the run `pk` claimed with `claim` on `using` (the README's
+    sending steps 1-7). First, in one update, its lease is renewed (another
+    ``SCRUD_OUTBOX["ACTION_LEASE"]`` seconds from now, so the runs late in
+    a long batch keep theirs) and its attempt counted (``attempts`` one
+    more); nothing changes, and nothing is sent, when the claim is no
+    longer the run's. Then, outside any transaction of its own, inside the
+    API version the outbox serves (`serving_outbox_version`) and acting as
+    the run's actor (``None`` when the user is gone): reread the instance,
+    skipped (``reason``) when the run no longer applies; else deliver to
+    each recipient not yet delivered, in a transaction each with its
+    ``ActionDelivery`` row. All delivered or dropped: ``done``. A kind
+    that raised for a recipient, an unknown kind, or any other
+    error (an ``ImproperlyConfigured`` lookup, a hook failing): a failed
+    attempt, ``pending`` again, or ``failed`` at
+    ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]``. A finished run keeps no claim
+    and no lease."""
     _work(pk, claim, using)
 
 
@@ -160,7 +161,9 @@ def _work(pk, claim, using) -> bool:
         pk=pk, claim=claim, status=Status.SENDING
     )
     until = timezone.now() + timedelta(seconds=conf.lease_seconds())
-    if not runs.update(claimed_until=until):
+    # The attempt starts here: counted with the renewal, so a run claimed
+    # and never worked keeps its attempts.
+    if not runs.update(claimed_until=until, attempts=F("attempts") + 1):
         return False
     run = runs.first()
     if run is None:
@@ -170,7 +173,7 @@ def _work(pk, claim, using) -> bool:
             errors = _deliver_run(run, using)
     except Skip as skip:
         return _update(run, claim, using, status=Status.SKIPPED, reason=skip.reason)
-    except Exception as exc:  # noqa: BLE001 - a failed attempt, step 7
+    except Exception as exc:  # noqa: BLE001 - a failed attempt (step 7)
         logger.warning(
             "Action run %s (%s %s) failed: %s",
             run.pk,
@@ -186,14 +189,14 @@ def _work(pk, claim, using) -> bool:
 
 
 def _deliver_run(run, using) -> list[str]:
-    """Steps 1-6 for `run`: the errors of the recipients whose delivery
+    """The sending steps 1-6 for `run`: the errors of the recipients whose delivery
     failed (none when each was delivered or dropped). Raises `Skip`, and
     whatever a lookup raises."""
     resource = load_instance(run, using)
     states = check_still_there(run, resource)
     if "enter" in run.rule["on"]:
-        # Step 5: the state entered, for a state trigger, not every state
-        # content ambiguous there is in.
+        # The state entered, for a state trigger (sending step 5), not every
+        # state content ambiguous there is in.
         states = frozenset({run.trigger["state"]})
     name = run.rule.get("kind")
     kind = kind_named(name) if isinstance(name, str) else None
@@ -234,7 +237,7 @@ def _deliver_run(run, using) -> list[str]:
                 recipient.iri,
                 exc,
             )
-        except Exception as exc:  # noqa: BLE001 - remembered, step 7
+        except Exception as exc:  # noqa: BLE001 - remembered (step 7)
             logger.warning(
                 "Action run %s (%s %s) failed for %r: %s",
                 run.pk,
@@ -289,7 +292,7 @@ def _text(exc) -> str:
 
 
 def _attempt_failed(run, claim, using, error) -> bool:
-    """Step 7: the attempt (counted when the run was claimed) failed with
+    """Sending step 7: the attempt (counted when its work started) failed with
     `error`; ``failed`` (logged at ERROR) once its attempts reached the
     maximum, else ``pending`` again with no claim. Whether the run
     finished."""
@@ -325,11 +328,12 @@ def _attempt_failed(run, claim, using, error) -> bool:
 
 def _update(run, claim, using, *, status, release=False, **fields) -> bool:
     """Set the run's `status` (and `fields`) only while `claim` still holds
-    its lease: ``finished_at`` and no lease for a finished status, the
-    claim cleared too when `release`. Whether the run finished."""
+    its lease: ``finished_at`` and neither claim nor lease for a finished
+    status, the claim and lease cleared too when `release`. Whether the run
+    finished."""
     finished = status in (Status.DONE, Status.SKIPPED, Status.FAILED)
     if finished:
-        fields.update(finished_at=timezone.now(), claimed_until=None)
+        fields.update(finished_at=timezone.now(), claim="", claimed_until=None)
     if release:
         fields.update(claim="", claimed_until=None)
     updated = (
