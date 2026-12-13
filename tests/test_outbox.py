@@ -453,6 +453,79 @@ def test_the_command_sends_with_deliver():
     assert not OutboxEvent.objects.filter(sent_at=None).exists()
 
 
+@pytest.mark.django_db
+def test_the_command_sends_actions_without_deliver_or_types():
+    out = StringIO()
+    with override_settings(SCRUD_OUTBOX={}):
+        call_command("scrud_outbox_send", stdout=out)
+    assert out.getvalue() == "Sent 0 action runs.\n"
+
+
+@pytest.mark.django_db
+def test_the_command_sends_actions_before_events(monkeypatch):
+    from scrud_django.outbox.models import ActionRun
+
+    from .fixtures import (
+        CHECKLIST,
+        flow_type,
+        iri_of,
+        participant,
+        serving_action_family,
+        store,
+    )
+    from .fixtures import run_for as recorded_run
+
+    event()
+    with serving_action_family(monkeypatch):
+        row = flow_type()
+        user = participant(CHECKLIST)
+        user.email = "a@example.test"
+        user.save()
+        resource = store(row, state="awaiting", assignees={"awaiting": iri_of(user)})
+        run = recorded_run(resource, state="awaiting")
+        out = StringIO()
+        settings = {
+            "TYPES": [TODO],
+            "DELIVER": f"{__name__}.failing_delivery",
+            "BASE_URL": "https://outbox.example",
+        }
+        with override_settings(SCRUD_OUTBOX=settings):
+            with pytest.raises(RuntimeError, match="down"):
+                call_command("scrud_outbox_send", stdout=out)
+    run.refresh_from_db()
+    assert run.status == ActionRun.Status.DONE
+    assert out.getvalue() == "Sent 1 action run.\n"
+
+
+def failing_delivery(event):
+    raise RuntimeError("down")
+
+
+@pytest.mark.django_db
+def test_actions_only_and_events_only(monkeypatch):
+    calls = []
+    module = "scrud_django.outbox.management.commands.scrud_outbox_send"
+    monkeypatch.setattr(
+        f"{module}.send_actions", lambda batch: calls.append("actions") or 2
+    )
+    monkeypatch.setattr(
+        f"{module}.send_events", lambda deliver, batch: calls.append("events") or 1
+    )
+    settings = {"TYPES": [TODO], "DELIVER": f"{__name__}.record_delivery"}
+    out = StringIO()
+    with override_settings(SCRUD_OUTBOX=settings):
+        call_command("scrud_outbox_send", "--actions-only", stdout=out)
+        assert calls == ["actions"]
+        assert out.getvalue() == "Sent 2 action runs.\n"
+        calls.clear()
+        out = StringIO()
+        call_command("scrud_outbox_send", "--events-only", stdout=out)
+        assert calls == ["events"]
+        assert out.getvalue() == "Sent 1 outbox event.\n"
+        with pytest.raises(CommandError, match="not allowed with"):
+            call_command("scrud_outbox_send", "--events-only", "--actions-only")
+
+
 @pytest.mark.parametrize(
     "outbox", [None, {}, {"TYPES": None}, {"TYPES": []}, {"TYPES": ()}]
 )
@@ -461,6 +534,7 @@ def test_w010_warns_of_no_types(outbox):
     with override_settings(**setting):
         (found,) = check_outbox_types(None)
     assert found.id == "scrud_django.W010"
+    assert "no write events" in found.msg
 
 
 @pytest.mark.parametrize(
