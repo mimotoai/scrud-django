@@ -44,36 +44,52 @@ def recipients_of(
     log_context: str | None = None,
 ) -> list[str]:
     """The recipient IRIs `expression` gives for `content` and `trigger`: a
-    string, or a list of strings, in order, without duplicates. Anything else
-    (null, a missing key, another type, an error) gives ``[]`` and a warning,
-    naming `log_context` (the sender's ``"action run <pk>"``) when given."""
+    string, or a list of strings, in order, without duplicates. Anything
+    else (null, another type) and an evaluation error (a missing key, a
+    value CEL cannot take) give ``[]`` and a warning, naming `log_context`
+    (the sender's ``"action run <pk>"``) when given, as does an expression
+    that does not compile (stored past the API).
+
+    cel_expr_python's ``eval`` reports an evaluation error as its result,
+    a value of type ``ERROR``, not as an exception (it raises none for one);
+    so only that result and `compile_to`'s ``ActionPolicyInvalidError`` are
+    taken as no recipient. Any exception (a bug here, a change in
+    cel_expr_python's API) propagates: the sender records a failed attempt
+    rather than finishing the run ``done`` having sent to nobody."""
     from cel_expr_python import cel
 
     where = f" ({log_context})" if log_context else ""
     try:
-        result = compile_to(expression).eval(
-            data={"content": content, "trigger": trigger}
+        compiled = compile_to(expression)
+    except ActionPolicyInvalidError as exc:
+        logger.warning(
+            "Recipient expression %r%s does not compile: %s",
+            expression,
+            where,
+            exc.detail,
         )
-        kind = result.type()
-        value = result.value()
-        if kind == cel.Type.STRING:
-            found = [value]
-        elif kind == cel.Type.LIST:
-            found = [item.value() if hasattr(item, "value") else item for item in value]
-            if not all(isinstance(item, str) for item in found):
-                found = None
-        else:
-            found = None
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Recipient expression %r%s failed: %s", expression, where, exc)
         return []
+    result = compiled.eval(data={"content": content, "trigger": trigger})
+    kind = result.type()
+    value = result.value()
+    if kind == cel.Type.ERROR:
+        logger.warning("Recipient expression %r%s failed: %s", expression, where, value)
+        return []
+    if kind == cel.Type.STRING:
+        found = [value]
+    elif kind == cel.Type.LIST:
+        found = [item.value() if hasattr(item, "value") else item for item in value]
+        if not all(isinstance(item, str) for item in found):
+            found = None
+    else:
+        found = None
     if found is None:
         logger.warning(
             "Recipient expression %r%s gave no recipients (a %s result, not a "
             "string or a list of strings).",
             expression,
             where,
-            kind,
+            kind.name(),
         )
         return []
     return list(dict.fromkeys(found))

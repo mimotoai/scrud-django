@@ -146,8 +146,10 @@ def work_run(pk: int, claim: str, using: str) -> None:
     the run's actor (``None`` when the user is gone): reread the instance,
     skipped (``reason``) when the run no longer applies; else deliver to
     each recipient not yet delivered, in a transaction each with its
-    ``ActionDelivery`` row. All delivered or dropped: ``done``. A kind
-    that raised for a recipient, an unknown kind, or any other
+    ``ActionDelivery`` row. All delivered or dropped: ``done`` (one
+    WARNING when it was sent to nobody). A kind that raised for a
+    recipient, a recipient whose resolution raised (`resolve_recipients`:
+    the others are still delivered), an unknown kind, or any other
     error (an ``ImproperlyConfigured`` lookup, a hook failing): a failed
     attempt, ``pending`` again, or ``failed`` at
     ``SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]``. A finished run keeps no claim
@@ -189,9 +191,12 @@ def _work(pk, claim, using) -> bool:
 
 
 def _deliver_run(run, using) -> list[str]:
-    """The sending steps 1-6 for `run`: the errors of the recipients whose delivery
-    failed (none when each was delivered or dropped). Raises `Skip`, and
-    whatever a lookup raises."""
+    """The sending steps 1-6 for `run`: the errors of the recipients whose
+    resolution or delivery failed (none when each was delivered or
+    dropped). Raises `Skip`, and whatever a lookup raises. A run with no
+    error and nobody delivered (its ``to`` named nobody, or each recipient
+    was dropped) is logged once at WARNING: it is about to be ``done``
+    having sent nothing."""
     resource = load_instance(run, using)
     states = check_still_there(run, resource)
     if "enter" in run.rule["on"]:
@@ -205,13 +210,15 @@ def _deliver_run(run, using) -> list[str]:
             f"The action kind {name!r} is not in SCRUD_OUTBOX['ACTION_KINDS']."
         )
     request = outbox_request()
-    recipients = resolve_recipients(run, resource, states, request)
+    errors: list[str] = []
+    recipients = resolve_recipients(run, resource, states, request, errors=errors)
     href = instance_href(resource, request)
     already = _delivered_to(run, using)
-    errors = []
+    sent_to_someone = False
     for recipient in recipients:
         user_id = str(recipient.user.pk)
         if user_id in already:
+            sent_to_someone = True
             continue
         # The content as this recipient GETs it, and the trigger, copied
         # for them alone: a kind changing either changes no one else's.
@@ -228,6 +235,7 @@ def _deliver_run(run, using) -> list[str]:
         )
         try:
             _deliver_once(kind, action, user_id, using)
+            sent_to_someone = True
         except NoAddress as exc:
             logger.info(
                 "Action run %s (%s %s) is not sent to %r: %s.",
@@ -248,6 +256,15 @@ def _deliver_run(run, using) -> list[str]:
                 exc_info=True,
             )
             errors.append(f"{recipient.iri}: {_text(exc)}")
+    if not errors and not sent_to_someone:
+        logger.warning(
+            "Action run %s (%s %s) has no recipients: its 'to' named nobody, or "
+            "each recipient was dropped (logged at INFO). It is done, having "
+            "sent nothing.",
+            run.pk,
+            run.type_uri,
+            run.resource_pk,
+        )
     return errors
 
 
@@ -264,16 +281,24 @@ def _deliver_once(kind, action, user_id, using) -> None:
     """Deliver `action` with its ``ActionDelivery`` row, in one transaction:
     a kind that raises rolls the row back. A row already there (another
     sender's, committed) is an ``IntegrityError`` on its insert: already
-    delivered, the kind not called."""
+    delivered, the kind not called. Any other ``IntegrityError`` (the row
+    is not there when read again, after the savepoint's rollback, in the
+    same transaction) propagates: that recipient's failure."""
+    delivery = ActionDelivery.objects.using(using)
     with transaction.atomic(using=using):
         try:
             with transaction.atomic(using=using):
-                ActionDelivery.objects.using(using).create(
-                    run_id=action.run.pk, user_id=user_id
-                )
+                _insert_delivery(action.run.pk, user_id, using)
         except IntegrityError:
-            return
+            if delivery.filter(run_id=action.run.pk, user_id=user_id).exists():
+                return
+            raise
         kind.deliver(action)
+
+
+def _insert_delivery(run_pk, user_id, using) -> None:
+    """Insert the ``ActionDelivery`` row of `run_pk` and `user_id`."""
+    ActionDelivery.objects.using(using).create(run_id=run_pk, user_id=user_id)
 
 
 def _actor(run):

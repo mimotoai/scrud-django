@@ -301,6 +301,38 @@ def test_a_recipient_expression_error_names_the_run(caplog):
 
 
 @pytest.mark.django_db
+def test_one_recipients_error_is_kept_to_them_when_errors_are_asked(monkeypatch):
+    """With ``errors``, a recipient whose resolution raises is left out and
+    named in ``errors``, the others still decided; without, it propagates;
+    an ``ImproperlyConfigured`` propagates either way."""
+    row = flow_type()
+    first, second = participant(CHECKLIST), participant(CHECKLIST)
+    resource = store(row)
+    run = run_for(resource, to=f'["{iri_of(first)}", "{iri_of(second)}"]')
+    default = iris.user_from_iri
+    raised = [RuntimeError("the directory is down")]
+
+    def user_from_iri(request, iri):
+        if iri == iri_of(first):
+            raise raised[0]
+        return default(request, iri)
+
+    monkeypatch.setattr(iris, "user_from_iri", user_from_iri)
+    errors = []
+    with serving_outbox_version():
+        found = resolve_recipients(
+            run, resource, frozenset(), outbox_request(), errors=errors
+        )
+        assert users_of(found) == [second]
+        assert errors == [f"{iri_of(first)}: the directory is down"]
+        with pytest.raises(RuntimeError):
+            resolve_recipients(run, resource, frozenset(), outbox_request())
+        raised[0] = ImproperlyConfigured("misconfigured")
+        with pytest.raises(ImproperlyConfigured):
+            resolve_recipients(run, resource, frozenset(), outbox_request(), errors=[])
+
+
+@pytest.mark.django_db
 def test_duplicate_iri_resolves_once(monkeypatch):
     """An IRI listed twice, and two IRIs naming one user, give one
     recipient: the first IRI that named them."""

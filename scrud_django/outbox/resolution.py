@@ -1,4 +1,5 @@
-"""Deciding a recorded `ActionRun` when it is sent (#63, spec §4 steps 1-5):
+"""Deciding a recorded `ActionRun` when it is sent (#63; the README's
+"Action policies", **Sending**, steps 1-5):
 from the instance as it is now, whether the run still applies, who it goes
 to, and the instance's link. The sender (`scrud_django.outbox.sending`)
 calls these inside `serving_outbox_version`, so the GET a recipient is
@@ -8,7 +9,9 @@ asked and the link they are given are of one API version, the one
 `Skip` says why a run no longer applies. Anything else raised (a broken
 workflow policy lookup's ``ImproperlyConfigured``, a hook failing for want
 of a host without ``BASE_URL``) is a failed attempt of the run, the
-sender's to record. Imports nothing from ``rest_framework``."""
+sender's to record; `resolve_recipients` given ``errors`` keeps one
+recipient's failure (other than ``ImproperlyConfigured``) to that
+recipient. Imports nothing from ``rest_framework``."""
 
 import copy
 import logging
@@ -118,7 +121,7 @@ def states_in_context(resource: Resource, context: str) -> frozenset[str]:
 
 def check_still_there(run: ActionRun, resource: Resource) -> frozenset[str]:
     """The states of `resource` in the run's context (`states_in_context`),
-    once it is known the run still applies (spec §4 step 2). A run of a
+    once it is known the run still applies (sending step 2). A run of a
     rule entering a state: `Skip` (`CONTEXT_LEFT`) when the content is no
     longer in the run's context, (`NO_WORKFLOW`) when no policy is in
     effect there, (`STATE_LEFT`) when the state the write entered is not
@@ -148,8 +151,10 @@ def resolve_recipients(
     resource: Resource,
     states: frozenset[str],
     request: HttpRequest,
+    *,
+    errors: list[str] | None = None,
 ) -> list[Recipient]:
-    """The users the run goes to now (spec §4 steps 3-5), once each (by
+    """The users the run goes to now (sending steps 3-5), once each (by
     pk), in the order its rule's ``to`` names them (`recipients_of`, over
     the content now and the run's trigger): each IRI a user through
     scoped-rbac's ``USER_FROM_IRI`` hook (on `request`, the sender's), kept
@@ -163,9 +168,18 @@ def resolve_recipients(
     answers (`read_view`, deep-copied: a kind never sees the stored content
     when the type's ``read_view`` redacts it, nor another recipient's).
 
+    Given `errors` (a list), each recipient is decided on its own: one
+    whose resolution raises (the hook, the GET check, ``read_view``, the
+    may-act check) is logged at WARNING with its traceback, left out, and
+    ``"<iri>: <error>"`` appended to `errors` (the sender's failed attempt,
+    as a kind's failure for one recipient is), while the others are still
+    decided. An ``ImproperlyConfigured`` (a configuration error, which no
+    other recipient would escape) propagates, as does every error without
+    `errors`.
+
     `Moves` merges the exits of every context and a `Move` names none, so
     an exit from a state of the same name under another context's policy
-    counts too (spec §4 step 5). Without ``BASE_URL`` the may-act request
+    counts too (sending step 5). Without ``BASE_URL`` the may-act request
     is lent no host (`request` has none to lend)."""
     content = content_of(resource)
     requirement = requirement_for(resource.resource_type)
@@ -177,31 +191,80 @@ def resolve_recipients(
     for iri in recipients_of(
         run.rule["to"], content, run.trigger, log_context=f"action run {run.pk}"
     ):
-        user = iris.user_from_iri(request, iri)
-        if user is None:
-            _dropped(run, iri, "it names no user")
-            continue
-        if user.pk in decided:
-            continue
-        decided.add(user.pk)
-        if not user.is_active:
-            _dropped(run, iri, f"the user {user.pk} is not active")
-            continue
-        if not serves_get:
-            _dropped(run, iri, "the type serves no GET of an instance")
-            continue
-        reading = as_get(outbox_request(user))
-        if not readable_content(reading, content, requirement):
-            _dropped(run, iri, f"the user {user.pk} may not GET the instance")
-            continue
-        if only_if_may_act and not _may_move_on(user, resource, states, like):
-            _dropped(
-                run, iri, f"the user {user.pk} may make no move out of {sorted(states)}"
+        try:
+            recipient = _resolve_one(
+                run,
+                resource,
+                iri,
+                request,
+                decided,
+                content=content,
+                requirement=requirement,
+                serves_get=serves_get,
+                states=states if only_if_may_act else None,
+                like=like,
             )
+        except ImproperlyConfigured:
+            raise
+        except Exception as exc:
+            if errors is None:
+                raise
+            logger.warning(
+                "Action run %s (%s %s) could not decide whether to send to %r: %s",
+                run.pk,
+                run.type_uri,
+                run.resource_pk,
+                iri,
+                exc,
+                exc_info=True,
+            )
+            errors.append(f"{iri}: {str(exc) or type(exc).__name__}")
             continue
-        seen, _ = read_view(reading, resource.resource_type, resource)
-        found.append(Recipient(user, iri, copy.deepcopy(seen)))
+        if recipient is not None:
+            found.append(recipient)
     return found
+
+
+def _resolve_one(
+    run,
+    resource,
+    iri,
+    request,
+    decided,
+    *,
+    content,
+    requirement,
+    serves_get,
+    states,
+    like,
+) -> Recipient | None:
+    """The `Recipient` `iri` names for `run`, ``None`` when dropped (logged)
+    or already decided (its user's pk in `decided`, which it adds to).
+    `states` is ``None`` without ``only_if_may_act``."""
+    user = iris.user_from_iri(request, iri)
+    if user is None:
+        _dropped(run, iri, "it names no user")
+        return None
+    if user.pk in decided:
+        return None
+    decided.add(user.pk)
+    if not user.is_active:
+        _dropped(run, iri, f"the user {user.pk} is not active")
+        return None
+    if not serves_get:
+        _dropped(run, iri, "the type serves no GET of an instance")
+        return None
+    reading = as_get(outbox_request(user))
+    if not readable_content(reading, content, requirement):
+        _dropped(run, iri, f"the user {user.pk} may not GET the instance")
+        return None
+    if states is not None and not _may_move_on(user, resource, states, like):
+        _dropped(
+            run, iri, f"the user {user.pk} may make no move out of {sorted(states)}"
+        )
+        return None
+    seen, _ = read_view(reading, resource.resource_type, resource)
+    return Recipient(user, iri, copy.deepcopy(seen))
 
 
 def _may_move_on(user, resource, states, like) -> bool:

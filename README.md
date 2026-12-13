@@ -3368,7 +3368,8 @@ under `SCRUD_OUTBOX["BASE_URL"]`); the filler's own create, entering
     of strings several (duplicates collapse); anything else (`null`, a
     number, a list holding a non-string) or an evaluation error (a missing
     key, `in` on a null) gives no recipient and is logged at WARNING, naming
-    the run. The example's `filter` leaves out the writer; its fallback to
+    the run. (CEL reports an evaluation error as its result; an exception
+    raised while evaluating is a failed attempt instead.) The example's `filter` leaves out the writer; its fallback to
     `"*"` errors, and so names nobody, where the content has neither key.
   - `only_if_may_act`: optional, default `false`: send only to a recipient
     who may make a move out of the state (sending, step 5).
@@ -3478,7 +3479,11 @@ finished run keeps no claim:
    rule is not checked: the transition happened.
 3. `to` is evaluated over the content now and the run's `trigger`. Each
    IRI becomes a user through scoped-rbac's `USER_FROM_IRI` hook; an IRI
-   naming no user, and an inactive user, is dropped.
+   naming no user, and an inactive user, is dropped. Each recipient is
+   decided on its own (this step to step 5): one whose deciding raises (the
+   hook failing for their IRI) is logged at WARNING and is that recipient's
+   failure (step 7), the others still decided and delivered; a
+   configuration error (`ImproperlyConfigured`) fails the whole attempt.
 4. A recipient who may not GET the instance (its detail route's
    requirement, the grants and the type's hooks, in the API version below;
    a type whose `methods` leave out GET serves nobody) is dropped. A kept
@@ -3496,9 +3501,13 @@ finished run keeps no claim:
 6. Each remaining recipient is delivered in a transaction of its own: an
    `ActionDelivery` row (unique per run and user) is inserted, the kind is
    called, and the row commits. A recipient whose row exists already is not
-   sent to again; a kind that raises rolls back that recipient's row only.
-7. Every recipient delivered or dropped: `done`. A kind that raised, a kind
-   name `ACTION_KINDS` lacks, or a lookup that failed (two policies for a
+   sent to again (an insert refused when no row is there is that
+   recipient's failure); a kind that raises rolls back that recipient's row
+   only.
+7. Every recipient delivered or dropped: `done` (when nobody was sent to,
+   one WARNING names the run). A kind that raised, a recipient whose
+   deciding raised, a kind name `ACTION_KINDS` lacks, or a lookup that
+   failed (two policies for a
    type in a context, a hook failing for want of `BASE_URL`) is a failed
    attempt: the run is `pending` again with `last_error` (its work
    counted the attempt), and `failed` once `attempts` reaches
@@ -3514,8 +3523,8 @@ run is sent on its own, so a write whose runs name one user several times
 Delivery is **at least once per recipient**: a crash after the kind sent
 and before its delivery row committed sends to that recipient again, and
 nothing else does. Dropped recipients and recipients without an address are
-logged at INFO, failed attempts at WARNING and a run that failed for good at
-ERROR, all on the `scrud_django.workflow_actions` logger. Runs are never
+logged at INFO, failed attempts and a run done having sent to nobody at
+WARNING, and a run that failed for good at ERROR, all on the `scrud_django.workflow_actions` logger. Runs are never
 pruned: delete old ones yourself (their deliveries go with them).
 
 The sender serves one API version, `SCRUD_OUTBOX["API_VERSION"]` (unset:

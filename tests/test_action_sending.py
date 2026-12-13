@@ -229,6 +229,166 @@ def test_a_kind_failing_on_the_second_recipient_keeps_the_first_delivered():
 
 
 @pytest.mark.django_db
+def test_a_kind_failing_on_the_first_recipient_still_sends_the_second():
+    """One recipient's failure is theirs: the later recipient is still
+    delivered, and the run is pending again with the first named in its
+    ``last_error``."""
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    recording.RAISE_FOR.add(first.username)
+    assert send_actions() == 0
+    assert delivered() == [(run.pk, second.pk)]
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert run.last_error.startswith(f"{iri_of(first)}: ")
+    assert f"refused for {first.username}" in run.last_error
+    assert second.username not in run.last_error
+    assert deliveries(run) == [str(second.pk)]
+
+
+@pytest.mark.django_db
+def test_one_recipients_resolution_failing_still_sends_the_others(monkeypatch, caplog):
+    """``USER_FROM_IRI`` raising for the first recipient: logged at WARNING
+    with its traceback and recorded as that recipient's error (a failed
+    attempt, retried), while the second is delivered; the retry sends to
+    the first alone once the hook answers."""
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    default = iris.user_from_iri
+    broken = {iri_of(first)}
+
+    def user_from_iri(request, iri):
+        if iri in broken:
+            raise RuntimeError("the directory is down")
+        return default(request, iri)
+
+    monkeypatch.setattr(iris, "user_from_iri", user_from_iri)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert send_actions() == 0
+    assert delivered() == [(run.pk, second.pk)]
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert run.last_error == f"{iri_of(first)}: the directory is down"
+    (warning,) = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and "could not decide" in r.getMessage()
+    ]
+    assert f"run {run.pk}" in warning.getMessage()
+    assert iri_of(first) in warning.getMessage()
+    assert warning.exc_info is not None
+
+    broken.clear()
+    assert send_actions() == 1
+    assert delivered() == [(run.pk, second.pk), (run.pk, first.pk)]
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("done", 2)
+
+
+@pytest.mark.django_db
+def test_a_configuration_error_resolving_one_recipient_fails_the_run(monkeypatch):
+    """An ``ImproperlyConfigured`` while deciding a recipient is no one
+    recipient's: the whole attempt fails, nobody delivered."""
+    from django.core.exceptions import ImproperlyConfigured
+
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    default = iris.user_from_iri
+
+    def user_from_iri(request, iri):
+        if iri == iri_of(first):
+            raise ImproperlyConfigured("USER_FROM_IRI is misconfigured")
+        return default(request, iri)
+
+    monkeypatch.setattr(iris, "user_from_iri", user_from_iri)
+    assert send_actions() == 0
+    assert delivered() == []
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert run.last_error == "USER_FROM_IRI is misconfigured"
+
+
+@pytest.mark.django_db
+def test_another_integrity_error_on_the_delivery_row_is_a_failure(monkeypatch):
+    """An ``IntegrityError`` inserting a recipient's ``ActionDelivery`` row
+    when no row for them is there (not the unique row of another sender) is
+    not read as delivered: their failure, the kind not called; the next
+    recipient is still delivered."""
+    from django.db import IntegrityError
+
+    from scrud_django.outbox import sending
+
+    resource, first, second = two_assignees()
+    run = run_for(resource, to=to_all(first, second))
+    real = sending._insert_delivery
+
+    def insert(run_pk, user_id, using):
+        if user_id == str(first.pk):
+            raise IntegrityError("CHECK constraint failed: something else")
+        return real(run_pk, user_id, using)
+
+    monkeypatch.setattr(sending, "_insert_delivery", insert)
+    assert send_actions() == 0
+    assert delivered() == [(run.pk, second.pk)]
+    run.refresh_from_db()
+    assert run.status == "pending"
+    assert run.last_error == (
+        f"{iri_of(first)}: CHECK constraint failed: something else"
+    )
+    assert deliveries(run) == [str(second.pk)]
+
+
+@pytest.mark.django_db
+def test_a_bug_evaluating_to_is_a_failed_attempt_not_done(monkeypatch, caplog):
+    """An exception out of the recipient expression's evaluation (a bug, an
+    API change of cel_expr_python), unlike a CEL evaluation error, is not
+    read as no recipient: the attempt fails, rather than the run ending
+    done with nobody emailed."""
+    from scrud_django.outbox import policies
+
+    class Broken:
+        def eval(self, data):
+            raise AttributeError("'Value' object has no attribute 'type'")
+
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to_all(first))
+    monkeypatch.setattr(policies, "compile_to", lambda expression: Broken())
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert send_actions() == 0
+    run.refresh_from_db()
+    assert (run.status, run.attempts) == ("pending", 1)
+    assert "has no attribute 'type'" in run.last_error
+    assert "sent nothing" not in caplog.text
+    assert delivered() == []
+
+
+@pytest.mark.parametrize(
+    "to", ["null", "content.nobody['x']", '"urn:scoped-rbac:user:999999"']
+)
+@pytest.mark.django_db
+def test_a_run_sent_to_nobody_is_done_with_one_warning(to, caplog):
+    """A ``to`` naming nobody (null, an evaluation error), or naming only
+    recipients who are dropped: the run is done (no failure: ``last_error``
+    stays empty) and one WARNING names the run, saying it sent nothing. A
+    run that sent to someone logs none."""
+    resource, first, _ = two_assignees()
+    run = run_for(resource, to=to)
+    sent = run_for(resource, to=to_all(first))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert send_actions() == 2
+    run.refresh_from_db()
+    assert (run.status, run.last_error) == ("done", "")
+    summaries = [
+        r.getMessage() for r in caplog.records if "sent nothing" in r.getMessage()
+    ]
+    assert len(summaries) == 1, summaries
+    assert f"Action run {run.pk} " in summaries[0]
+    assert "no recipients" in summaries[0]
+    assert ActionRun.objects.get(pk=sent.pk).status == "done"
+    assert delivered() == [(sent.pk, first.pk)]
+
+
+@pytest.mark.django_db
 def test_attempts_reaching_the_maximum_fail_the_run(caplog):
     resource, first, _ = two_assignees()
     run = run_for(resource, to=to_all(first))
@@ -551,9 +711,9 @@ def test_an_enter_rule_asks_for_an_exit_out_of_the_state_entered(monkeypatch):
     asked = {}
     real = sending.resolve_recipients
 
-    def resolve_recipients(run, resource, states, request):
+    def resolve_recipients(run, resource, states, request, **kwargs):
         asked[run.pk] = states
-        return real(run, resource, states, request)
+        return real(run, resource, states, request, **kwargs)
 
     monkeypatch.setattr(sending, "resolve_recipients", resolve_recipients)
     row = flow_type(OVERLAPPING, OVERLAPPING_SLUG, OVERLAPPING_FLOW)

@@ -58,6 +58,31 @@ def test_recipients_of_warning_names_its_log_context(expression, caplog):
     assert "action run" not in unnamed and expression in unnamed
 
 
+def test_recipients_of_an_evaluation_error_is_a_result_not_an_exception():
+    """cel_expr_python's ``eval`` answers an evaluation error with a value
+    of type ``ERROR`` (raising nothing), which `recipients_of` reads as no
+    recipient: the premise of letting exceptions propagate."""
+    from cel_expr_python import cel
+
+    result = compile_to("content.nope['x']").eval(data={"content": {}, "trigger": {}})
+    assert result.type() == cel.Type.ERROR
+
+
+@pytest.mark.parametrize("error", [RuntimeError, AttributeError, TypeError])
+def test_recipients_of_lets_an_exception_propagate(error, monkeypatch):
+    """Anything raised evaluating the expression (a bug, an API change of
+    cel_expr_python) propagates: it is not an empty recipient list."""
+    from scrud_django.outbox import policies
+
+    class Raising:
+        def eval(self, data):
+            raise error("boom")
+
+    monkeypatch.setattr(policies, "compile_to", lambda expression: Raising())
+    with pytest.raises(error, match="boom"):
+        recipients_of("content.who", {"who": "u1"}, {})
+
+
 @pytest.mark.parametrize(
     "state, expected", [("filling", ["u1"]), ("review", ["u2"]), (None, [])]
 )
