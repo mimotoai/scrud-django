@@ -1,0 +1,48 @@
+{
+  "$id": "http://api.openteams.com/json-schema/ActionPolicy",
+  "$schema": "http://json-schema.org/draft-04/schema",
+  "title": "Action Policy",
+  "description": "Rules that send an action, such as an email, to the recipients a CEL expression computes when a write of one resource type enters a state or takes a transition, in one access control context.",
+  "type": "object",
+  "properties": {
+    "rbac_context": {
+      "type": "string",
+      "description": "String identifier for an access control context for role-based access control."
+    },
+    "resource_type": {
+      "type": "string",
+      "description": "The IRI of the resource type the policy applies to."
+    },
+    "name": {
+      "type": "string",
+      "description": "A label for the policy."
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "object",
+            "description": "Exactly one of {\"transition\": name} or {\"enter\": state}.",
+            "properties": {
+              "transition": { "type": "string" },
+              "enter": { "type": "string" }
+            }
+          },
+          "to": {
+            "type": "string",
+            "description": "A CEL expression over content and trigger giving the recipients' IRIs: a string or a list of strings."
+          },
+          "only_if_may_act": { "type": "boolean" },
+          "kind": { "type": "string" },
+          "config": { "type": "object" }
+        },
+        "required": ["on", "to", "kind", "config"]
+      }
+    }
+  },
+  "required": ["resource_type", "rules"],
+  "additionalProperties": false
+}

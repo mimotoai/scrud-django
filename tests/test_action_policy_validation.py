@@ -1,0 +1,201 @@
+"""ActionPolicy validation and recipient expressions (#63)."""
+
+import copy
+import logging
+
+import pytest
+from django.conf import settings
+from django.test import override_settings
+
+from scrud_django.exceptions import ActionPolicyInvalidError
+from scrud_django.models import Resource
+from scrud_django.outbox.policies import (
+    ACTION_POLICY_SLUG,
+    ACTION_POLICY_TYPE_URI,
+    compile_to,
+    outbox_type_specs,
+    prepare_action_policy_write,
+    recipients_of,
+    stored_action_policies,
+)
+
+from .factories import ResourceFactory, ResourceTypeFactory
+
+SPEC_TO = (
+    "trigger.state in content.assignees ? content.assignees[trigger.state] "
+    ": content.assignees['*']"
+)
+ASSIGNEES = {"assignees": {"filling": "u1", "*": "u2"}}
+TYPE_URI = "http://example.com/Item"
+
+
+def test_recipients_of_string():
+    assert recipients_of("content.who", {"who": "u1"}, {}) == ["u1"]
+
+
+def test_recipients_of_list_dedupes():
+    assert recipients_of("content.who", {"who": ["a", "b", "a"]}, {}) == ["a", "b"]
+
+
+@pytest.mark.parametrize("expression", ["null", "content.nope['x']", "1", "[1]", "(("])
+def test_recipients_of_null_missing_key_and_non_string_give_none(expression, caplog):
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow_actions"):
+        assert recipients_of(expression, {}, {}) == []
+    assert expression in caplog.text
+
+
+@pytest.mark.parametrize(
+    "state, expected", [("filling", ["u1"]), ("review", ["u2"]), (None, [])]
+)
+def test_recipients_of_spec_example(state, expected):
+    assert recipients_of(SPEC_TO, ASSIGNEES, {"state": state}) == expected
+
+
+def test_compile_to_refuses_a_syntax_error():
+    with pytest.raises(ActionPolicyInvalidError):
+        compile_to("((")
+
+
+def good_policy(**over):
+    body = {
+        "rbac_context": "acme",
+        "resource_type": TYPE_URI,
+        "name": "notify",
+        "rules": [
+            {
+                "on": {"enter": "*"},
+                "to": SPEC_TO,
+                "only_if_may_act": True,
+                "kind": "email",
+                "config": {"subject": "s", "body": "b"},
+            }
+        ],
+    }
+    body.update(over)
+    return body
+
+
+def with_rule(**over):
+    rule = copy.deepcopy(good_policy()["rules"][0])
+    rule.update(over)
+    return good_policy(rules=[rule])
+
+
+def prepare(body, instance=None, using="default"):
+    return prepare_action_policy_write(None, None, body, instance=instance, using=using)
+
+
+@pytest.fixture
+def typed(db):
+    return ResourceTypeFactory(type_uri=TYPE_URI)
+
+
+@pytest.mark.django_db
+def test_prepare_accepts_the_spec_example(typed):
+    body = good_policy()
+    assert prepare(body) is body
+
+
+@pytest.mark.django_db
+def test_prepare_accepts_a_default_context_policy(typed):
+    body = good_policy()
+    del body["rbac_context"]
+    del body["name"]
+    prepare(body)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "body, fragment",
+    [
+        (good_policy(rbac_context=["a"]), "rbac_context"),
+        (good_policy(resource_type=5), "resource_type"),
+        (good_policy(resource_type="http://example.com/Nope"), "resource_type"),
+        (good_policy(name=""), "name"),
+        (good_policy(name=3), "name"),
+        (good_policy(rules=[]), "rules"),
+        (good_policy(rules="x"), "rules"),
+        (good_policy(rules=["x"]), "rules[0]"),
+        (with_rule(on={"enter": "a", "transition": "b"}), "rules[0].on"),
+        (with_rule(on={}), "rules[0].on"),
+        (with_rule(on="x"), "rules[0].on"),
+        (with_rule(on={"enter": 1}), "rules[0].on"),
+        (with_rule(on={"transition": "__NOPE__"}), "rules[0].on"),
+        (with_rule(on={"transition": "__INITIALIZE__"}), None),
+        (with_rule(to=1), "rules[0].to"),
+        (with_rule(to="(("), "rules[0].to"),
+        (with_rule(only_if_may_act="yes"), "rules[0].only_if_may_act"),
+        (with_rule(kind="sms"), "rules[0].kind"),
+        (with_rule(kind=1), "rules[0].kind"),
+        (with_rule(config={"subject": "s"}), "rules[0].config"),
+        (with_rule(config="x"), "rules[0].config"),
+    ],
+)
+def test_prepare_refuses(typed, body, fragment):
+    if fragment is None:
+        prepare(body)
+        return
+    with pytest.raises(ActionPolicyInvalidError) as caught:
+        prepare(body)
+    assert fragment in str(caught.value.detail)
+
+
+@pytest.mark.django_db
+def test_prepare_refuses_a_second_rule_by_index(typed):
+    rules = [good_policy()["rules"][0], good_policy()["rules"][0]]
+    rules[1]["to"] = "(("
+    with pytest.raises(ActionPolicyInvalidError) as caught:
+        prepare(good_policy(rules=rules))
+    assert "rules[1].to" in str(caught.value.detail)
+
+
+@pytest.mark.django_db
+def test_prepare_refuses_an_own_model_iri(typed, monkeypatch):
+    from scrud_django.core import transitions
+
+    monkeypatch.setattr(
+        transitions, "governed_type_iris", lambda: frozenset({TYPE_URI})
+    )
+    with pytest.raises(ActionPolicyInvalidError) as caught:
+        prepare(good_policy())
+    assert "resource_type" in str(caught.value.detail)
+
+
+@pytest.mark.django_db
+def test_prepare_refuses_resource_type_change_on_update(typed):
+    ResourceTypeFactory(type_uri="http://example.com/Other")
+    instance = Resource(content=good_policy())
+    with pytest.raises(ActionPolicyInvalidError) as caught:
+        prepare(good_policy(resource_type="http://example.com/Other"), instance)
+    assert "resource_type" in str(caught.value.detail)
+    prepare(good_policy(name="renamed"), instance)
+
+
+def test_outbox_type_specs_lists_the_policy_type():
+    (spec,) = outbox_type_specs()
+    assert spec.resource_type_uri == ACTION_POLICY_TYPE_URI
+    assert spec.slug == ACTION_POLICY_SLUG
+
+
+def test_outbox_type_specs_empty_without_the_app():
+    apps = [a for a in settings.INSTALLED_APPS if a != "scrud_django.outbox"]
+    with override_settings(INSTALLED_APPS=apps):
+        assert outbox_type_specs() == []
+
+
+@pytest.mark.django_db
+def test_stored_action_policies_filters_by_type_and_context(typed):
+    assert stored_action_policies(TYPE_URI, [""], "default") == []
+    policy_type = ResourceTypeFactory(type_uri=ACTION_POLICY_TYPE_URI)
+    made = [
+        ResourceFactory(resource_type=policy_type, content=content)
+        for content in (
+            good_policy(),
+            good_policy(rbac_context=""),
+            good_policy(resource_type="http://example.com/Other"),
+            {k: v for k, v in good_policy().items() if k != "rbac_context"},
+            good_policy(rbac_context="elsewhere"),
+        )
+    ]
+    found = stored_action_policies(TYPE_URI, ["acme", ""], "default")
+    assert [r.pk for r in found] == [made[0].pk, made[1].pk, made[3].pk]
