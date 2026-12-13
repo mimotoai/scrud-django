@@ -1,0 +1,216 @@
+"""Deciding a recorded `ActionRun` when it is sent (#63, spec §4 steps 1-5):
+from the instance as it is now, whether the run still applies, who it goes
+to, and the instance's link. The sender (`scrud_django.outbox.sending`)
+calls these inside `serving_outbox_version`, so the GET a recipient is
+asked and the link they are given are of one API version, the one
+``SCRUD_OUTBOX["API_VERSION"]`` names (unset: the unversioned API).
+
+`Skip` says why a run no longer applies. Anything else raised (a broken
+workflow policy lookup's ``ImproperlyConfigured``, a hook failing for want
+of a host without ``BASE_URL``) is a failed attempt of the run, the
+sender's to record. Imports nothing from ``rest_framework``."""
+
+import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpRequest
+from scoped_rbac import iris
+
+from scrud_django.core.authz import content_of
+from scrud_django.core.moves import Answer, may_act_on
+from scrud_django.core.requirements import as_get
+from scrud_django.core.resources import readable_content
+from scrud_django.core.types import ensure_hooks_loaded, requirement_for
+from scrud_django.core.urls import type_reverse, type_routed
+from scrud_django.core.versions import serving_as, versions
+from scrud_django.mixins.resource_mixin import rbac_contexts_of
+from scrud_django.models import Resource
+from scrud_django.outbox import conf
+from scrud_django.outbox.models import ActionRun
+from scrud_django.outbox.policies import recipients_of
+from scrud_django.outbox.requests import outbox_request
+from scrud_django.workflow import workflow_policies_for
+
+logger = logging.getLogger("scrud_django.workflow_actions")
+
+DELETED = "deleted"
+CONTEXT_LEFT = "context left"
+STATE_LEFT = "state left"
+NO_WORKFLOW = "no workflow"
+
+
+class Skip(Exception):
+    """The run no longer applies to its instance: `reason` is one of
+    `DELETED`, `CONTEXT_LEFT`, `STATE_LEFT` or `NO_WORKFLOW`."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Recipient:
+    """A user the run is sent to, and the IRI its rule named them by."""
+
+    user: Any
+    iri: str
+
+
+@contextmanager
+def serving_outbox_version() -> Iterator[None]:
+    """Serve the API version ``SCRUD_OUTBOX["API_VERSION"]`` names (unset:
+    the unversioned API) inside the block, the hooks and versions loaded
+    first (`ensure_hooks_loaded`: a sender process may never have served a
+    request). ``ImproperlyConfigured`` for a label no registered version
+    has: the sender never falls back to another API."""
+    ensure_hooks_loaded()
+    label = conf.api_version()
+    if label is not None and label not in versions():
+        raise ImproperlyConfigured(
+            f"SCRUD_OUTBOX['API_VERSION'] is {label!r}, which names no API "
+            "version routed in this process."
+        )
+    with serving_as(label):
+        yield
+
+
+def load_instance(run: ActionRun, using: str) -> Resource:
+    """The run's resource, read again on `using`: of the run's type (its
+    ``ResourceType`` row by IRI) and pk. `Skip` (`DELETED`) when either is
+    gone."""
+    found = (
+        Resource.objects.using(using)
+        .select_related("resource_type")
+        .filter(resource_type__type_uri=run.type_uri, pk=run.resource_pk)
+        .first()
+    )
+    if found is None:
+        raise Skip(DELETED)
+    return found
+
+
+def states_in_context(resource: Resource, context: str) -> frozenset[str]:
+    """The states `resource`'s content is in under the workflow policy in
+    effect in `context` now (`workflow_policies_for`, the one lookup, the
+    adopted revision included): one, or each it matches when the content
+    is ambiguous there, or none. `Skip` (`NO_WORKFLOW`) when no policy is
+    in effect there; the lookup's ``ImproperlyConfigured`` (two policies, a
+    bad ``adopted``) propagates."""
+    ((_, policy),) = workflow_policies_for(resource.resource_type, [context])
+    if policy is None:
+        raise Skip(NO_WORKFLOW)
+    # `matching_states` is `policy.state`'s answer, and, for content that
+    # is ambiguous (`WorkflowAmbiguousStateError`), its several states.
+    return frozenset(
+        policy.matching_states(content_of(resource), policy.state_expressions)
+    )
+
+
+def check_still_there(run: ActionRun, resource: Resource) -> frozenset[str]:
+    """The states of `resource` in the run's context (`states_in_context`),
+    once it is known the run still applies (spec §4 step 2). A run of a
+    rule entering a state: `Skip` (`CONTEXT_LEFT`) when the content is no
+    longer in the run's context, (`NO_WORKFLOW`) when no policy is in
+    effect there, (`STATE_LEFT`) when the state the write entered is not
+    among its states. A run of a transition rule is never skipped here (the
+    transition happened): its states, none without a policy."""
+    if "enter" not in run.rule["on"]:
+        try:
+            return states_in_context(resource, run.context)
+        except Skip:
+            return frozenset()
+    if run.context not in rbac_contexts_of(content_of(resource)):
+        raise Skip(CONTEXT_LEFT)
+    states = states_in_context(resource, run.context)
+    if run.trigger["state"] not in states:
+        raise Skip(STATE_LEFT)
+    return states
+
+
+def resolve_recipients(
+    run: ActionRun,
+    resource: Resource,
+    states: frozenset[str],
+    request: HttpRequest,
+) -> list[Recipient]:
+    """The users the run goes to now (spec §4 steps 3-5), once each (by
+    pk), in the order its rule's ``to`` names them (`recipients_of`, over
+    the content now and the run's trigger): each IRI a user through
+    scoped-rbac's ``USER_FROM_IRI`` hook (on `request`, the sender's), kept
+    when active, when they may GET the instance (`readable_content`, as its
+    detail route asks, under the serving version's hooks) and, with the
+    rule's ``only_if_may_act``, when an exit out of one of `states` is
+    answered yes or depends on their own grants (`may_act_on`,
+    ``grants_only``, as my-work counts it). A dropped one is logged at
+    INFO.
+
+    `Moves` merges the exits of every context and a `Move` names none, so
+    an exit from a state of the same name under another context's policy
+    counts too (spec §4 step 5). Without ``BASE_URL`` the may-act request
+    is lent no host (`request` has none to lend)."""
+    content = content_of(resource)
+    requirement = requirement_for(resource.resource_type)
+    only_if_may_act = bool(run.rule.get("only_if_may_act"))
+    like = request if conf.base_url() is not None else None
+    found: list[Recipient] = []
+    decided = set()
+    for iri in recipients_of(run.rule["to"], content, run.trigger):
+        user = iris.user_from_iri(request, iri)
+        if user is None:
+            _dropped(run, iri, "it names no user")
+            continue
+        if user.pk in decided:
+            continue
+        decided.add(user.pk)
+        if not user.is_active:
+            _dropped(run, iri, f"the user {user.pk} is not active")
+            continue
+        if not readable_content(as_get(outbox_request(user)), content, requirement):
+            _dropped(run, iri, f"the user {user.pk} may not GET the instance")
+            continue
+        if only_if_may_act and not _may_move_on(user, resource, states, like):
+            _dropped(
+                run, iri, f"the user {user.pk} may make no move out of {sorted(states)}"
+            )
+            continue
+        found.append(Recipient(user, iri))
+    return found
+
+
+def _may_move_on(user, resource, states, like) -> bool:
+    moves = may_act_on(user, resource, grants_only=True, like=like)
+    return any(
+        move.from_state in states and move.answer is not Answer.NO
+        for move in moves.exits
+    )
+
+
+def _dropped(run, iri, why):
+    logger.info(
+        "Action run %s (%s %s) is not sent to %r: %s.",
+        run.pk,
+        run.type_uri,
+        run.resource_pk,
+        iri,
+        why,
+    )
+
+
+def instance_href(resource: Resource, request: HttpRequest) -> str | None:
+    """The absolute URL of `resource`'s detail route in the serving API
+    (`type_reverse`), on ``BASE_URL``'s host. ``None`` without
+    ``BASE_URL``, and when that API has no detail route for its type
+    (`type_routed`, decided first, so nothing is logged at ERROR)."""
+    if conf.base_url() is None:
+        return None
+    if not type_routed(
+        resource.resource_type, "detail", key=resource.pk, request=request
+    ):
+        return None
+    return type_reverse(
+        resource.resource_type, "detail", key=resource.pk, request=request
+    )

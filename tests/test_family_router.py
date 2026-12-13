@@ -591,6 +591,34 @@ def test_type_reverse_gives_a_code_type_its_own_route_and_a_family_type_the_fami
         type_reverse(family_type, "item", namespace="family-t6")
 
 
+@pytest.mark.django_db
+@FAMILY_URLS
+def test_type_routed_answers_whether_type_reverse_finds_a_route(parity, caplog):
+    """`type_routed` (#63) asks as `type_reverse` reverses, logging nothing
+    at ERROR where there is no route: a code type's own route and a family
+    type's family route are routed; a type neither has, and a family type
+    in an API that mounts no family router, are not."""
+    from django.urls import get_resolver
+
+    from scrud_django.core.urls import type_routed
+    from scrud_django.registration import get_resource_type_for
+
+    get_resolver().url_patterns  # noqa: B018
+    code = get_resource_type_for(PARITY_SLUG)
+    family_type = store(THING, SLUG)
+    stray = store("https://nofamily-t6.test/types/Stray", "nofamily-t6-stray")
+    for kind in ("list", "detail"):
+        assert type_routed(code, kind, key=5, namespace="family-t6")
+        assert type_routed(family_type, kind, key=5, namespace="family-t6")
+        assert not type_routed(stray, kind, key=5, namespace="family-t6")
+    with OFF, caplog.at_level(logging.ERROR, logger="scrud_django.urls"):
+        get_resolver().url_patterns  # noqa: B018
+        assert not type_routed(family_type, "detail", key=5)
+    assert errors_logged(caplog) == []
+    with pytest.raises(ValueError):
+        type_routed(family_type, "item", namespace="family-t6")
+
+
 # --- fixed routes always win ------------------------------------------------
 
 
