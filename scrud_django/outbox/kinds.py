@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 from django.conf import settings
 from django.core.mail import send_mail
-from django.template import Context, Engine, TemplateSyntaxError
+from django.template import Context, Engine, Library, TemplateSyntaxError
 from django.template.defaulttags import DebugNode
 from django.template.loader_tags import ExtendsNode, IncludeNode
 from django.utils.module_loading import import_string
@@ -64,7 +64,56 @@ def kind_named(name: str) -> ActionKind | None:
     return action_kinds().get(name)
 
 
-_ENGINE = Engine(loaders=[], autoescape=False)
+#: The built-in tags and filters whose output grows with an argument, not
+#: with the data rendered: ``{% lorem 9999999 w %}``, ``ljust``, ``rjust``,
+#: ``center``, ``stringformat`` (``"%9999999s"``) and ``floatformat`` (its
+#: decimal places) each render megabytes from a few characters. The email
+#: engine is built without them (`_bounded_engine`), so a template naming
+#: one is a syntax error, refused when the policy is written, and fails to
+#: render if it was stored before.
+UNBOUNDED_TAGS = frozenset({"lorem"})
+UNBOUNDED_FILTERS = frozenset(
+    {"ljust", "rjust", "center", "stringformat", "floatformat"}
+)
+
+
+def _refused_tag(name):
+    def compile_refused(parser, token):
+        raise TemplateSyntaxError(
+            f"the tag {{% {name} %}} is not allowed (its output is unbounded)"
+        )
+
+    return compile_refused
+
+
+def _bounded_engine() -> Engine:
+    """An engine without loaders, autoescape off, whose built-in libraries
+    lack `UNBOUNDED_TAGS` (each a tag that refuses to compile, naming
+    itself) and `UNBOUNDED_FILTERS` (an unknown filter). It has no
+    ``{% load %}`` libraries (``libraries`` empty): none of an installed
+    app's tags or filters is reachable. Built on a copy of each built-in
+    `Library`, so Django's own engines keep theirs; removing them, rather
+    than inspecting a template's nodes and filter expressions, also keeps
+    them out of ``{% filter %}`` and of any tag that applies filters."""
+    engine = Engine(loaders=[], autoescape=False, libraries={})
+    builtins = []
+    for library in engine.template_builtins:
+        bounded = Library()
+        bounded.tags = {
+            name: (_refused_tag(name) if name in UNBOUNDED_TAGS else tag)
+            for name, tag in library.tags.items()
+        }
+        bounded.filters = {
+            name: found
+            for name, found in library.filters.items()
+            if name not in UNBOUNDED_FILTERS
+        }
+        builtins.append(bounded)
+    engine.template_builtins = builtins
+    return engine
+
+
+_ENGINE = _bounded_engine()
 _FIELDS = ("subject", "body")
 
 #: The tags a template may not use, refused when it is validated:
@@ -80,10 +129,27 @@ def _refused_tags(template) -> list[str]:
     return sorted({_REFUSED_TAGS[type(node)] for node in found})
 
 
+def _address_of(user) -> str:
+    """`user`'s email address: the field its model's ``EMAIL_FIELD`` names
+    (``get_email_field_name``, ``"email"`` by default), ``""`` when it has
+    none or it is empty."""
+    return getattr(user, user.get_email_field_name(), None) or ""
+
+
+def _name_of(user) -> str:
+    """`user`'s ``get_full_name()`` where the model has one and it is not
+    empty, else ``get_username()``."""
+    full_name = getattr(user, "get_full_name", None)
+    name = full_name() if callable(full_name) else ""
+    return name or user.get_username()
+
+
 class EmailKind:
     """``config`` is ``{"subject": ..., "body": ...}``, Django templates
     rendered without autoescape, without ``{% debug %}``, ``{% include %}``
-    or ``{% extends %}``; mail goes to the recipient's address."""
+    or ``{% extends %}``, and without the tags and filters whose output an
+    argument makes unbounded (`UNBOUNDED_TAGS`, `UNBOUNDED_FILTERS`); mail
+    goes to the recipient's address (their model's ``EMAIL_FIELD``)."""
 
     def validate(self, config) -> list[str]:
         if not isinstance(config, Mapping):
@@ -107,7 +173,8 @@ class EmailKind:
 
     def deliver(self, action: Action) -> None:
         user = action.recipient
-        if not user.email:
+        address = _address_of(user)
+        if not address:
             raise NoAddress(f"{user.get_username()} has no email address")
         # Copies: Django calls a callable it looks up, so `resource.clear`
         # would empty a mapping shared with the caller or another recipient.
@@ -119,7 +186,7 @@ class EmailKind:
                 "type_uri": action.type_uri,
                 "recipient": {
                     "iri": action.recipient_iri,
-                    "name": user.get_full_name() or user.get_username(),
+                    "name": _name_of(user),
                 },
             }
         )
@@ -129,5 +196,5 @@ class EmailKind:
             re.sub(r"\s+", " ", subject).strip(),
             body,
             settings.DEFAULT_FROM_EMAIL,
-            [user.email],
+            [address],
         )

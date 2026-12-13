@@ -3,7 +3,7 @@
 import pytest
 from django.conf import settings
 from django.core import mail
-from django.template import TemplateDoesNotExist
+from django.template import TemplateDoesNotExist, TemplateSyntaxError
 from django.test import override_settings
 
 from scrud_django.outbox.kinds import (
@@ -155,3 +155,119 @@ def test_action_kinds_follows_override_settings():
         assert isinstance(kind_named("rec"), recording.RecordingKind)
         assert kind_named("email") is None
     assert set(action_kinds()) == {"email"}
+
+
+class ContactUser:
+    """A user model of an app's own: its address in ``contact`` (its
+    ``EMAIL_FIELD``), no ``email`` and no ``get_full_name``."""
+
+    EMAIL_FIELD = "contact"
+
+    def __init__(self, username, contact):
+        self.username = username
+        self.contact = contact
+
+    @classmethod
+    def get_email_field_name(cls):
+        return cls.EMAIL_FIELD
+
+    def get_username(self):
+        return self.username
+
+
+@pytest.mark.django_db
+def test_email_reads_the_models_email_field_and_falls_back_to_the_username():
+    """The address is the field the user model's ``EMAIL_FIELD`` names,
+    and the name the username where the model has no ``get_full_name``:
+    not Django's stock ``User`` alone."""
+    assert not hasattr(ContactUser, "email")
+    assert not hasattr(ContactUser, "get_full_name")
+    user = ContactUser("kim", "kim@example.com")
+    config = {"subject": "s", "body": "for {{ recipient.name }}"}
+    EmailKind().deliver(make_action(user, config))
+    (msg,) = mail.outbox
+    assert msg.to == ["kim@example.com"]
+    assert msg.body == "for kim"
+
+
+@pytest.mark.django_db
+def test_email_to_an_own_model_without_an_address_raises_no_address():
+    with pytest.raises(NoAddress, match="kim"):
+        EmailKind().deliver(make_action(ContactUser("kim", "")))
+    with pytest.raises(NoAddress):
+        EmailKind().deliver(make_action(ContactUser("kim", None)))
+    assert mail.outbox == []
+
+
+@pytest.mark.django_db
+def test_email_name_falls_back_to_the_username_when_the_full_name_is_empty():
+    user = UserFactory(email="a@example.com", first_name="", last_name="")
+    config = {"subject": "s", "body": "{{ recipient.name }}"}
+    EmailKind().deliver(make_action(user, config))
+    assert mail.outbox[0].body == user.get_username()
+
+
+@pytest.mark.parametrize(
+    "template, name",
+    [
+        ("{% lorem 9 w %}", "lorem"),
+        ("{% lorem %}", "lorem"),
+        ("{% if resource %}{% lorem 9999 p %}{% endif %}", "lorem"),
+        ('{{ x|ljust:"9" }}', "ljust"),
+        ('{{ x|rjust:"9" }}', "rjust"),
+        ('{{ x|center:"9" }}', "center"),
+        ('{{ x|stringformat:"9s" }}', "stringformat"),
+        ('{{ x|floatformat:"9" }}', "floatformat"),
+        ('{% for y in resource %}{{ y|upper|ljust:"9" }}{% endfor %}', "ljust"),
+        ('{% filter ljust:"9" %}x{% endfilter %}', "ljust"),
+        ('{% with z=x|center:"9" %}{{ z }}{% endwith %}', "center"),
+        ('{% if x|ljust:"9" %}y{% endif %}', "ljust"),
+    ],
+)
+@pytest.mark.parametrize("field", ["subject", "body"])
+def test_email_refuses_unbounded_tags_and_filters_at_validate(template, name, field):
+    """``{% lorem %}`` and the width filters render megabytes from a few
+    characters: the email engine has none of them, so each is refused
+    when the policy is written, in either field, wherever it is nested."""
+    config = {"subject": "s", "body": "b", field: template}
+    (reason,) = EmailKind().validate(config)
+    assert reason.startswith(f"{field}: ")
+    assert name in reason
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["{% load humanize %}{{ 1|intcomma }}", "{% load cache %}", "{% load static %}"],
+)
+def test_email_loads_no_library(template):
+    """The engine has no ``{% load %}`` libraries: no installed app's tag
+    or filter is reachable."""
+    (reason,) = EmailKind().validate({"subject": "s", "body": template})
+    assert reason.startswith("body: ")
+
+
+@pytest.mark.django_db
+def test_email_keeps_the_bounded_builtins_and_djangos_engine_keeps_its_own():
+    """Removing the unbounded ones leaves the other built-ins working, and
+    Django's own template engine still has them all."""
+    from django.template import engines
+
+    user = UserFactory(email="a@example.com")
+    config = {
+        "subject": "{{ resource.title|upper|truncatechars:20 }}",
+        "body": "{% for w in resource.title.split %}{{ w|lower }} {% endfor %}",
+    }
+    assert EmailKind().validate(config) == []
+    EmailKind().deliver(make_action(user, config))
+    assert (mail.outbox[0].subject, mail.outbox[0].body) == ("BUY MILK", "buy milk ")
+    stock = engines["django"].from_string('{{ x|ljust:"3" }}|{% lorem 1 w %}')
+    assert stock.render({"x": "a"}) == "a  |lorem"
+
+
+@pytest.mark.django_db
+def test_an_unbounded_tag_stored_before_fails_to_render():
+    user = UserFactory(email="a@example.com")
+    for body in ("{% lorem 99999 p %}", '{{ resource.title|ljust:"99999999" }}'):
+        with pytest.raises(TemplateSyntaxError):
+            EmailKind().deliver(make_action(user, {"subject": "s", "body": body}))
+    assert mail.outbox == []

@@ -3548,13 +3548,17 @@ and `trigger` are copies of the recipient's own.
 The **email kind**'s `config` is exactly `subject` and `body`, two Django
 templates, compiled when the policy is written (a syntax error is refused,
 as is any other key, and `{% debug %}`, `{% include %}` or `{% extends %}`
-anywhere in either). They are rendered with an engine that has no loaders
+anywhere in either). Their engine lacks the built-ins whose output an
+argument alone makes unbounded, the tag `{% lorem %}` and the filters
+`ljust`, `rjust`, `center`, `stringformat` and `floatformat` (refused
+likewise), and loads no library (`{% load %}` finds none). They are rendered with an engine that has no loaders
 and autoescaping off (plain text), with plain data only: `resource` (the
 content as the recipient GETs it), `href`,
 `trigger`, `type_uri` and `recipient` (`{"iri", "name"}`, the name the
-user's `get_full_name()`, else their username); the subject is collapsed to
+user's `get_full_name()` where the model has one, else their username); the subject is collapsed to
 one line. A policy names neither recipient addresses nor the sender: the
-mail goes to the user's `email` (a user without one is dropped) from
+mail goes to the user's address, the field their model's `EMAIL_FIELD`
+names (`email` by default; a user without one is dropped) from
 `DEFAULT_FROM_EMAIL`, through `django.core.mail.send_mail`, so
 `EMAIL_BACKEND` decides how (the console backend in development). Set
 Django's `EMAIL_TIMEOUT` (seconds) for the sender, well under
