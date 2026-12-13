@@ -42,13 +42,23 @@ class Trigger:
         return asdict(self)
 
 
+def valid_on(on) -> bool:
+    """Whether `on` is exactly one of ``{"transition": name}`` or
+    ``{"enter": state}`` with a non-empty string (the shape the policy's
+    validation allows; a stored one may be otherwise)."""
+    if not isinstance(on, Mapping) or len(on) != 1:
+        return False
+    ((key, name),) = on.items()
+    return key in ("transition", "enter") and isinstance(name, str) and bool(name)
+
+
 def triggers_for(
     on: Mapping, entry: ContextDecision, actor: str | None
 ) -> list[Trigger]:
     """The triggers of the rule condition `on` (``{"transition": name}`` or
     ``{"enter": state}``, ``"*"`` any) in `entry`."""
     transition = entry.transition
-    if transition is None:
+    if transition is None or not valid_on(on):
         return []
 
     def trigger(state):

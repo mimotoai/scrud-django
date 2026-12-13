@@ -201,3 +201,27 @@ def test_a_run_is_written_on_the_writes_database(monkeypatch):
     )
     assert ActionRun.objects.using("other").count() == 1
     assert not ActionRun.objects.using("default").exists()
+
+
+@pytest.mark.django_db
+def test_malformed_stored_rules_are_skipped_with_a_warning(caplog):
+    stored = policy()
+    content = copy.deepcopy(stored.content)
+    content["rules"] = [
+        "junk",
+        {**RULE, "on": {"enter": ["a"]}},
+        {**RULE, "on": 5},
+        RULE,
+    ]
+    Resource.objects.filter(pk=stored.pk).update(content=content)
+    bad_lists = policy()
+    Resource.objects.filter(pk=bad_lists.pk).update(
+        content={**bad_lists.content, "rules": {"a": 1}}
+    )
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow_actions"):
+        todo(rbac_context="org")
+    (run,) = ActionRun.objects.all()
+    assert run.policy_pk == str(stored.pk)
+    for index in (0, 1, 2):
+        assert f"policy {stored.pk} rule {index} is skipped" in caplog.text
+    assert f"policy {bad_lists.pk} is skipped" in caplog.text

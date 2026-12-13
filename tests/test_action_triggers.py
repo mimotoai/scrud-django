@@ -106,3 +106,17 @@ def test_trigger_json_keys():
         "leaving": False,
         "actor": None,
     }
+
+
+def test_a_malformed_on_gives_no_triggers_and_no_error():
+    e = entry(TransitionData("b", "a", "go"))
+    for on in (
+        {"enter": ["a"]},
+        {"transition": {"x": 1}},
+        {"enter": "b", "transition": "go"},
+        {"other": "b"},
+        {},
+        None,
+        "enter",
+    ):
+        assert triggers_for(on, e, None) == []

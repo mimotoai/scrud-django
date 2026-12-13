@@ -13,7 +13,7 @@ from scrud_django.outbox.models import ActionRun
 from scrud_django.outbox.policies import stored_action_policies
 from scrud_django.outbox.receivers import user_id
 from scrud_django.outbox.requests import outbox_request
-from scrud_django.outbox.triggers import triggers_for
+from scrud_django.outbox.triggers import triggers_for, valid_on
 
 logger = logging.getLogger("scrud_django.workflow_actions")
 
@@ -61,10 +61,26 @@ def record_action_runs(sender, **kwargs):
         context = content.get("rbac_context", "")
         rules = content.get("rules")
         if not isinstance(rules, list):
+            logger.warning(
+                "Action policy %s is skipped: its rules are not a list.", policy.pk
+            )
             continue
-        for rule in rules:
-            on = rule.get("on") if isinstance(rule, Mapping) else None
-            if not isinstance(on, Mapping):
+        for index, rule in enumerate(rules):
+            if not isinstance(rule, Mapping):
+                logger.warning(
+                    "Action policy %s rule %d is skipped: it is not an object.",
+                    policy.pk,
+                    index,
+                )
+                continue
+            on = rule.get("on")
+            if not valid_on(on):
+                logger.warning(
+                    "Action policy %s rule %d is skipped: its 'on' is not one of "
+                    '{"transition": name} or {"enter": state}.',
+                    policy.pk,
+                    index,
+                )
                 continue
             for entry in decision.contexts:
                 if entry.context != context:
