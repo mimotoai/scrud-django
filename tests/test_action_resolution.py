@@ -11,6 +11,7 @@ helpers (`flow_type`, `participant`, `store`, `run_for`)."""
 
 import logging
 import sys
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -431,6 +432,43 @@ def test_superuser_is_asked_by_grants_only():
     assert users_of(resolve(run, resource)) == [acting_boss]
 
 
+@contextmanager
+def versioned_api(monkeypatch):
+    """`VERSIONED_URLCONF` as ``ROOT_URLCONF``, built afresh in the block
+    (neither the version nor the hooks loaded when it starts) and forgotten
+    after: the label reset (`_reset_version`) and the module dropped from
+    ``sys.modules`` before and after, the URL caches cleared after however
+    the block ends. So a test using it passes alone, repeated and in any
+    order, whatever imported the URLconf before."""
+    from scrud_django.ninja.api import _reset_version
+
+    def forget():
+        sys.modules.pop(VERSIONED_URLCONF, None)
+        _reset_version(VERSION_LABEL)
+
+    monkeypatch.setattr(types, "_loaded", False)
+    forget()
+    try:
+        with override_settings(ROOT_URLCONF=VERSIONED_URLCONF):
+            clear_url_caches()
+            set_urlconf(None)
+            yield
+    finally:
+        clear_url_caches()
+        set_urlconf(None)
+        forget()
+
+
+def guarded(hidden=False):
+    """A `GUARDED` resource in "org"."""
+    return Resource.objects.create(
+        resource_type=ResourceType.objects.get(type_uri=GUARDED),
+        content={"rbac_context": "org", "hidden": hidden},
+        etag=uuid4().hex,
+        modified_at=now(),
+    )
+
+
 @pytest.mark.django_db
 def test_get_follows_the_api_versions_object_checks(monkeypatch):
     """Under ``SCRUD_OUTBOX["API_VERSION"]`` the GET is asked as the
@@ -438,37 +476,55 @@ def test_get_follows_the_api_versions_object_checks(monkeypatch):
     hidden object, so its recipient is dropped, and let the other be read.
     The version and its hooks are loaded by `serving_outbox_version`
     (``ensure_hooks_loaded``), as in a sender process that never served a
-    request: neither is loaded when the test starts."""
-    monkeypatch.setattr(types, "_loaded", False)
-    monkeypatch.delitem(sys.modules, VERSIONED_URLCONF, raising=False)
+    request: neither is loaded when the test starts (`versioned_api`)."""
+    with versioned_api(monkeypatch):
+        assert VERSION_LABEL not in versions()
+        with (
+            override_settings(SCRUD_OUTBOX={"API_VERSION": VERSION_LABEL}),
+            serving_outbox_version(),
+        ):
+            reader = user_with(({"http.GET": [GUARDED]}, "org"))
+
+            def recipients(hidden):
+                resource = guarded(hidden)
+                run = run_for(resource, to=f'"{iri_of(reader)}"')
+                return users_of(
+                    resolve_recipients(run, resource, frozenset(), outbox_request())
+                )
+
+            assert recipients(hidden=False) == [reader]
+            assert recipients(hidden=True) == []
     assert VERSION_LABEL not in versions()
-    with override_settings(
-        ROOT_URLCONF=VERSIONED_URLCONF, SCRUD_OUTBOX={"API_VERSION": VERSION_LABEL}
-    ):
-        clear_url_caches()
-        set_urlconf(None)
-        try:
+
+
+@pytest.mark.django_db
+def test_the_emailed_link_is_the_api_versions_detail_url(monkeypatch):
+    """Sent under ``SCRUD_OUTBOX["API_VERSION"]``, the email's ``href`` is
+    the instance's detail URL in that version (its namespace, its slug),
+    on ``BASE_URL``'s host."""
+    from django.core import mail
+
+    from scrud_django.outbox import send_actions
+
+    with versioned_api(monkeypatch):
+        with override_settings(
+            SCRUD_OUTBOX={"API_VERSION": VERSION_LABEL, "BASE_URL": BASE_URL}
+        ):
             with serving_outbox_version():
-                row = ResourceType.objects.get(type_uri=GUARDED)
                 reader = user_with(({"http.GET": [GUARDED]}, "org"))
-
-                def recipients(hidden):
-                    resource = Resource.objects.create(
-                        resource_type=row,
-                        content={"rbac_context": "org", "hidden": hidden},
-                        etag=uuid4().hex,
-                        modified_at=now(),
-                    )
-                    run = run_for(resource, to=f'"{iri_of(reader)}"')
-                    return users_of(
-                        resolve_recipients(run, resource, frozenset(), outbox_request())
-                    )
-
-                assert recipients(hidden=False) == [reader]
-                assert recipients(hidden=True) == []
-        finally:
-            clear_url_caches()
-            set_urlconf(None)
+                resource = guarded()
+            run = run_for(
+                resource,
+                on={"transition": "submit"},
+                to=f'"{iri_of(reader)}"',
+                config={"subject": "s", "body": "{{ href }}"},
+            )
+            assert send_actions() == 1
+    (sent,) = mail.outbox
+    assert sent.to == [reader.email]
+    assert sent.body == f"{BASE_URL}/{VERSION_LABEL}/action-guarded/{resource.pk}/"
+    run.refresh_from_db()
+    assert run.status == "done"
 
 
 # The link and the version
@@ -498,15 +554,17 @@ def test_href_none_without_a_route_logs_no_error(caplog):
     """An API that mounts no family router has no route for a family
     type: no link, and nothing logged at ERROR."""
     resource = store(flow_type())
-    with override_settings(
-        ROOT_URLCONF="tests.family_off_urls", SCRUD_OUTBOX={"BASE_URL": BASE_URL}
-    ):
+    try:
+        with override_settings(
+            ROOT_URLCONF="tests.family_off_urls", SCRUD_OUTBOX={"BASE_URL": BASE_URL}
+        ):
+            clear_url_caches()
+            set_urlconf(None)
+            with caplog.at_level(logging.DEBUG), serving_outbox_version():
+                assert instance_href(resource, outbox_request()) is None
+    finally:
         clear_url_caches()
         set_urlconf(None)
-        with caplog.at_level(logging.DEBUG), serving_outbox_version():
-            assert instance_href(resource, outbox_request()) is None
-    clear_url_caches()
-    set_urlconf(None)
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 

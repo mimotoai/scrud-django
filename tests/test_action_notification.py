@@ -276,3 +276,57 @@ def test_no_mail_when_the_instance_moved_on(front_end, checklists):
     ]
     assert runs[2].trigger["actor"] == iri_of(a)
     assert not ActionDelivery.objects.exists()
+
+
+def notify_on_reopen():
+    """A transition rule with ``only_if_may_act``: on ``reopen``, email
+    the assignees of ``filling`` and ``awaiting``, only those who may move
+    the checklist on from where it is now."""
+    return {
+        "rbac_context": "org",
+        "resource_type": CHECKLIST,
+        "name": "notify on reopen",
+        "rules": [
+            {
+                "on": {"transition": "reopen"},
+                "to": "[content.assignees['filling'], content.assignees['awaiting']]",
+                "only_if_may_act": True,
+                "kind": "email",
+                "config": {
+                    "subject": "{{ resource.title }} was reopened",
+                    "body": "{{ trigger.transition }} from {{ trigger.prior_state }}",
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.django_db
+@test_context
+def test_a_transition_rule_mails_only_who_may_move_it_on(front_end, checklists):
+    """F submits, A reopens (a real PUT, ``awaiting`` to ``filling``): the
+    ``reopen`` rule names F and A, and with ``only_if_may_act`` only F, who
+    may ``submit`` out of ``filling``, is emailed; A, whose moves are out of
+    ``awaiting``, is dropped."""
+    f, a = filler(), approver()
+    content, url, etag = created(front_end, checklists, f, a, notify_on_reopen())
+    content, etag = submit(content, url, etag)
+    assert not ActionRun.objects.exists()
+    Given.http.force_login(a)
+    put_json(url, dict(content, state="filling"), etag)
+    (run,) = ActionRun.objects.all()
+    assert run.trigger["transition"] == "reopen"
+    assert run.trigger["state"] == "filling"
+    assert run.trigger["actor"] == iri_of(a)
+
+    assert send() == "Sent 1 action run.\n"
+
+    (sent,) = mail.outbox
+    assert sent.to == [f.email]
+    assert sent.subject == "Q4 release was reopened"
+    assert sent.body == "reopen from awaiting"
+    run.refresh_from_db()
+    assert run.status == "done"
+    assert list(
+        ActionDelivery.objects.filter(run=run).values_list("user_id", flat=True)
+    ) == [str(f.pk)]

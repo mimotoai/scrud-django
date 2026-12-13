@@ -38,23 +38,35 @@ def test_records_events():
 
 
 @pytest.mark.parametrize(
-    "bad",
+    "bad, accessor",
     [
-        {"ACTION_MAX_ATTEMPTS": 0},
-        {"ACTION_LEASE": "5"},
-        {"ACTION_KINDS": ["email"]},
-        {"BASE_URL": "localhost"},
-        {"API_VERSION": 1},
+        ({"ACTION_MAX_ATTEMPTS": 0}, conf.max_attempts),
+        ({"ACTION_MAX_ATTEMPTS": True}, conf.max_attempts),
+        ({"ACTION_LEASE": "5"}, conf.lease_seconds),
+        ({"ACTION_LEASE": -1}, conf.lease_seconds),
+        ({"ACTION_KINDS": ["email"]}, conf.action_kind_paths),
+        ({"ACTION_KINDS": {"email": 1}}, conf.action_kind_paths),
+        ({"BASE_URL": "localhost"}, conf.base_url),
+        ({"BASE_URL": "ftp://example.com"}, conf.base_url),
+        ({"API_VERSION": 1}, conf.api_version),
     ],
 )
-def test_malformed_settings_raise(bad):
+def test_malformed_settings_raise(bad, accessor):
+    """Each malformed key raises from the accessor that owns it, naming
+    the key; the other accessors are not disturbed by it."""
+    (key,) = bad
     with override_settings(SCRUD_OUTBOX=bad):
-        with pytest.raises(ImproperlyConfigured):
-            conf.action_kind_paths()
-            conf.max_attempts()
-            conf.lease_seconds()
-            conf.base_url()
-            conf.api_version()
+        with pytest.raises(ImproperlyConfigured, match=key):
+            accessor()
+        others = {
+            conf.max_attempts,
+            conf.lease_seconds,
+            conf.action_kind_paths,
+            conf.base_url,
+            conf.api_version,
+        } - {accessor}
+        for other in others:
+            other()
 
 
 def test_action_policy_invalid_error():
