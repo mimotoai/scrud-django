@@ -8,7 +8,7 @@ from django.core import checks
 from django.test import override_settings
 from django.utils.timezone import now
 
-from scrud_django.models import Resource
+from scrud_django.models import Resource, ResourceType
 from scrud_django.outbox.checks import (
     check_action_api_version,
     check_action_settings,
@@ -63,17 +63,26 @@ def test_e023_for_an_unrouted_api_version():
         assert check_action_api_version(None) == []
 
 
-def policy(*, type_uri=CHECKLIST, context="org", kind="email", **content):
+def policy(*, type_uri=CHECKLIST, context="org", kind="email", using=None, **content):
     """A stored ActionPolicy resource (its write hook not run)."""
-    row = store_type(
-        ACTION_POLICY_TYPE_URI,
-        "action-policies",
-        1,
-        {"type": "object"},
-        {"@context": {}},
-        using=type_db(),
-    )
-    return Resource.objects.create(
+    if using:  # a second alias holds a bare type row (store_type refuses it)
+        row = ResourceType.objects.using(using).create(
+            type_uri=ACTION_POLICY_TYPE_URI,
+            slug="action-policies",
+            schema_uri="https://x.test/s",
+            context_uri="https://x.test/c",
+            modified_at=now(),
+        )
+    else:
+        row = store_type(
+            ACTION_POLICY_TYPE_URI,
+            "action-policies",
+            1,
+            {"type": "object"},
+            {"@context": {}},
+            using=type_db(),
+        )
+    return Resource.objects.using(using or type_db()).create(
         resource_type=row,
         content={
             "resource_type": type_uri,
@@ -157,3 +166,37 @@ def test_w019_no_base_url_once(family):
     with override_settings(SCRUD_OUTBOX={}):
         found = run_check()
     assert ids(found) == ["scrud_django.W019"]
+
+
+@pytest.mark.django_db
+def test_w016_for_a_non_string_kind(family):
+    policy(kind=["x"])
+    with override_settings(SCRUD_OUTBOX={"BASE_URL": BASE_URL}):
+        (found,) = run_check()
+    assert found.id == "scrud_django.W016"
+
+
+@pytest.mark.django_db(databases=["default", "other"])
+def test_w018_is_asked_of_the_write_database_only(family):
+    first = policy(context="elsewhere")
+    policy(context="elsewhere", using="other")
+    with override_settings(SCRUD_OUTBOX={"BASE_URL": BASE_URL}):
+        found = check_stored_action_policies(None, databases=["default", "other"])
+    w018 = [f for f in found if f.id == "scrud_django.W018"]
+    assert len(w018) == 1
+    assert str(first.pk) in w018[0].msg
+
+
+@pytest.mark.django_db
+def test_a_database_error_in_the_lookup_is_w007(family, monkeypatch):
+    from django.db.utils import OperationalError
+
+    policy()
+
+    def broken(resource_type, contexts):
+        raise OperationalError("no such table")
+
+    monkeypatch.setattr("scrud_django.workflow.workflow_policies_for", broken)
+    with override_settings(SCRUD_OUTBOX={"BASE_URL": BASE_URL}):
+        (found,) = run_check()
+    assert found.id == "scrud_django.W007"

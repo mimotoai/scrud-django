@@ -131,12 +131,15 @@ def check_stored_action_policies(app_configs, databases=None, **kwargs):
     ``scrud_django.W016`` (a rule's kind is not in ``ACTION_KINDS``),
     ``W017`` (its ``resource_type`` is not registered on that database),
     ``W018`` (no workflow policy is in effect for the type in the policy's
-    context: its rules never fire; nothing is said when the lookup itself
-    raises, as ``E005`` and ``E021`` report that) and ``W019`` (policies are
+    context: its rules never fire; only asked of the database writes go to,
+    ``router.db_for_write(Resource)``, whose workflow policies a write reads;
+    nothing is said when the lookup itself raises ``ImproperlyConfigured``, as
+    ``E005`` and ``E021`` report that; a database error is ``W007``) and ``W019`` (policies are
     stored and ``BASE_URL`` is not set: one warning for the database).
     Nothing is said on a database that is not migrated."""
     from collections.abc import Mapping
 
+    from django.db import router
     from django.db.utils import OperationalError, ProgrammingError
 
     from scrud_django.checks import could_not_run, error_text, not_checked
@@ -150,6 +153,7 @@ def check_stored_action_policies(app_configs, databases=None, **kwargs):
     except ImproperlyConfigured:
         kinds, has_base_url = None, True  # E022 reports it
     found = []
+    write_alias = router.db_for_write(Resource)
     for alias in databases or ():
         if not_checked(alias):
             continue
@@ -187,7 +191,7 @@ def check_stored_action_policies(app_configs, databases=None, **kwargs):
             if kinds is not None and isinstance(rules, list):
                 for index, rule in enumerate(rules):
                     name = rule.get("kind") if isinstance(rule, Mapping) else None
-                    if name not in kinds:
+                    if not isinstance(name, str) or name not in kinds:
                         found.append(
                             _warning(
                                 f"rules[{index}] names the kind {name!r}, which "
@@ -214,10 +218,17 @@ def check_stored_action_policies(app_configs, databases=None, **kwargs):
             context = content.get("rbac_context", "")
             if not isinstance(context, str):
                 continue
+            if alias != write_alias:
+                continue
             try:
                 ((_, workflow),) = workflow_policies_for(row, [context])
             except ImproperlyConfigured:
                 continue  # E005, E021 and E002 report a broken policy
+            except (OperationalError, ProgrammingError) as error:
+                found.append(
+                    could_not_run("scrud_django.W018", alias, error_text(error))
+                )
+                break
             if workflow is None:
                 found.append(
                     _warning(
