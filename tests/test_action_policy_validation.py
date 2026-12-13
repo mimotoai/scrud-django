@@ -196,10 +196,20 @@ def test_outbox_type_specs_empty_without_the_app():
         assert outbox_type_specs() == []
 
 
+def action_policy_type():
+    """The ``ActionPolicy`` type's row: the one the session registered
+    (`tests.conftest._register_types`), else a new one. A second row for the
+    IRI would not be the one `stored_action_policies` reads."""
+    from scrud_django.models import ResourceType
+
+    found = ResourceType.objects.filter(type_uri=ACTION_POLICY_TYPE_URI).first()
+    return found or ResourceTypeFactory(type_uri=ACTION_POLICY_TYPE_URI)
+
+
 @pytest.mark.django_db
 def test_stored_action_policies_filters_by_type_and_context(typed):
     assert stored_action_policies(TYPE_URI, [""], "default") == []
-    policy_type = ResourceTypeFactory(type_uri=ACTION_POLICY_TYPE_URI)
+    policy_type = action_policy_type()
     made = [
         ResourceFactory(resource_type=policy_type, content=content)
         for content in (
@@ -216,7 +226,7 @@ def test_stored_action_policies_filters_by_type_and_context(typed):
 
 @pytest.mark.django_db
 def test_stored_action_policies_skips_a_non_string_context(typed, caplog):
-    policy_type = ResourceTypeFactory(type_uri=ACTION_POLICY_TYPE_URI)
+    policy_type = action_policy_type()
     bad = ResourceFactory(
         resource_type=policy_type, content=good_policy(rbac_context=["a", "b"])
     )
@@ -225,3 +235,15 @@ def test_stored_action_policies_skips_a_non_string_context(typed, caplog):
         found = stored_action_policies(TYPE_URI, ["acme", ""], "default")
     assert [r.pk for r in found] == [good.pk]
     assert str(bad.pk) in caplog.text
+
+
+@pytest.mark.django_db
+def test_the_action_policy_type_is_registered_for_the_session():
+    """``django_db_setup`` (`tests.conftest._register_types`) stores the
+    ``ActionPolicy`` type and its documents for the session, so the first
+    request of a test stores none (no ``scrud_post_save`` it did not send)."""
+    from scrud_django.models import ResourceType
+
+    row = ResourceType.objects.get(type_uri=ACTION_POLICY_TYPE_URI)
+    assert row.schema is not None
+    assert row.context is not None

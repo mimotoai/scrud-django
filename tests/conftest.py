@@ -360,6 +360,13 @@ def _register_types():
         spec.register()
     # The UI types and the studio's computed types, with their hooks.
     _register_ui_types()
+    # The outbox's ActionPolicy type (#63), which every test API serves: else
+    # whichever test first resolves a URL stores its schema and context
+    # documents, sending scrud_post_save inside that test.
+    from scrud_django.outbox.policies import outbox_type_specs
+
+    for spec in outbox_type_specs():
+        spec.register()
 
 
 def _register_ui_types():
