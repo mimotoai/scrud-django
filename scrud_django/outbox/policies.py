@@ -166,15 +166,23 @@ def stored_action_policies(type_uri: str, contexts: Iterable[str], using: str) -
     if policy_type is None:
         return []
     wanted = set(contexts)
-    return [
-        resource
-        for resource in Resource.objects.using(using)
-        .filter(resource_type=policy_type)
-        .order_by("pk")
-        if isinstance(resource.content, Mapping)
-        and resource.content.get("resource_type") == type_uri
-        and resource.content.get("rbac_context", "") in wanted
-    ]
+    found = []
+    for resource in (
+        Resource.objects.using(using).filter(resource_type=policy_type).order_by("pk")
+    ):
+        content = resource.content
+        if not isinstance(content, Mapping) or content.get("resource_type") != type_uri:
+            continue
+        context = content.get("rbac_context", "")
+        if not isinstance(context, str):
+            logger.warning(
+                "Action policy %s is skipped: its rbac_context is not a string.",
+                resource.pk,
+            )
+            continue
+        if context in wanted:
+            found.append(resource)
+    return found
 
 
 def outbox_type_specs() -> list:

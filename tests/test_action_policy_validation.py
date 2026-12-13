@@ -199,3 +199,16 @@ def test_stored_action_policies_filters_by_type_and_context(typed):
     ]
     found = stored_action_policies(TYPE_URI, ["acme", ""], "default")
     assert [r.pk for r in found] == [made[0].pk, made[1].pk, made[3].pk]
+
+
+@pytest.mark.django_db
+def test_stored_action_policies_skips_a_non_string_context(typed, caplog):
+    policy_type = ResourceTypeFactory(type_uri=ACTION_POLICY_TYPE_URI)
+    bad = ResourceFactory(
+        resource_type=policy_type, content=good_policy(rbac_context=["a", "b"])
+    )
+    good = ResourceFactory(resource_type=policy_type, content=good_policy())
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow_actions"):
+        found = stored_action_policies(TYPE_URI, ["acme", ""], "default")
+    assert [r.pk for r in found] == [good.pk]
+    assert str(bad.pk) in caplog.text
