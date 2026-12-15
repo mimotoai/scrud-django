@@ -1,4 +1,5 @@
 import re
+import warnings
 
 import pytest
 
@@ -508,6 +509,11 @@ def indexed(monkeypatch):
 
     monkeypatch.setattr(ResourceIndex, "update_object", update_object)
     monkeypatch.setattr(ResourceIndex, "remove_object", remove_object)
-    processor = OnCommitSignalProcessor(connections, connection_router)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", message=r"scrud_django\.search", category=DeprecationWarning
+        )
+        processor = OnCommitSignalProcessor(connections, connection_router)
+        connections["default"].get_unified_index().get_index(Resource)
     yield calls
     processor.teardown()

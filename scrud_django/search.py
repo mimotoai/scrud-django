@@ -1,14 +1,42 @@
-"""haystack integration (the ``search`` extra).
+"""haystack integration (the ``search`` extra). DEPRECATED, kept for one release.
+
+The adapter writes to an outside index after the commit, and scrud never
+queries that index. Search returns as a database-backed SearchDocument
+(scrud-django issue #67).
 
 `OnCommitSignalProcessor` updates the search index when a write commits, so a
 write rolled back (a post-save 403, any error) leaves the index as it was.
 Set ``HAYSTACK_SIGNAL_PROCESSOR = "scrud_django.search.OnCommitSignalProcessor"``.
 """
 
+import warnings
+
 from django.db import models, transaction
 from haystack.exceptions import NotHandled
 from haystack.signals import BaseSignalProcessor
 from haystack.utils import get_identifier
+
+_WARNED: set[str] = set()
+
+
+def deprecation_message(path: str) -> str:
+    return (
+        f"{path} is deprecated (kept for one release): scrud-django's search "
+        "returns as a database-backed SearchDocument (scrud-django issue #67). "
+        "Remove HAYSTACK_SIGNAL_PROCESSOR unless you query the haystack index "
+        "yourself."
+    )
+
+
+def warn_deprecated(path: str, stacklevel: int = 2) -> None:
+    """Warn that `path` is deprecated, the first time in a process. `stacklevel`
+    counts from the caller of this function."""
+    if path in _WARNED:
+        return
+    _WARNED.add(path)
+    warnings.warn(
+        deprecation_message(path), DeprecationWarning, stacklevel=stacklevel + 1
+    )
 
 
 class OnCommitSignalProcessor(BaseSignalProcessor):
@@ -21,6 +49,7 @@ class OnCommitSignalProcessor(BaseSignalProcessor):
     ``django.db.backends.base`` logger."""
 
     def setup(self):
+        warn_deprecated("scrud_django.search.OnCommitSignalProcessor", stacklevel=3)
         models.signals.post_save.connect(self.enqueue_save)
         models.signals.post_delete.connect(self.enqueue_delete)
 

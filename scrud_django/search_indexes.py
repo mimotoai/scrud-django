@@ -2,6 +2,7 @@ from haystack import indexes
 from jsonpath_ng import parse
 
 from .models import Resource
+from .search import warn_deprecated
 from .utils import http_date_for
 
 
@@ -10,6 +11,10 @@ class ResourceIndex(indexes.SearchIndex, indexes.Indexable):
     type_uri = indexes.CharField(use_template=False)
     modified_at = indexes.CharField(use_template=False)
     etag = indexes.CharField(use_template=False)
+
+    def __init__(self):
+        warn_deprecated("scrud_django.search_indexes.ResourceIndex", stacklevel=2)
+        super().__init__()
 
     def get_model(self):
         return Resource

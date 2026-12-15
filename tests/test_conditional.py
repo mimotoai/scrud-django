@@ -2,6 +2,7 @@
 
 import json
 import time
+import warnings
 
 import pytest
 from django.test import override_settings
@@ -407,4 +408,9 @@ def test_last_modified_agrees_with_envelope_when_use_tz_is_false(
         }
         assert envelopes[href]["last_modified"] == header
         assert last_modified_for(resource) == header
-        assert ResourceIndex().prepare(resource)["modified_at"] == header
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message=r"scrud_django\.search", category=DeprecationWarning
+            )
+            index = ResourceIndex()
+        assert index.prepare(resource)["modified_at"] == header
