@@ -1,7 +1,7 @@
 """Side effects outside the database run when the write commits: the
 configured ``SCRUD_WORKFLOW_ACTIONS`` (`ScrudSignalProcessor`) and the search
-index (`scrud_django.search.OnCommitSignalProcessor`, the test settings'
-``HAYSTACK_SIGNAL_PROCESSOR``). A write rolled back (a post-save 403, any
+index (`scrud_django.search.OnCommitSignalProcessor`, connected by the
+``indexed`` fixture). A write rolled back (a post-save 403, any
 error) runs none of them. ``scrud_post_save`` itself still fires inside the
 write, before the post-save check."""
 
