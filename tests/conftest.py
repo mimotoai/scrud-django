@@ -1,5 +1,4 @@
 import re
-import warnings
 
 import pytest
 
@@ -509,12 +508,9 @@ def indexed(monkeypatch):
 
     monkeypatch.setattr(ResourceIndex, "update_object", update_object)
     monkeypatch.setattr(ResourceIndex, "remove_object", remove_object)
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"^scrud_django\.search(_indexes)?\.\w+ is deprecated",
-            category=DeprecationWarning,
-        )
+    from tests.fixtures import ignoring_search_deprecation
+
+    with ignoring_search_deprecation():
         processor = OnCommitSignalProcessor(connections, connection_router)
         try:
             # Built inside the filter: building the unified index constructs
