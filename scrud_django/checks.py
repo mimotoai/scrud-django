@@ -650,6 +650,42 @@ def check_haystack_adapter(app_configs, **kwargs):
     ]
 
 
+def check_haystack_index(app_configs, **kwargs):
+    """A Warning (``scrud_django.W021``) when ``haystack`` is installed and a
+    ``HAYSTACK_CONNECTIONS`` entry does not exclude the deprecated
+    ``scrud_django.search_indexes.ResourceIndex`` (``EXCLUDED_INDEXES``):
+    haystack builds it whatever the signal processor, and ``update_index``
+    still indexes through it. Independent of ``scrud_django.W020``. Imports no
+    haystack."""
+    from django.conf import settings
+
+    from scrud_django.search_deprecation import INDEX_PATH, deprecation_message
+
+    if "haystack" not in settings.INSTALLED_APPS:
+        return []
+    connections = getattr(settings, "HAYSTACK_CONNECTIONS", None) or {}
+    aliases = [
+        alias
+        for alias, connection in connections.items()
+        if INDEX_PATH not in (connection.get("EXCLUDED_INDEXES") or ())
+    ]
+    if not aliases:
+        return []
+    named = ", ".join(repr(alias) for alias in aliases)
+    return [
+        checks.Warning(
+            deprecation_message(INDEX_PATH),
+            hint=(
+                f"HAYSTACK_CONNECTIONS entries that do not exclude it: {named}. "
+                f'Add "EXCLUDED_INDEXES": ["{INDEX_PATH}"] to each, or silence '
+                'this check with SILENCED_SYSTEM_CHECKS = ["scrud_django.W021"] '
+                'until you do. See the README section "Search (deprecated)".'
+            ),
+            id="scrud_django.W021",
+        )
+    ]
+
+
 # The isolation level scrud-django's concurrency control is written for: a
 # statement sees what other transactions committed before it started, and
 # nothing they have not committed (READ UNCOMMITTED would let the workflow

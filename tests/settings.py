@@ -117,8 +117,9 @@ SETTINGS: dict[str, Any] = dict(
         "tests.apps.UILayerTestConfig",
         "reversion",
     ),
-    # tests/test_outbox.py asserts W010 itself (check_outbox_types).
-    SILENCED_SYSTEM_CHECKS=["scrud_django.W010"],
+    # tests/test_outbox.py asserts W010 itself (check_outbox_types). W021: the
+    # run keeps ResourceIndex, which the adapter's tests use.
+    SILENCED_SYSTEM_CHECKS=["scrud_django.W010", "scrud_django.W021"],
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
     REST_FRAMEWORK={
         "EXCEPTION_HANDLER": "scrud_django.drf.exceptions.scrud_exception_handler",
