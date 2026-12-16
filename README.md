@@ -23,8 +23,8 @@ uv add "scrud-django[drf]"
 files keep working.)
 
 The `search` extra (haystack) is deprecated in 0.22.0 and will be removed in
-0.23.0 (see [Search (deprecated)](#search-deprecated)). To use it until then, install
-it:
+0.23.0 (see [Search (deprecated)](#search-deprecated)). To use it until then,
+install it:
 
 ```bash
 uv add "scrud-django[search]"
@@ -799,7 +799,8 @@ no code. Two built-in types do it: a `TypeFamily` resource (type
 (`http://api.openteams.com/json-ld/TypeDefinition`, slug `type-definitions`)
 defines one type: its `type_uri`, `slug`, `schema` (JSON Schema) and `context`
 (JSON-LD), and optionally `served` and `rbac_context`. Both are ordinary
-resources (grants, conditional requests, search, the UI and the outbox apply),
+resources (grants, conditional requests, the deprecated haystack search
+adapter if configured, the UI and the outbox apply),
 and every ninja `api()` serves them, as it serves `WorkflowPolicy`.
 `api(..., families=False)` leaves out the two built-in types and the family
 router, and that API serves, lists and looks up no family type: its services
@@ -2668,38 +2669,67 @@ on-commit callback, and an index error is only logged, so it can drift from the
 database. With a file-locked store such as Whoosh the request waits on its lock
 with no timeout, and a delete that meets the lock fails, is only logged, and
 leaves the resource in the index. Indexing policies (the `indexing-policies/`
-type, `indexing_policy_func`) are read only by the adapter, so once it is
-removed they have no effect; whether #67's `SearchDocument` uses them is
-decided there. Search is planned to return as a
-database-backed `SearchDocument`, written in the write's transaction
+type, `indexing_policy_func`) are read only by the adapter (or your copy of
+it), so once it is removed they have no effect; whether #67's `SearchDocument`
+uses them is decided there. Search is planned to return as a database-backed
+`SearchDocument`, written in the write's transaction
 (scrud-django issue [#67](https://gitlab.com/dcharbon/scrud-django/-/issues/67)):
 it is not in this release.
 
 What you see: a `DeprecationWarning` once a process for each of the processor
 and `ResourceIndex` (Python's default filters hide it unless it is attributed
-to `__main__`, so most projects never see it), and two system checks:
+to `__main__`, so outside a test run, where pytest and `manage.py test` show
+it, most projects never see it), and two system checks:
 `scrud_django.W020` while `HAYSTACK_SIGNAL_PROCESSOR` names scrud's processor,
-and `scrud_django.W021` while `haystack` is in `INSTALLED_APPS` and a
+and `scrud_django.W021` while haystack is installed and a
 `HAYSTACK_CONNECTIONS` entry does not list `ResourceIndex` in
 `EXCLUDED_INDEXES`. `SILENCED_SYSTEM_CHECKS` silences either
 (`["scrud_django.W020", "scrud_django.W021"]`).
 
-What to do: remove `HAYSTACK_SIGNAL_PROCESSOR`; that stops the signal-driven
-indexing of resources. If you keep haystack for your own models, also add
-`"EXCLUDED_INDEXES": ["scrud_django.search_indexes.ResourceIndex"]` to each
-`HAYSTACK_CONNECTIONS` entry: removing the processor alone does not stop
-`update_index` and `rebuild_index` from indexing resources through
-`ResourceIndex`. (haystack builds `ResourceIndex` for any project with
-`haystack` and `scrud_django` installed, whatever the processor.) If you do not
-use haystack yourself, also remove `haystack` from `INSTALLED_APPS`,
-`HAYSTACK_CONNECTIONS` and the `search` extra (once 0.23.0 drops the extra, an
-`INSTALLED_APPS` naming haystack would fail at startup). If you do query the
-index, depend on django-haystack directly and copy the adapter into your
-project before 0.23.0: put the copy in a `search_indexes.py` of one of your
-installed apps, and until you upgrade to 0.23.0 add the `EXCLUDED_INDEXES`
-entry above to each `HAYSTACK_CONNECTIONS` entry, or haystack refuses to start
-with `ImproperlyConfigured: Model ... has more than one 'SearchIndex' handling
-it` (the entry also stops scrud's index warning and W021).
+What to do depends on whether you query resources through haystack.
+
+If you do not, stop using the adapter:
+
+- If `HAYSTACK_SIGNAL_PROCESSOR` names
+  `scrud_django.search.OnCommitSignalProcessor`, remove it. That stops all
+  signal-driven indexing, your own models' too (scrud's processor indexes
+  every model with an index). If your own models need it, set haystack's
+  `RealtimeSignalProcessor` (which indexes inside the write) or your own
+  processor instead. A project already on another processor keeps it. Any
+  other signal processor, such as `RealtimeSignalProcessor`, also indexes each
+  resource on save, inside the write.
+- If you keep haystack for your own models, add
+  `"EXCLUDED_INDEXES": ["scrud_django.search_indexes.ResourceIndex"]` to each
+  `HAYSTACK_CONNECTIONS` entry: removing the processor alone does not stop
+  `update_index` and `rebuild_index` from indexing resources through
+  `ResourceIndex`. (haystack builds `ResourceIndex` whenever it loads its
+  indexes: `update_index`, `rebuild_index`, a query, a signal processor
+  handling a save.)
+- If nothing else uses haystack, remove `haystack` from `INSTALLED_APPS`,
+  `HAYSTACK_CONNECTIONS` and the `search` extra (once 0.23.0 drops the extra,
+  an `INSTALLED_APPS` naming haystack would fail at startup, unless
+  django-haystack is installed some other way).
+
+If you do query the index, depend on django-haystack directly and copy the
+adapter into your project before 0.23.0. Following either check's message
+alone, by excluding `ResourceIndex` or removing the processor, silently stops
+resource search, so copy first:
+
+- Put the copy in a `search_indexes.py` of one of your installed apps.
+- Point `HAYSTACK_SIGNAL_PROCESSOR` at the copy's processor.
+- Remove the copy's `warn_deprecated(...)` calls and its imports of
+  `scrud_django.search` and `scrud_django.search_deprecation`.
+- Make its `.models` and `.utils` imports absolute (`scrud_django.models`,
+  `scrud_django.utils`).
+- Until you upgrade to 0.23.0, add the `EXCLUDED_INDEXES` entry above to each
+  `HAYSTACK_CONNECTIONS` entry, so that scrud's own `ResourceIndex` and yours
+  do not both handle `Resource`. Without it, haystack raises
+  `ImproperlyConfigured` ("has more than one 'SearchIndex" handling the model)
+  when it first loads its indexes, not at startup: Django starts and
+  `manage.py check` passes, but a save while a signal processor is connected
+  fails (so does `migrate` on a fresh database, in `post_migrate`), as do
+  `update_index` and a query. The entry also stops scrud's index warning and
+  W021.
 
 Until 0.23.0, to keep using it: with the `search` extra, also add `haystack`
 to `INSTALLED_APPS` and configure a connection, for example:
