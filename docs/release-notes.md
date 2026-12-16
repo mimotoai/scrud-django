@@ -152,12 +152,18 @@ app's `0003_actionrun_actiondelivery`).
 ### Deprecated
 
 * **The haystack adapter** (`scrud_django.search`, `scrud_django.search_indexes`,
-  the `search` extra) is kept for one more release and then removed. Using it
-  warns (`DeprecationWarning`, once a process). scrud never queries its index:
-  unless you query it yourself, remove `HAYSTACK_SIGNAL_PROCESSOR` (haystack
-  then indexes nothing). Search returns as a database-backed `SearchDocument`
-  written in the write's transaction (#67). scrud's own test run no longer
-  writes a search index (#71).
+  the `search` extra) is deprecated in 0.22.0 and removed in 0.23.0. scrud never
+  queries its index. Using it warns: a `DeprecationWarning` once a process for
+  each of the processor and `ResourceIndex` (Python's default filters hide it
+  when haystack raises it), and the system check `scrud_django.W020` while
+  `HAYSTACK_SIGNAL_PROCESSOR` names scrud's processor. Remove
+  `HAYSTACK_SIGNAL_PROCESSOR` (haystack then indexes nothing); if you do not use
+  haystack yourself, also remove `haystack` from `INSTALLED_APPS`,
+  `HAYSTACK_CONNECTIONS` and the `search` extra, as an `INSTALLED_APPS` naming
+  haystack fails at startup once 0.23.0 drops the extra. If you query the index,
+  depend on django-haystack directly and copy the adapter into your project
+  before 0.23.0. A database-backed `SearchDocument` is planned (#67), not in
+  this release. scrud's own test run no longer writes a search index (#71).
 
 ## 0.21.0
 

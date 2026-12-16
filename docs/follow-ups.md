@@ -4257,43 +4257,44 @@ which the scrud viewsets serve) and in the core's item routes
 <a id="parallel-runs-share-whoosh-index"></a>
 ## parallel-runs-share-whoosh-index: two test runs in one checkout contend for the Whoosh index
 
-`tests/settings.py` puts the search index at `tests/whoosh_index`, one
-directory per checkout, which every pytest process run from that checkout
-writes (`scrud_django.search.OnCommitSignalProcessor` updates or removes a
-resource's document when its write commits). Two runs at once (a forward
-and a `--reverse` run, or two sessions) contend for Whoosh's write lock,
-and the one that loses logs an ERROR on the `haystack` logger (for a
-removal, `Failed to remove document 'scrud_django.resource.<pk>' from
-Whoosh`, `whoosh.index.LockError`). A test that asserts no ERROR was logged
-then fails: `tests/test_post_commit.py`
-`::test_a_queryset_delete_logs_no_error_when_it_signals_every_deletion`.
-Runs one at a time are not affected. This predates versions.
-Reproduction: three loops in one checkout, at once, each running
-`tests/test_conditional_create.py tests/test_delete_locking.py
-tests/test_ninja_uniform_off.py tests/test_policy_cache.py
-tests/test_policy_duplicates.py tests/test_post_commit.py` eight times:
-that test failed in 4 of the 24 runs, its captured log holding only the
-`haystack` LockError records, while eight such runs one after another all
-passed; the same at the develop base, before versions, failed it in 1 of
-24, with the same records. Fix: give each test process an index of its
-own (`PATH` under a `tempfile.mkdtemp()` removed at exit, or one named for
-the process), so that concurrent runs share nothing on disk; or have that
-test ignore the `haystack` logger's records, which say nothing of the
-delete it checks.
-
 Fixed (#71): the test settings configure no signal processor and use
 haystack's `SimpleEngine`, so no test writes an index on disk; the adapter's
 tests connect `OnCommitSignalProcessor` themselves (`tests/conftest.py`'s
-`indexed`). `tests/test_search_index_isolation.py` is gone. Before that, the
-tests gave each process an index of its own (`WHOOSH_INDEX`, a
-`tempfile.mkdtemp()` removed at exit). The contention also
-hung the database suites run in containers sharing one checkout: the child
-pytest of `tests/test_core_urls.py`
-`::test_a_registry_of_its_own_loses_no_api_for_later_tests` waited forever
-in haystack's `AsyncWriter` (it retries a held lock with no timeout).
-haystack's `"STORAGE": "ram"` is not enough: Whoosh stages a RAM index's
-writes in one fixed directory (`MAIN.tmp`) under the system's temporary
-directory, which every process shares.
+`indexed`). The interim fix (each test process given an index of its own,
+`WHOOSH_INDEX`, a `tempfile.mkdtemp()` removed at exit) and
+`tests/test_search_index_isolation.py` went with #71.
+
+The problem, kept for the history: `tests/settings.py` put the search index at
+`tests/whoosh_index`, one directory per checkout, which every pytest process
+run from that checkout wrote (`scrud_django.search.OnCommitSignalProcessor`
+updated or removed a resource's document when its write committed). Two runs
+at once (a forward and a `--reverse` run, or two sessions) contended for
+Whoosh's write lock, and the one that lost logged an ERROR on the `haystack`
+logger (for a removal, `Failed to remove document
+'scrud_django.resource.<pk>' from Whoosh`, `whoosh.index.LockError`). A test
+that asserts no ERROR was logged then failed: `tests/test_post_commit.py`
+`::test_a_queryset_delete_logs_no_error_when_it_signals_every_deletion`. Runs
+one at a time were not affected. This predated versions. Reproduction: three
+loops in one checkout, at once, each running
+`tests/test_conditional_create.py tests/test_delete_locking.py
+tests/test_ninja_uniform_off.py tests/test_policy_cache.py
+tests/test_policy_duplicates.py tests/test_post_commit.py` eight times: that
+test failed in 4 of the 24 runs, its captured log holding only the `haystack`
+LockError records, while eight such runs one after another all passed; the
+same at the develop base, before versions, failed it in 1 of 24, with the same
+records. The fix considered: give each test process an index of its own
+(`PATH` under a `tempfile.mkdtemp()` removed at exit, or one named for the
+process), so that concurrent runs share nothing on disk; or have that test
+ignore the `haystack` logger's records, which say nothing of the delete it
+checks.
+
+The contention also hung the database suites run in containers sharing one
+checkout: the child pytest of `tests/test_core_urls.py`
+`::test_a_registry_of_its_own_loses_no_api_for_later_tests` waited forever in
+haystack's `AsyncWriter` (it retries a held lock with no timeout). haystack's
+`"STORAGE": "ram"` was not enough: Whoosh stages a RAM index's writes in one
+fixed directory (`MAIN.tmp`) under the system's temporary directory, which
+every process shares.
 
 <a id="ui-ninja-routes"></a>
 ## ui-ninja-routes: the UI does not serve ninja-routed types

@@ -22,8 +22,9 @@ uv add "scrud-django[drf]"
 (The `ninja` extra of 0.16 stays as an empty alias, so existing requirement
 files keep working.)
 
-The `search` extra (haystack) is deprecated and kept for one more release (see
-[Search (deprecated)](#search-deprecated)). To use it meanwhile, install it:
+The `search` extra (haystack) is deprecated in 0.22.0 and removed in 0.23.0
+(see [Search (deprecated)](#search-deprecated)). To use it until then, install
+it:
 
 ```bash
 uv add "scrud-django[search]"
@@ -2660,15 +2661,30 @@ UI page and is served on DRF alone.
 
 ### Search (deprecated)
 
-The haystack adapter is deprecated and kept for one release. scrud never
-queries its index, and the index is written after the commit into a store
-outside the database, so a save can wait on its lock and the index can drift.
-Remove `HAYSTACK_SIGNAL_PROCESSOR` unless you query the index yourself. Search
-returns as a database-backed `SearchDocument`, written in the write's
-transaction.
+The haystack adapter (`scrud_django.search`, `scrud_django.search_indexes`,
+the `search` extra) is deprecated in 0.22.0 and removed in 0.23.0. scrud never
+queries its index. The index is written after the commit, and an index error is
+only logged, so it can drift from the database; with a file-locked store such
+as Whoosh a save can wait on its lock. Search is planned to return as a
+database-backed `SearchDocument`, written in the write's transaction
+(scrud-django issue [#67](https://gitlab.com/dcharbon/scrud-django/-/issues/67)):
+it is not in this release.
 
-For apps still using it: with the `search` extra, also add `haystack` to `INSTALLED_APPS` and configure a
-connection, for example:
+What you see while `HAYSTACK_SIGNAL_PROCESSOR` names scrud's processor: a
+`DeprecationWarning` once a process for each of the processor and
+`ResourceIndex` (Python's default filters hide it when haystack's code raises
+it), and the system check `scrud_django.W020`
+(`SILENCED_SYSTEM_CHECKS = ["scrud_django.W020"]` silences it).
+
+What to do: remove `HAYSTACK_SIGNAL_PROCESSOR`; haystack then indexes nothing.
+If you do not use haystack yourself, also remove `haystack` from
+`INSTALLED_APPS`, `HAYSTACK_CONNECTIONS` and the `search` extra (once 0.23.0
+drops the extra, an `INSTALLED_APPS` naming haystack would fail at startup). If
+you do query the index, depend on django-haystack directly and copy the
+adapter into your project before 0.23.0.
+
+Until 0.23.0, to keep using it: with the `search` extra, also add `haystack`
+to `INSTALLED_APPS` and configure a connection, for example:
 
 ```python
 HAYSTACK_CONNECTIONS = {
