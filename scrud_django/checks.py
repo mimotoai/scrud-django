@@ -4,6 +4,7 @@ import contextlib
 import re
 from urllib.parse import unquote
 
+from django.apps import apps
 from django.core import checks
 from django.db import (
     DEFAULT_DB_ALIAS,
@@ -630,7 +631,9 @@ def check_haystack_adapter(app_configs, **kwargs):
     """A Warning (``scrud_django.W020``) while ``HAYSTACK_SIGNAL_PROCESSOR``
     names the deprecated ``scrud_django.search.OnCommitSignalProcessor``: its
     ``DeprecationWarning`` is hidden by Python's default filters unless
-    attributed to ``__main__``, so most adopters would never see it. Imports no haystack."""
+    attributed to ``__main__``, so outside a test run (pytest and
+    ``manage.py test`` show it) most adopters would never see it. Imports no
+    haystack."""
     from django.conf import settings
 
     from scrud_django.search_deprecation import PROCESSOR_PATH, deprecation_message
@@ -641,7 +644,10 @@ def check_haystack_adapter(app_configs, **kwargs):
         checks.Warning(
             deprecation_message(PROCESSOR_PATH),
             hint=(
-                "Remove HAYSTACK_SIGNAL_PROCESSOR, or silence this check with "
+                "Remove HAYSTACK_SIGNAL_PROCESSOR, or point it at haystack's "
+                "RealtimeSignalProcessor (or your own) if your own models need "
+                "signal indexing; if you query resources through haystack, copy "
+                "the adapter first. Or silence this check with "
                 'SILENCED_SYSTEM_CHECKS = ["scrud_django.W020"] until you do. '
                 'See the README section "Search (deprecated)".'
             ),
@@ -651,17 +657,17 @@ def check_haystack_adapter(app_configs, **kwargs):
 
 
 def check_haystack_index(app_configs, **kwargs):
-    """A Warning (``scrud_django.W021``) when ``haystack`` is installed and a
+    """A Warning (``scrud_django.W021``) when haystack is installed and a
     ``HAYSTACK_CONNECTIONS`` entry does not exclude the deprecated
     ``scrud_django.search_indexes.ResourceIndex`` (``EXCLUDED_INDEXES``):
-    haystack builds it whatever the signal processor, and ``update_index``
-    still indexes through it. Independent of ``scrud_django.W020``. Imports no
-    haystack."""
+    haystack builds it whenever it loads its indexes (``update_index``,
+    ``rebuild_index``, a query, a signal processor handling a save), whatever
+    the processor. Independent of ``scrud_django.W020``. Imports no haystack."""
     from django.conf import settings
 
     from scrud_django.search_deprecation import INDEX_PATH, deprecation_message
 
-    if "haystack" not in settings.INSTALLED_APPS:
+    if not apps.is_installed("haystack"):
         return []
     connections = getattr(settings, "HAYSTACK_CONNECTIONS", None) or {}
     aliases = [
@@ -677,8 +683,11 @@ def check_haystack_index(app_configs, **kwargs):
             deprecation_message(INDEX_PATH),
             hint=(
                 f"HAYSTACK_CONNECTIONS entries that do not exclude it: {named}. "
-                f'Add "EXCLUDED_INDEXES": ["{INDEX_PATH}"] to each, or silence '
-                'this check with SILENCED_SYSTEM_CHECKS = ["scrud_django.W021"] '
+                "If you query resources through haystack, copy the adapter into "
+                "your project first; otherwise "
+                f'add "EXCLUDED_INDEXES": ["{INDEX_PATH}"] to each (or remove '
+                "haystack if nothing else uses it), or silence this check with "
+                'SILENCED_SYSTEM_CHECKS = ["scrud_django.W021"] '
                 'until you do. See the README section "Search (deprecated)".'
             ),
             id="scrud_django.W021",

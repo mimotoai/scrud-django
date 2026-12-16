@@ -266,8 +266,9 @@ def recorded_indexing():
     original = ResourceIndex.prepare
 
     def prepare(self, obj):
+        data = original(self, obj)
         prepared.append(obj.pk)
-        return original(self, obj)
+        return data
 
     with mock.patch.object(ResourceIndex, "prepare", prepare):
         yield prepared

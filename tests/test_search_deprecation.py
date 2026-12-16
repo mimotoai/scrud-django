@@ -3,9 +3,11 @@ backend and no signal processor, so no test writes an index on disk. The
 adapter's own tests connect its processor (`tests/conftest.py`'s ``indexed``).
 
 The adapter is deprecated: the processor and `ResourceIndex` each warn
-(`DeprecationWarning`) once a process, at the line that builds them, and the
-system check ``scrud_django.W020`` warns while ``HAYSTACK_SIGNAL_PROCESSOR``
-names the processor. The check imports no haystack.
+(`DeprecationWarning`) once a process, at the line that builds them. Two
+system checks report it: ``scrud_django.W020`` while
+``HAYSTACK_SIGNAL_PROCESSOR`` names the processor, and ``scrud_django.W021``
+while haystack is installed and a ``HAYSTACK_CONNECTIONS`` entry does not
+exclude ``ResourceIndex``. Neither imports haystack.
 """
 
 import warnings
@@ -134,41 +136,82 @@ def test_a_warning_turned_into_an_error_is_raised_again(monkeypatch):
             ResourceIndex()
 
 
-def test_a_processor_whose_warning_is_an_error_connects_nothing(monkeypatch):
-    from django.db.models.signals import post_save
+def test_the_processor_warns_before_it_connects_anything(monkeypatch):
+    """``setup`` calls ``warn_deprecated`` first, so a warning turned into an
+    error leaves nothing connected: at the call, no receiver is added yet."""
+    from django.db.models.signals import post_delete, post_save
+
+    before = (len(post_save.receivers), len(post_delete.receivers))
+    seen = []
+
+    def warn_deprecated(path, stacklevel=2):
+        seen.append((len(post_save.receivers), len(post_delete.receivers)))
+        raise DeprecationWarning(path)
+
+    monkeypatch.setattr(search, "warn_deprecated", warn_deprecated)
+    with pytest.raises(DeprecationWarning):
+        OnCommitSignalProcessor(connections, connection_router)
+    assert seen == [before]
+    assert (len(post_save.receivers), len(post_delete.receivers)) == before
+
+
+def test_ignoring_the_deprecation_restores_the_once_a_process_flags(monkeypatch):
+    from .fixtures import ignoring_search_deprecation
+
+    snapshot = {PROCESSOR_PATH}
+    monkeypatch.setattr(search, "_WARNED", set(snapshot))
+    with ignoring_search_deprecation():
+        ResourceIndex()
+        assert INDEX_PATH in search._WARNED
+    assert search._WARNED == snapshot
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        with pytest.raises(DeprecationWarning, match=INDEX):
+            ResourceIndex()
+
+
+def test_ignoring_the_deprecation_ignores_only_the_adapters_warning(monkeypatch):
+    from .fixtures import ignoring_search_deprecation
+
+    monkeypatch.setattr(search, "_WARNED", set())
+    with pytest.warns(DeprecationWarning, match="something else") as caught:
+        with ignoring_search_deprecation():
+            warnings.warn(
+                "something else is deprecated", DeprecationWarning, stacklevel=2
+            )
+            ResourceIndex()
+    assert [str(w.message) for w in caught] == ["something else is deprecated"]
+
+
+def test_haystack_honours_the_exclusion_of_the_index(monkeypatch):
+    from haystack.exceptions import NotHandled
+    from haystack.utils.loading import UnifiedIndex
 
     from scrud_django.models import Resource
 
-    asked = []
     monkeypatch.setattr(search, "_WARNED", set())
-    monkeypatch.setattr(
-        OnCommitSignalProcessor,
-        "indexes_for",
-        lambda self, sender, instance: asked.append(sender) or [],
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
-        with pytest.raises(DeprecationWarning):
-            OnCommitSignalProcessor(connections, connection_router)
-        with pytest.raises(DeprecationWarning):
-            OnCommitSignalProcessor(connections, connection_router)
-    post_save.send(
-        sender=Resource,
-        instance=Resource(),
-        created=True,
-        raw=False,
-        using="default",
-        update_fields=None,
-    )
-    assert asked == []
+    with pytest.warns(DeprecationWarning, match=INDEX):
+        unified = UnifiedIndex()
+        assert isinstance(unified.get_index(Resource), ResourceIndex)
+
+    monkeypatch.setattr(search, "_WARNED", set())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        unified = UnifiedIndex(excluded_indexes=[INDEX_PATH])
+        with pytest.raises(NotHandled):
+            unified.get_index(Resource)
+    assert not [w for w in caught if str(w.message).startswith(INDEX_PATH)]
 
 
 def test_the_message_names_the_removal_and_what_to_do():
     assert search.deprecation_message(PROCESSOR_PATH) == (
         f"{PROCESSOR_PATH} is deprecated and will be removed in scrud-django "
-        "0.23.0: scrud never queries its index. Remove HAYSTACK_SIGNAL_PROCESSOR "
-        "unless you query the haystack index yourself; a database-backed "
-        "SearchDocument is planned (scrud-django issue #67)."
+        "0.23.0: scrud never queries its index. Remove HAYSTACK_SIGNAL_PROCESSOR, "
+        "or point it at haystack's RealtimeSignalProcessor (or your own) if "
+        "your own models need signal indexing, as scrud's processor indexes "
+        "every model with an index; if you query resources through haystack, "
+        'copy the adapter first (README "Search (deprecated)"); a '
+        "database-backed SearchDocument is planned (scrud-django issue #67)."
     )
 
 
@@ -181,6 +224,7 @@ def test_the_index_message_says_to_exclude_it_not_to_drop_the_processor():
     assert f'"EXCLUDED_INDEXES": ["{INDEX_PATH}"]' in message
     assert "HAYSTACK_CONNECTIONS" in message
     assert "remove haystack if nothing else uses it" in message
+    assert "copy the adapter into your project first" in message
     assert "scrud-django issue #67" in message
     assert "HAYSTACK_SIGNAL_PROCESSOR" not in message
 
@@ -214,6 +258,7 @@ def test_the_index_check_warns_when_a_connection_does_not_exclude_it():
     assert found.msg == search.deprecation_message(INDEX_PATH)
     assert "'default'" in found.hint
     assert f'"EXCLUDED_INDEXES": ["{INDEX_PATH}"]' in found.hint
+    assert "copy the adapter into your project first" in found.hint
     assert 'SILENCED_SYSTEM_CHECKS = ["scrud_django.W021"]' in found.hint
     assert "Search (deprecated)" in found.hint
 
@@ -232,6 +277,36 @@ def test_the_index_check_names_the_connections_that_do_not_exclude_it():
         (found,) = check_haystack_index(None)
     assert "'other'" in found.hint
     assert "'default'" not in found.hint
+
+
+def test_the_index_check_warns_when_another_index_is_the_only_one_excluded():
+    other = {**CONNECTION, "EXCLUDED_INDEXES": ["myapp.search_indexes.OtherIndex"]}
+    with override_settings(HAYSTACK_CONNECTIONS={"default": other}):
+        (found,) = check_haystack_index(None)
+    assert found.id == "scrud_django.W021"
+    assert "'default'" in found.hint
+
+
+@pytest.mark.parametrize("excluded", [None, []], ids=["none", "empty"])
+def test_the_index_check_warns_when_nothing_is_excluded(excluded):
+    connection = {**CONNECTION, "EXCLUDED_INDEXES": excluded}
+    with override_settings(HAYSTACK_CONNECTIONS={"default": connection}):
+        (found,) = check_haystack_index(None)
+    assert found.id == "scrud_django.W021"
+    assert "'default'" in found.hint
+
+
+def test_the_index_check_warns_when_haystack_is_listed_by_its_app_config():
+    listed = [
+        "haystack.apps.HaystackConfig" if app == "haystack" else app
+        for app in HAYSTACK_APPS
+    ]
+    assert listed != HAYSTACK_APPS
+    with override_settings(
+        INSTALLED_APPS=listed, HAYSTACK_CONNECTIONS={"default": CONNECTION}
+    ):
+        (found,) = check_haystack_index(None)
+    assert found.id == "scrud_django.W021"
 
 
 def test_the_index_check_is_quiet_without_haystack_installed():
@@ -279,6 +354,23 @@ def test_the_check_module_imports_no_haystack():
     )
 
 
+# Both subprocess children below configure the test SETTINGS, which with
+# SCRUD_TEST_PG_HOST or SCRUD_TEST_MYSQL_HOST set name a real server's
+# non-test database; running the checks registers resource types there. They
+# use in-memory SQLite for every alias the settings define.
+IN_MEMORY_DATABASES = """
+from tests.settings import SETTINGS
+
+SETTINGS = {
+    **SETTINGS,
+    "DATABASES": {
+        alias: {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+        for alias in SETTINGS["DATABASES"]
+    },
+}
+"""
+
+
 def test_the_checks_run_without_haystack():
     """With haystack unimportable the checks still answer: a lazy import of
     ``scrud_django.search`` inside one would crash every project that lacks
@@ -287,9 +379,14 @@ def test_the_checks_run_without_haystack():
         f"""
 import sys
 sys.modules["haystack"] = None
+import django
 from django.conf import settings
 
-settings.configure(INSTALLED_APPS=[])
+settings.configure(
+    INSTALLED_APPS=["django.contrib.contenttypes"],
+    HAYSTACK_CONNECTIONS={{"default": {{}}}},
+)
+django.setup()
 from scrud_django.checks import check_haystack_adapter, check_haystack_index
 
 assert check_haystack_adapter(None) == []
@@ -298,10 +395,6 @@ settings.HAYSTACK_SIGNAL_PROCESSOR = {PROCESSOR_PATH!r}
 (found,) = check_haystack_adapter(None)
 assert found.id == "scrud_django.W020", found
 assert check_haystack_index(None) == []
-settings.INSTALLED_APPS = ["haystack"]
-settings.HAYSTACK_CONNECTIONS = {{"default": {{}}}}
-(found,) = check_haystack_index(None)
-assert found.id == "scrud_django.W021", found
 """
     )
 
@@ -309,11 +402,10 @@ assert found.id == "scrud_django.W021", found
 def test_starting_django_with_the_processor_warns_once_and_the_check_runs():
     _run(
         f"""
+{IN_MEMORY_DATABASES}
 import warnings
 import django
 from django.conf import settings
-
-from tests.settings import SETTINGS
 
 settings.configure(
     **SETTINGS, HAYSTACK_SIGNAL_PROCESSOR={PROCESSOR_PATH!r}
