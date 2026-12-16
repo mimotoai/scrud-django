@@ -2723,8 +2723,10 @@ resource search, so copy first:
 - Point `HAYSTACK_SIGNAL_PROCESSOR` at the copy's processor.
 - Remove the copy's `warn_deprecated(...)` calls, its `warn_deprecated`
   function and `_WARNED` (the function refers to `deprecation_message`,
-  which the copy no longer imports), and its imports of `scrud_django.search`
-  and `scrud_django.search_deprecation`.
+  which the copy no longer imports), its `warnings` import (only that
+  function used it), and its imports of `scrud_django.search` and
+  `scrud_django.search_deprecation`. The copied `ResourceIndex.__init__`,
+  which then only calls `super().__init__()`, can go too.
 - Make its `.models` and `.utils` imports absolute (`scrud_django.models`,
   `scrud_django.utils`).
 - Until you upgrade to 0.23.0, add the `EXCLUDED_INDEXES` entry above to each

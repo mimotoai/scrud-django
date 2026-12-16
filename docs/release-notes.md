@@ -180,8 +180,9 @@ app's `0003_actionrun_actiondelivery`).
   django-haystack directly, put the copy in a `search_indexes.py` of one of
   your installed apps, point `HAYSTACK_SIGNAL_PROCESSOR` at its processor,
   remove its `warn_deprecated(...)` calls, its `warn_deprecated` function and
-  `_WARNED`, and its imports of `scrud_django.search` and
-  `scrud_django.search_deprecation`, make its `.models` and `.utils` imports
+  `_WARNED`, its `warnings` import, and its imports of `scrud_django.search`
+  and `scrud_django.search_deprecation` (the copied `ResourceIndex.__init__`
+  that then only calls `super().__init__()` can go too), make its `.models` and `.utils` imports
   absolute (`scrud_django.models`, `scrud_django.utils`), and, until you
   upgrade, add the `EXCLUDED_INDEXES` entry to each `HAYSTACK_CONNECTIONS`
   entry. Without it haystack raises `ImproperlyConfigured` ("has more than one
