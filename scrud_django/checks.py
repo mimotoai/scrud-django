@@ -629,8 +629,8 @@ def check_write_routing(app_configs, **kwargs):
 def check_haystack_adapter(app_configs, **kwargs):
     """A Warning (``scrud_django.W020``) while ``HAYSTACK_SIGNAL_PROCESSOR``
     names the deprecated ``scrud_django.search.OnCommitSignalProcessor``: its
-    ``DeprecationWarning`` is hidden by Python's default filters when haystack
-    raises it, so most adopters would never see it. Imports no haystack."""
+    ``DeprecationWarning`` is hidden by Python's default filters unless
+    attributed to ``__main__``, so most adopters would never see it. Imports no haystack."""
     from django.conf import settings
 
     from scrud_django.search_deprecation import PROCESSOR_PATH, deprecation_message

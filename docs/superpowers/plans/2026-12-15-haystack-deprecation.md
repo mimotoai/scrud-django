@@ -1,5 +1,7 @@
 # Deprecate the haystack adapter; take Whoosh out of the test run — Implementation Plan
 
+> Superseded where it differs by the spec's "As built" note.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** scrud's own test run writes no search index, and the haystack adapter warns that it is deprecated, while it keeps working unchanged for adopters (#71).

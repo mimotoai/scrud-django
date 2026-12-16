@@ -90,6 +90,20 @@ by this change.
 - `docs/release-notes.md`, Unreleased, a "Deprecated" entry saying the same,
   and that scrud's own tests no longer index.
 
+As built, the message names the versions (deprecated in 0.22.0, removed in
+0.23.0) instead of "kept for one release", and there are two system checks:
+`scrud_django.W020` (the processor is set) and `scrud_django.W021` (`haystack`
+is installed and a connection does not exclude `ResourceIndex`), because
+Python's default filters hide a `DeprecationWarning` that haystack's code
+raises. The messages live in `scrud_django/search_deprecation.py`, split out
+of `scrud_django.search` so the checks import no haystack. `warn_deprecated`
+takes a `stacklevel` that points the warning at the line that constructs the processor or index. The adapter's
+tests suppress the warning; only `tests/test_search_deprecation.py` expects
+it. The docs also cover the exit steps, including `EXCLUDED_INDEXES` (removing
+the processor alone leaves `update_index` indexing resources, and a copied
+adapter needs it to avoid haystack's duplicate-index `ImproperlyConfigured`),
+and `docs/installation.md`.
+
 ## Left to the builder
 
 - Exactly where the `ResourceIndex` warning fires (its `__init__` or haystack's

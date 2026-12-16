@@ -4257,7 +4257,8 @@ which the scrud viewsets serve) and in the core's item routes
 <a id="parallel-runs-share-whoosh-index"></a>
 ## parallel-runs-share-whoosh-index: two test runs in one checkout contend for the Whoosh index
 
-Fixed (#71): the test settings configure no signal processor and use
+Fixed in 3985c37 ("test: index nothing in the test run; the adapter's tests
+connect its processor"), #71: the test settings configure no signal processor and use
 haystack's `SimpleEngine`, so no test writes an index on disk; the adapter's
 tests connect `OnCommitSignalProcessor` themselves (`tests/conftest.py`'s
 `indexed`). The interim fix (each test process given an index of its own,

@@ -152,17 +152,28 @@ app's `0003_actionrun_actiondelivery`).
 ### Deprecated
 
 * **The haystack adapter** (`scrud_django.search`, `scrud_django.search_indexes`,
-  the `search` extra) is deprecated in 0.22.0 and removed in 0.23.0. scrud never
-  queries its index. Using it warns: a `DeprecationWarning` once a process for
-  each of the processor and `ResourceIndex` (Python's default filters hide it
-  when haystack raises it), and the system check `scrud_django.W020` while
-  `HAYSTACK_SIGNAL_PROCESSOR` names scrud's processor. Remove
-  `HAYSTACK_SIGNAL_PROCESSOR` (haystack then indexes nothing); if you do not use
-  haystack yourself, also remove `haystack` from `INSTALLED_APPS`,
+  the `search` extra) is deprecated in 0.22.0 and will be removed in 0.23.0.
+  scrud never queries its index. Using it warns: a `DeprecationWarning` once a
+  process for each of the processor and `ResourceIndex` (Python's default
+  filters hide it unless it is attributed to `__main__`), the system check
+  `scrud_django.W020` while `HAYSTACK_SIGNAL_PROCESSOR` names scrud's
+  processor, and `scrud_django.W021` while `haystack` is in `INSTALLED_APPS`
+  and a `HAYSTACK_CONNECTIONS` entry does not list `ResourceIndex` in
+  `EXCLUDED_INDEXES`. Remove `HAYSTACK_SIGNAL_PROCESSOR` (that stops the
+  signal-driven indexing); if you keep haystack for your own models, also add
+  `"EXCLUDED_INDEXES": ["scrud_django.search_indexes.ResourceIndex"]` to each
+  `HAYSTACK_CONNECTIONS` entry, as `update_index` and `rebuild_index` still
+  index resources through `ResourceIndex` otherwise. If you do not use haystack
+  yourself, also remove `haystack` from `INSTALLED_APPS`,
   `HAYSTACK_CONNECTIONS` and the `search` extra, as an `INSTALLED_APPS` naming
   haystack fails at startup once 0.23.0 drops the extra. If you query the index,
-  depend on django-haystack directly and copy the adapter into your project
-  before 0.23.0. A database-backed `SearchDocument` is planned (#67), not in
+  depend on django-haystack directly and copy the adapter into a
+  `search_indexes.py` of one of your installed apps before 0.23.0; until you
+  upgrade, add the `EXCLUDED_INDEXES` entry to each `HAYSTACK_CONNECTIONS`
+  entry, or haystack raises `ImproperlyConfigured: Model ... has more than one
+  'SearchIndex' handling it`. Indexing policies (`indexing-policies/`,
+  `indexing_policy_func`) are read only by the adapter and have no effect once
+  it is removed. A database-backed `SearchDocument` is planned (#67), not in
   this release. scrud's own test run no longer writes a search index (#71).
 
 ## 0.21.0
