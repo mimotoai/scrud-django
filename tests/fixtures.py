@@ -28,6 +28,29 @@ from .factories import UserFactory
 from .rbac_defaults import TYPE_URI_PARTNER_PROFILES
 from .settings import NO_DRF
 
+
+@contextlib.contextmanager
+def ignoring_search_deprecation():
+    """Build the deprecated haystack adapter without its warning, leaving the
+    once-a-process flags (``search._WARNED``) as they were."""
+    import warnings
+
+    from scrud_django import search
+
+    flags = set(search._WARNED)
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r"^scrud_django\.search(_indexes)?\.\w+ is deprecated",
+                category=DeprecationWarning,
+            )
+            yield
+    finally:
+        search._WARNED.clear()
+        search._WARNED.update(flags)
+
+
 __all__ = [
     'ROOT_PATH',
     'DATA_PATH',

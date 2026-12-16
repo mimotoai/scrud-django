@@ -479,3 +479,47 @@ def committed_types():
     _register_types()
     yield
     forget()
+
+
+@pytest.fixture
+def indexed(monkeypatch):
+    """The search index's updates, with the adapter's signal processor
+    connected for the test (the test settings set none, so the run indexes
+    nothing): ``("update", pk)`` for each `Resource` updated and
+    ``("remove", identifier)`` for each removal.
+
+    `ResourceIndex.update_object` prepares the instance, as a real engine's
+    update does, so what `prepare` reads happens on commit."""
+    from haystack import connection_router, connections
+
+    from scrud_django.models import Resource
+    from scrud_django.search import OnCommitSignalProcessor
+    from scrud_django.search_indexes import ResourceIndex
+
+    calls = []
+
+    def update_object(self, instance, using=None, **kwargs):
+        if isinstance(instance, Resource):
+            self.full_prepare(instance)
+            calls.append(("update", instance.pk))
+
+    def remove_object(self, instance, using=None, **kwargs):
+        calls.append(("remove", instance))
+
+    monkeypatch.setattr(ResourceIndex, "update_object", update_object)
+    monkeypatch.setattr(ResourceIndex, "remove_object", remove_object)
+    from tests.fixtures import ignoring_search_deprecation
+
+    with ignoring_search_deprecation():
+        processor = OnCommitSignalProcessor(connections, connection_router)
+        try:
+            # Built inside the filter: building the unified index constructs
+            # ResourceIndex, which warns.
+            connections["default"].get_unified_index().get_index(Resource)
+        except BaseException:
+            processor.teardown()
+            raise
+    try:
+        yield calls
+    finally:
+        processor.teardown()

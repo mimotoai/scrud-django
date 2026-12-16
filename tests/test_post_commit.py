@@ -1,7 +1,7 @@
 """Side effects outside the database run when the write commits: the
 configured ``SCRUD_WORKFLOW_ACTIONS`` (`ScrudSignalProcessor`) and the search
-index (`scrud_django.search.OnCommitSignalProcessor`, the test settings'
-``HAYSTACK_SIGNAL_PROCESSOR``). A write rolled back (a post-save 403, any
+index (`scrud_django.search.OnCommitSignalProcessor`, connected by the
+``indexed`` fixture). A write rolled back (a post-save 403, any
 error) runs none of them. ``scrud_post_save`` itself still fires inside the
 write, before the post-save check."""
 
@@ -19,7 +19,6 @@ from rest_framework.test import APIClient
 from scrud_django.models import Resource
 from scrud_django.registration import ResourceRegistration
 from scrud_django.scrud_signals import scrud_post_delete, scrud_post_save, write_alias
-from scrud_django.search_indexes import ResourceIndex
 
 from .factories import UserFactory
 from .front_ends import api_url
@@ -97,23 +96,6 @@ def logged_action_failures(caplog):
         and record.exc_info
         and isinstance(record.exc_info[1], ActionFailed)
     ]
-
-
-@pytest.fixture
-def indexed(monkeypatch):
-    """The search index updates: ``("update", pk)`` and ``("remove", id)``."""
-    calls = []
-
-    def update_object(self, instance, using=None, **kwargs):
-        if isinstance(instance, Resource):
-            calls.append(("update", instance.pk))
-
-    def remove_object(self, instance, using=None, **kwargs):
-        calls.append(("remove", instance))
-
-    monkeypatch.setattr(ResourceIndex, "update_object", update_object)
-    monkeypatch.setattr(ResourceIndex, "remove_object", remove_object)
-    return calls
 
 
 def admin_client():
