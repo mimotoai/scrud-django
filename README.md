@@ -2698,6 +2698,10 @@ If you do not, stop using the adapter:
   processor instead. A project already on another processor keeps it. Any
   other signal processor, such as `RealtimeSignalProcessor`, also indexes each
   resource on save, inside the write.
+  A processor that subclasses `scrud_django.search.OnCommitSignalProcessor`
+  is still scrud's adapter: no system check detects it, and it will fail to
+  import in 0.23.0. Base it on haystack's `BaseSignalProcessor` or
+  `RealtimeSignalProcessor`, or on a copy of the adapter.
 - If you keep haystack for your own models, add
   `"EXCLUDED_INDEXES": ["scrud_django.search_indexes.ResourceIndex"]` to each
   `HAYSTACK_CONNECTIONS` entry: removing the processor alone does not stop
@@ -2717,8 +2721,10 @@ resource search, so copy first:
 
 - Put the copy in a `search_indexes.py` of one of your installed apps.
 - Point `HAYSTACK_SIGNAL_PROCESSOR` at the copy's processor.
-- Remove the copy's `warn_deprecated(...)` calls and its imports of
-  `scrud_django.search` and `scrud_django.search_deprecation`.
+- Remove the copy's `warn_deprecated(...)` calls, its `warn_deprecated`
+  function and `_WARNED` (the function refers to `deprecation_message`,
+  which the copy no longer imports), and its imports of `scrud_django.search`
+  and `scrud_django.search_deprecation`.
 - Make its `.models` and `.utils` imports absolute (`scrud_django.models`,
   `scrud_django.utils`).
 - Until you upgrade to 0.23.0, add the `EXCLUDED_INDEXES` entry above to each
@@ -2727,9 +2733,10 @@ resource search, so copy first:
   `ImproperlyConfigured` ("has more than one 'SearchIndex" handling the model)
   when it first loads its indexes, not at startup: Django starts and
   `manage.py check` passes, but a save while a signal processor is connected
-  fails (so does `migrate` on a fresh database, in `post_migrate`), as do
-  `update_index` and a query. The entry also stops scrud's index warning and
-  W021.
+  fails, as do `update_index` and a query. So does `migrate` on any database
+  with a migration to apply (fresh, or upgrading scrud): recording the
+  migration is a save, and it can leave the database partly migrated. The
+  entry also stops scrud's index warning and W021.
 
 Until 0.23.0, to keep using it: with the `search` extra, also add `haystack`
 to `INSTALLED_APPS` and configure a connection, for example:

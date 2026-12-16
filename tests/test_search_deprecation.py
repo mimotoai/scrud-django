@@ -236,6 +236,8 @@ def test_the_check_warns_while_the_processor_is_configured():
     assert found.msg == search.deprecation_message(PROCESSOR_PATH)
     assert "SILENCED_SYSTEM_CHECKS" in found.hint
     assert "Search (deprecated)" in found.hint
+    assert "RealtimeSignalProcessor" in found.hint
+    assert "copy the adapter first" in found.hint
 
 
 def test_the_check_is_quiet_when_unset_or_another_processor():
@@ -259,6 +261,7 @@ def test_the_index_check_warns_when_a_connection_does_not_exclude_it():
     assert "'default'" in found.hint
     assert f'"EXCLUDED_INDEXES": ["{INDEX_PATH}"]' in found.hint
     assert "copy the adapter into your project first" in found.hint
+    assert "or remove haystack if nothing else uses it" in found.hint
     assert 'SILENCED_SYSTEM_CHECKS = ["scrud_django.W021"]' in found.hint
     assert "Search (deprecated)" in found.hint
 
@@ -282,6 +285,17 @@ def test_the_index_check_names_the_connections_that_do_not_exclude_it():
 def test_the_index_check_warns_when_another_index_is_the_only_one_excluded():
     other = {**CONNECTION, "EXCLUDED_INDEXES": ["myapp.search_indexes.OtherIndex"]}
     with override_settings(HAYSTACK_CONNECTIONS={"default": other}):
+        (found,) = check_haystack_index(None)
+    assert found.id == "scrud_django.W021"
+    assert "'default'" in found.hint
+
+
+def test_the_index_check_matches_the_exact_path_not_the_class_name():
+    same_name = {
+        **CONNECTION,
+        "EXCLUDED_INDEXES": ["myapp.search_indexes.ResourceIndex"],
+    }
+    with override_settings(HAYSTACK_CONNECTIONS={"default": same_name}):
         (found,) = check_haystack_index(None)
     assert found.id == "scrud_django.W021"
     assert "'default'" in found.hint
@@ -354,10 +368,10 @@ def test_the_check_module_imports_no_haystack():
     )
 
 
-# Both subprocess children below configure the test SETTINGS, which with
+# The startup child below configures the test SETTINGS, which with
 # SCRUD_TEST_PG_HOST or SCRUD_TEST_MYSQL_HOST set name a real server's
-# non-test database; running the checks registers resource types there. They
-# use in-memory SQLite for every alias the settings define.
+# non-test database; running the checks registers resource types there. It
+# uses in-memory SQLite for every alias the settings define.
 IN_MEMORY_DATABASES = """
 from tests.settings import SETTINGS
 
@@ -419,6 +433,13 @@ mine = [
     and str(w.message).startswith({PROCESSOR_PATH!r})
 ]
 assert len(mine) == 1, [str(w.message) for w in caught]
+
+from django.db import connections
+
+for alias in connections:
+    database = connections[alias].settings_dict
+    assert database["ENGINE"] == "django.db.backends.sqlite3", (alias, database)
+    assert database["NAME"] == ":memory:", (alias, database)
 
 from django.apps import apps
 from django.core.checks import run_checks

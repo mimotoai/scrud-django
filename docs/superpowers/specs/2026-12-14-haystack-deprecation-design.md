@@ -98,11 +98,12 @@ Python's default filters hide a `DeprecationWarning` that haystack's code
 raises. The messages live in `scrud_django/search_deprecation.py`, split out
 of `scrud_django.search` so the checks import no haystack. `warn_deprecated`
 takes a `stacklevel` that points the warning at the line that constructs the
-processor or index. The adapter's tests suppress the warning; only `tests/test_search_deprecation.py` expects
-it. The docs also cover the exit steps, including `EXCLUDED_INDEXES` (removing
-the processor alone leaves `update_index` indexing resources, and a copied
-adapter needs it to avoid haystack's duplicate-index `ImproperlyConfigured`),
-and `docs/installation.md`.
+processor or index. The adapter's tests suppress the warning; only
+`tests/test_search_deprecation.py` expects it. The docs also cover the exit
+steps, including `EXCLUDED_INDEXES` (removing the processor alone leaves
+`update_index` indexing resources, and a copied adapter needs it to avoid
+haystack's duplicate-index `ImproperlyConfigured`), and
+`docs/installation.md`.
 
 This also supersedes the Intent lines above ("haystack indexes nothing unless
 an app sets `HAYSTACK_SIGNAL_PROCESSOR`"): haystack builds `ResourceIndex`
