@@ -182,10 +182,10 @@ app's `0003_actionrun_actiondelivery`).
   remove its `warn_deprecated(...)` calls, its `warn_deprecated` function and
   `_WARNED`, its `warnings` import, and its imports of `scrud_django.search`
   and `scrud_django.search_deprecation` (the copied `ResourceIndex.__init__`
-  that then only calls `super().__init__()` can go too), make its `.models` and `.utils` imports
-  absolute (`scrud_django.models`, `scrud_django.utils`), and, until you
-  upgrade, add the `EXCLUDED_INDEXES` entry to each `HAYSTACK_CONNECTIONS`
-  entry. Without it haystack raises `ImproperlyConfigured` ("has more than one
+  that then only calls `super().__init__()` can go too), make its `.models`
+  and `.utils` imports absolute (`scrud_django.models`, `scrud_django.utils`),
+  and, until you upgrade, add the `EXCLUDED_INDEXES` entry to each
+  `HAYSTACK_CONNECTIONS` entry. Without it haystack raises `ImproperlyConfigured` ("has more than one
   'SearchIndex" handling the model) when it first loads its indexes: Django
   starts and `manage.py check` passes, but a save while a signal processor is
   connected fails, as do `update_index` and a query, and `migrate` on any
