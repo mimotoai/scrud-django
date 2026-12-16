@@ -3,6 +3,7 @@ from jsonpath_ng import parse
 
 from .models import Resource
 from .search import warn_deprecated
+from .search_deprecation import INDEX_PATH
 from .utils import http_date_for
 
 
@@ -13,7 +14,7 @@ class ResourceIndex(indexes.SearchIndex, indexes.Indexable):
     etag = indexes.CharField(use_template=False)
 
     def __init__(self):
-        warn_deprecated("scrud_django.search_indexes.ResourceIndex", stacklevel=2)
+        warn_deprecated(INDEX_PATH, stacklevel=2)
         super().__init__()
 
     def get_model(self):

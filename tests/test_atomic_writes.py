@@ -257,8 +257,9 @@ def test_api_writes_read_no_resource_or_type_through_the_read_router(front_end):
 
 @contextmanager
 def recorded_indexing():
-    """The primary keys of the resources search indexing prepares (tests'
-    OnCommitSignalProcessor, on commit)."""
+    """The primary keys of the resources search indexing prepares, on commit.
+    The ``indexed`` fixture connects ``OnCommitSignalProcessor``; without it,
+    ``prepared`` stays empty."""
     from scrud_django.search_indexes import ResourceIndex
 
     prepared = []

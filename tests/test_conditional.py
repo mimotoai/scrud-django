@@ -410,7 +410,9 @@ def test_last_modified_agrees_with_envelope_when_use_tz_is_false(
         assert last_modified_for(resource) == header
         with warnings.catch_warnings():
             warnings.filterwarnings(
-                "ignore", message=r"scrud_django\.search", category=DeprecationWarning
+                "ignore",
+                message=r"^scrud_django\.search(_indexes)?\.\w+ is deprecated",
+                category=DeprecationWarning,
             )
             index = ResourceIndex()
         assert index.prepare(resource)["modified_at"] == header

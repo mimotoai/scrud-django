@@ -626,6 +626,30 @@ def check_write_routing(app_configs, **kwargs):
     ]
 
 
+def check_haystack_adapter(app_configs, **kwargs):
+    """A Warning (``scrud_django.W020``) while ``HAYSTACK_SIGNAL_PROCESSOR``
+    names the deprecated ``scrud_django.search.OnCommitSignalProcessor``: its
+    ``DeprecationWarning`` is hidden by Python's default filters when haystack
+    raises it, so most adopters would never see it. Imports no haystack."""
+    from django.conf import settings
+
+    from scrud_django.search_deprecation import PROCESSOR_PATH, deprecation_message
+
+    if getattr(settings, "HAYSTACK_SIGNAL_PROCESSOR", None) != PROCESSOR_PATH:
+        return []
+    return [
+        checks.Warning(
+            deprecation_message(PROCESSOR_PATH),
+            hint=(
+                "Remove HAYSTACK_SIGNAL_PROCESSOR, or silence this check with "
+                'SILENCED_SYSTEM_CHECKS = ["scrud_django.W020"] until you do. '
+                'See the README section "Search (deprecated)".'
+            ),
+            id="scrud_django.W020",
+        )
+    ]
+
+
 # The isolation level scrud-django's concurrency control is written for: a
 # statement sees what other transactions committed before it started, and
 # nothing they have not committed (READ UNCOMMITTED would let the workflow

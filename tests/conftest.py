@@ -511,9 +511,19 @@ def indexed(monkeypatch):
     monkeypatch.setattr(ResourceIndex, "remove_object", remove_object)
     with warnings.catch_warnings():
         warnings.filterwarnings(
-            "ignore", message=r"scrud_django\.search", category=DeprecationWarning
+            "ignore",
+            message=r"^scrud_django\.search(_indexes)?\.\w+ is deprecated",
+            category=DeprecationWarning,
         )
         processor = OnCommitSignalProcessor(connections, connection_router)
-        connections["default"].get_unified_index().get_index(Resource)
-    yield calls
-    processor.teardown()
+        try:
+            # Built inside the filter: building the unified index constructs
+            # ResourceIndex, which warns.
+            connections["default"].get_unified_index().get_index(Resource)
+        except BaseException:
+            processor.teardown()
+            raise
+    try:
+        yield calls
+    finally:
+        processor.teardown()
