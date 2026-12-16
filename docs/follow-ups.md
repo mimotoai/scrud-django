@@ -4281,10 +4281,12 @@ the process), so that concurrent runs share nothing on disk; or have that
 test ignore the `haystack` logger's records, which say nothing of the
 delete it checks.
 
-Fixed: `tests/settings.py` gives each process an index of its own
-(`WHOOSH_INDEX`, a `tempfile.mkdtemp()` removed at exit), which the suite
-without DRF inherits; `tests/test_search_index_isolation.py` holds one
-process's write lock while another writes its index. The contention also
+Fixed (#71): the test settings configure no signal processor and use
+haystack's `SimpleEngine`, so no test writes an index on disk; the adapter's
+tests connect `OnCommitSignalProcessor` themselves (`tests/conftest.py`'s
+`indexed`). `tests/test_search_index_isolation.py` is gone. Before that, the
+tests gave each process an index of its own (`WHOOSH_INDEX`, a
+`tempfile.mkdtemp()` removed at exit). The contention also
 hung the database suites run in containers sharing one checkout: the child
 pytest of `tests/test_core_urls.py`
 `::test_a_registry_of_its_own_loses_no_api_for_later_tests` waited forever

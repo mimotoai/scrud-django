@@ -22,7 +22,8 @@ uv add "scrud-django[drf]"
 (The `ninja` extra of 0.16 stays as an empty alias, so existing requirement
 files keep working.)
 
-For haystack search support, install the `search` extra:
+The `search` extra (haystack) is deprecated and kept for one more release (see
+[Search (deprecated)](#search-deprecated)). To use it meanwhile, install it:
 
 ```bash
 uv add "scrud-django[search]"
@@ -2657,9 +2658,16 @@ In place of `compute=`, it takes a `viewset_class=`: a subclass of
 the two is needed; a type registered with only a DRF `viewset_class` has no
 UI page and is served on DRF alone.
 
-### Search (optional)
+### Search (deprecated)
 
-With the `search` extra, also add `haystack` to `INSTALLED_APPS` and configure a
+The haystack adapter is deprecated and kept for one release. scrud never
+queries its index, and the index is written after the commit into a store
+outside the database, so a save can wait on its lock and the index can drift.
+Remove `HAYSTACK_SIGNAL_PROCESSOR` unless you query the index yourself. Search
+returns as a database-backed `SearchDocument`, written in the write's
+transaction.
+
+For apps still using it: with the `search` extra, also add `haystack` to `INSTALLED_APPS` and configure a
 connection, for example:
 
 ```python

@@ -23,7 +23,8 @@ the `drf` extra:
 $ uv add "scrud-django[drf]"
 ```
 
-For haystack search support, install the `search` extra:
+The `search` extra (haystack) is deprecated and kept for one more release (see
+the README, "Search (deprecated)"). To use it meanwhile, install it:
 
 ```{sourceCode} console
 $ uv add "scrud-django[search]"

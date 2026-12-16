@@ -149,6 +149,16 @@ app's `0003_actionrun_actiondelivery`).
   (unless `api(..., action_policies=False)`): its services catalog, and any
   list of the types it serves, include it.
 
+### Deprecated
+
+* **The haystack adapter** (`scrud_django.search`, `scrud_django.search_indexes`,
+  the `search` extra) is kept for one more release and then removed. Using it
+  warns (`DeprecationWarning`, once a process). scrud never queries its index:
+  unless you query it yourself, remove `HAYSTACK_SIGNAL_PROCESSOR` (haystack
+  then indexes nothing). Search returns as a database-backed `SearchDocument`
+  written in the write's transaction (#67). scrud's own test run no longer
+  writes a search index (#71).
+
 ## 0.21.0
 
 Requires django-scoped-rbac 0.14.0.
