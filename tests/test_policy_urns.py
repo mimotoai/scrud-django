@@ -8,10 +8,8 @@ import re
 import pytest
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.urls import reverse
 from django.utils.http import quote_etag
 from django.utils.timezone import now
-from rest_framework.test import APIClient
 
 from scrud_django.models import Resource
 from scrud_django.registration import (
@@ -21,6 +19,7 @@ from scrud_django.registration import (
 
 from .factories import UserFactory
 from .front_ends import api_url
+from .steps import PlainClient
 
 TODO = "tests://ToDo"
 WORKFLOW_POLICY = "http://api.openteams.com/json-ld/WorkflowPolicy"
@@ -37,7 +36,8 @@ INVALID = "https://api.openteams.com/http-problem/workflow-policy-invalid"
 
 
 def admin_client():
-    client = APIClient()
+    # The plain test client, so that the ninja half runs without DRF.
+    client = PlainClient()
     client.force_login(UserFactory(is_staff=True, is_superuser=True))
     return client
 
@@ -60,7 +60,7 @@ def put(front_end, stored, body):
 
 
 def created(front_end, **fields):
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     response = post(front_end, **fields)
     assert response.status_code == 201, response.content
@@ -73,7 +73,7 @@ def _pk(response):
 
 @pytest.mark.django_db
 def test_post_without_urn_generates_one(front_end):
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     response = post(front_end)
     assert response.status_code == 201, response.content
@@ -85,7 +85,7 @@ def test_post_without_urn_generates_one(front_end):
 @pytest.mark.django_db
 def test_post_with_urn_keeps_it(front_end):
     urn = "urn:scrud:workflow:checklists:review-and-approve"
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     response = post(front_end, urn=urn)
     assert response.status_code == 201, response.content
@@ -98,7 +98,7 @@ def test_post_with_urn_keeps_it(front_end):
 @pytest.mark.django_db
 def test_duplicate_urn_is_409(front_end):
     urn = "urn:scrud:workflow:checklists:review-and-approve"
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     assert post(front_end, urn=urn).status_code == 201
     response = post(front_end, urn=urn, rbac_context="other")
@@ -112,7 +112,7 @@ def test_a_racing_duplicate_urn_is_409(front_end, monkeypatch):
     from scrud_django.core import workflow
 
     urn = "urn:scrud:workflow:checklists:review-and-approve"
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     assert post(front_end, urn=urn).status_code == 201
     # As if a concurrent write committed after this one's check.
@@ -136,7 +136,7 @@ def test_a_racing_duplicate_urn_is_409(front_end, monkeypatch):
     ],
 )
 def test_malformed_urn_is_400(front_end, urn):
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     response = post(front_end, urn=urn)
     assert response.status_code == 400, response.content
@@ -159,7 +159,7 @@ def test_put_changing_urn_is_400(front_end):
 
 @pytest.mark.django_db
 def test_other_type_urn_is_ordinary_content(front_end):
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     stored = ResourceRegistration.register(
         {"name": "n", "urn": "urn:scrud:workflow:a:b"}, "partner-profiles"
     )
@@ -209,7 +209,7 @@ def test_put_without_urn_keeps_the_stored_one(front_end):
 @pytest.mark.django_db
 def test_a_name_may_hold_colons(front_end):
     urn = "urn:scrud:workflow:checklists:review:and:approve"
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     response = post(front_end, urn=urn)
     assert response.status_code == 201, response.content
@@ -222,7 +222,7 @@ def test_a_name_may_hold_colons(front_end):
 @pytest.mark.django_db
 def test_a_urn_is_at_most_255_characters(front_end):
     prefix = "urn:scrud:workflow:a:"
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     assert post(front_end, urn=prefix + "x" * (255 - len(prefix))).status_code == 201
     response = post(
@@ -234,7 +234,7 @@ def test_a_urn_is_at_most_255_characters(front_end):
 
 @pytest.mark.django_db
 def test_urns_differing_only_by_case_are_two(front_end):
-    reverse("todos-list", urlconf="tests.urls")
+    api_url(front_end, "todos-list")  # the test types' routes, registered
     workflow_policy_resource_type()
     first = post(front_end, urn="urn:scrud:workflow:a:Review")
     second = post(front_end, urn="urn:scrud:workflow:a:review", rbac_context="other")
