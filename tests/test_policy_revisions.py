@@ -624,7 +624,8 @@ def test_create_a_revisioned_policy(front_end, adopted):
 
     policy = created(post_policy(admin(), front_end, body))
 
-    assert policy.content == body
+    # The generated URN is part of the content.
+    assert policy.content == dict(body, urn=policy.urn)
     assert policy.content.get("adopted") is None
 
 
@@ -643,7 +644,7 @@ def test_both_forms_at_once_is_refused(front_end, field, adopted):
     for response in (posted, put):
         assert_refused(response, "adopted", BOTH_FORMS)
     assert stored_content(policy) == dict(
-        PERMISSIVE_POLICY, rbac_context="acme", last_revision=1
+        PERMISSIVE_POLICY, rbac_context="acme", last_revision=1, urn=policy.urn
     )
 
 
@@ -783,7 +784,8 @@ def test_a_legacy_put_repairs_a_stored_policy_of_neither_form(front_end, stored)
     response = put_policy(admin(), front_end, policy, body)
 
     assert response.status_code == 200, response.content
-    assert stored_content(policy) == body
+    # The policy keeps the URN it was created with.
+    assert stored_content(policy) == dict(body, urn=policy.urn)
 
 
 def in_neither_form(*missing):
@@ -831,7 +833,8 @@ def test_a_policy_of_neither_form_takes_no_draft(front_end, stored, under_the_lo
     detail = assert_invalid(response)["detail"]
     assert detail == in_neither_form(*missing)
     after = Resource.objects.get(pk=policy.pk)
-    assert (after.content, after.etag) == (stored, before.etag)
+    assert before.content == dict(stored, urn=before.urn)
+    assert (after.content, after.etag) == (before.content, before.etag)
     assert "last_revision" not in after.content
     assert revisions_of(policy.pk, "default") == []
     # Still the empty policy in effect, refusing every write it governs.
@@ -983,7 +986,10 @@ def test_a_legacy_policy_without_revisions_may_move(front_end):
 
     assert response.status_code == 200, response.content
     assert stored_content(policy) == dict(
-        PERMISSIVE_POLICY, rbac_context="beta", resource_type="tests://Other"
+        PERMISSIVE_POLICY,
+        rbac_context="beta",
+        resource_type="tests://Other",
+        urn=policy.urn,
     )
 
 
@@ -1073,7 +1079,9 @@ def test_converting_a_legacy_policy(front_end):
     )
 
     assert response.status_code == 200, response.content
-    assert stored_content(policy) == dict(REVISIONED, adopted=1, last_revision=1)
+    assert stored_content(policy) == dict(
+        REVISIONED, adopted=1, last_revision=1, urn=policy.urn
+    )
 
 
 @pytest.mark.django_db
@@ -1116,7 +1124,9 @@ def test_last_revision_none_stored(front_end, last_revision, status):
         assert_refused(response, "last_revision", KEEP_LAST_REVISION)
     else:
         assert response.status_code == 200, response.content
-        assert stored_content(policy) == dict(REVISIONED, name="renamed")
+        assert stored_content(policy) == dict(
+            REVISIONED, name="renamed", urn=policy.urn
+        )
 
 
 @pytest.mark.django_db
@@ -1220,12 +1230,12 @@ def test_legacy_policies_are_unchanged(front_end, name):
     body = {key: value for key, value in body.items() if value is not ABSENT}
 
     policy = created(post_policy(client, front_end, body))
-    assert policy.content == body
+    assert policy.content == dict(body, urn=policy.urn)
     changed = dict(body, initial_states={"only": "true"})
     response = put_policy(client, front_end, policy, changed)
 
     assert response.status_code == 200, response.content
-    assert stored_content(policy) == changed
+    assert stored_content(policy) == dict(changed, urn=policy.urn)
     # In effect at once.
     ((context, in_effect),) = workflow_policies_for(TODO, ["acme"])
     assert (context, in_effect.resource.pk) == ("acme", policy.pk)

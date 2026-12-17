@@ -15,6 +15,7 @@ A response is normalized as the design allows, and in no other way:
   hashes its resources' keys, so a list case's setup stores its resources
   with keys of its own, the same in both runs, `note_chosen_key`, which
   `parity` checks);
+- a generated policy URN (`GENERATED_URN`) becomes `GENERATED_URN_MASK`;
 - ``Content-Length`` is that of the body once so replaced.
 
 Everything else (status, every other header, ``Vary`` included, the body's
@@ -70,6 +71,11 @@ HSR = "{hsr}"
 #: The ETag of an answer whose ETag is its body's hash, once checked
 #: (`Case.etag_hashes_the_mount`).
 BODY_ETAG = '"{body-etag}"'
+
+#: The URN a policy is given when created without one (a random UUID, which
+#: differs between the front ends' runs), and the placeholder it becomes.
+GENERATED_URN = re.compile(r"urn:scrud:workflow:uuid:[0-9a-f-]{36}")
+GENERATED_URN_MASK = "urn:scrud:workflow:uuid:{uuid}"
 
 #: The response headers dropped.
 IGNORED_HEADERS = frozenset({"date"})
@@ -425,7 +431,7 @@ def _replacer(mount, keys):
     def replace(text):
         if names:
             text = segment.sub(lambda match: "{" + names[match.group(1)] + "}", text)
-        return text.replace(mount, MOUNT)
+        return GENERATED_URN.sub(GENERATED_URN_MASK, text.replace(mount, MOUNT))
 
     return replace
 

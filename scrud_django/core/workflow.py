@@ -78,9 +78,11 @@ from scrud_django.core.policy_revisions import (
     check_type_and_context_kept,
     validate_revisioned_policy,
 )
+from scrud_django.core.urns import check_policy_urn, is_workflow_urn
 from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
+    ResourceUrnTakenError,
     WorkflowPolicyInvalidError,
     WorkflowTransitionError,
 )
@@ -168,6 +170,19 @@ def check_policy_is_unique(content, pk=None):
             )
 
 
+def check_urn_free(body: Mapping, stored_pk: int | None) -> None:
+    """Refuse (`ResourceUrnTakenError`, 409) a ``WorkflowPolicy`` write
+    `body` whose ``urn`` a resource other than `stored_pk` has."""
+    urn = body.get("urn")
+    if is_workflow_urn(urn) and (
+        Resource.objects.using(write_db())
+        .filter(urn=urn)
+        .exclude(pk=stored_pk)
+        .exists()
+    ):
+        raise ResourceUrnTakenError(f"The URN {urn!r} is taken.")
+
+
 def validate_policy_write(
     body: Mapping, stored_pk: int | None, stored: Mapping | None
 ) -> None:
@@ -177,7 +192,9 @@ def validate_policy_write(
     create; `stored` is required, so that no caller leaves it out of a PUT
     and gets a create's checks, and a stored policy whose content is not an
     object is read as one with no field) whose ``rbac_context`` is present
-    but not a string (a policy is in exactly one context), that sets the
+    but not a string (a policy is in exactly one context), whose ``urn`` is
+    malformed or, on a replacement, changes or drops the policy's
+    (`scrud_django.core.urns.check_policy_urn`), that sets the
     server's ``last_revision``
     (`scrud_django.core.policy_revisions.check_last_revision`), that
     changes the ``resource_type`` or ``rbac_context`` of a policy that is
@@ -195,7 +212,9 @@ def validate_policy_write(
       `scrud_django.core.policy_revisions.validate_revisioned_policy` (its
       revisions read on `write_db`).
 
-    It never changes `body`."""
+    It never changes `body`. A ``urn`` another resource has is refused
+    too (`ResourceUrnTakenError`, 409; the save refuses it again, for a
+    race)."""
     if "rbac_context" in body and not isinstance(body["rbac_context"], str):
         raise WorkflowPolicyInvalidError(
             "A WorkflowPolicy's rbac_context must be a string (one context), "
@@ -207,6 +226,8 @@ def validate_policy_write(
         # Stored past the API as no object (null included): it has none of
         # the fields, the legacy form (`is_revisioned`).
         stored = {}
+    check_policy_urn(body, stored if stored_pk is not None else None)
+    check_urn_free(body, stored_pk)
     check_last_revision(body, stored)
     check_type_and_context_kept(body, stored_pk, stored, write_db())
     if is_revisioned(body):

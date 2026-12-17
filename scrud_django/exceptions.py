@@ -350,6 +350,20 @@ class TypeFamilyInUseError(ScrudException):
         self.title = "Type family in use"
 
 
+class ResourceUrnTakenError(ScrudException):
+    """A write of a resource whose URN another resource has: 409 Conflict,
+    with the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "resource_urn_taken"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/resource-urn-taken"
+        self.title = "Resource URN taken"
+
+
 class WorkflowPolicyInUseError(ScrudException):
     """A delete of a ``WorkflowPolicy`` that still has revisions
     (``WorkflowPolicyRevision`` resources): 409 Conflict, with the reason

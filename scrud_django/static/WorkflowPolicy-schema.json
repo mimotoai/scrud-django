@@ -12,6 +12,10 @@
       "type": "string",
       "description": "RDF Type URI for the Resource Type this workflow applies to."
     },
+    "urn": {
+      "type": "string",
+      "description": "The policy's URN, urn:scrud:workflow:<authority>:<name>. Generated (urn:scrud:workflow:uuid:<uuid4>) when a created policy has none; it cannot be changed or dropped afterwards."
+    },
     "name": {
       "type": "string",
       "description": "The policy's name: required, and not empty, in the revisioned form; optional in the legacy form."
