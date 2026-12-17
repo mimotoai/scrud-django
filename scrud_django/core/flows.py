@@ -56,11 +56,11 @@ def resolve_reference(reference: object, using: str) -> Resource | None:
     )
     if is_workflow_urn(reference):
         return policies.filter(urn=reference).first()
-    if not reference.startswith("/"):
+    if not reference.startswith("/") or reference.startswith("//"):
         return None
     try:
         match = resolve(urlsplit(reference).path)
-    except Resolver404:
+    except (Resolver404, ValueError):
         return None
     key = match.kwargs.get("slug")
     if match.url_name != DETAIL_ROUTE or not _is_key(key):

@@ -95,6 +95,10 @@ def test_unknown_reference_is_none(front_end):
         is None
     )
     assert resolve_reference(None, "default") is None
+    assert resolve_reference("//[x/a/", "default") is None
+    assert (
+        resolve_reference(f"//host/workflow-policies/{policy.pk}/", "default") is None
+    )
     assert resolve_reference(3, "default") is None
     assert resolve_reference("", "default") is None
     # A policy's own pk is no URN.
