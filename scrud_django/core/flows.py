@@ -62,13 +62,18 @@ PREFIX_ENDINGS = ("/", "#")
 
 @dataclass(frozen=True)
 class Flow:
-    """The stored domain policy `pk` (named `urn`) in effect: its adopted
-    `revision` (number), compiled as `policy`."""
+    """The stored domain policy `pk` (named `urn`, never empty: a policy
+    without one is no flow, `flow_of`) in effect: its adopted `revision`
+    (number), compiled as `policy`."""
 
     pk: int
     urn: str
     policy: WorkflowPolicy
     revision: int
+
+    def __post_init__(self):
+        if not isinstance(self.urn, str) or not self.urn:
+            raise ValueError(f"A Flow is named by a URN: got {self.urn!r}.")
 
 
 def resolve_reference(reference: object, using: str) -> Resource | None:
@@ -98,9 +103,14 @@ def resolve_reference(reference: object, using: str) -> Resource | None:
 
 def flow_of(policy: Resource) -> Flow | None:
     """The `Flow` of the stored `policy`: ``None`` unless it is in the
-    domain form with an adopted revision (a type-bound policy, or one with
-    nothing adopted, is no flow)."""
+    domain form with an adopted revision and a URN (a type-bound policy,
+    one with nothing adopted, or one stored past the API without a URN, by
+    which decisions, moves and action triggers name a flow, is no flow:
+    fail closed)."""
     if not is_domain_form(policy.content):
+        return None
+    urn = policy.urn or policy.content.get("urn")
+    if not isinstance(urn, str) or not urn:
         return None
     revision = adopted_revision(
         policy.pk, policy.content, router.db_for_write(Resource)
@@ -109,7 +119,7 @@ def flow_of(policy: Resource) -> Flow | None:
         return None
     return Flow(
         pk=policy.pk,
-        urn=policy.urn or policy.content.get("urn"),
+        urn=urn,
         policy=STORED_POLICY_CACHE.get(policy, revision),
         revision=revision.content["revision"],
     )
@@ -289,9 +299,21 @@ def _policy_of(condition) -> object:
     return None
 
 
+def _names_a_policy(condition) -> bool:
+    """Whether `condition` is a ``scrud_workflow`` one with a ``policy`` key,
+    whatever its value: the operator reads the key's presence
+    (``authz``), so ``"policy": null`` names a policy, which is none."""
+    return (
+        isinstance(condition, Operator)
+        and condition.operator_name == WORKFLOW_OPERATOR
+        and "policy" in condition.configuration
+    )
+
+
 def grant_references(node) -> Iterator[tuple[str | None, str | None, object]]:
     """``(action key, type key, policy)`` for each ``scrud_workflow``
-    condition of the role policy `node` that names a ``policy``, where an
+    condition of the role policy `node` that names a ``policy`` (has the
+    key, ``null`` included: such a grant allows nothing), where an
     evaluation reaches it: on the node (both keys ``None``), on an action
     (type key ``None``) or on an action's type. Nodes deeper than a type are
     never evaluated."""
@@ -305,9 +327,8 @@ def grant_references(node) -> Iterator[tuple[str | None, str | None, object]]:
         )
     for action, type_key, place in places:
         for condition in place.conditions:
-            reference = _policy_of(condition)
-            if reference is not None:
-                yield action, type_key, reference
+            if _names_a_policy(condition):
+                yield action, type_key, condition.configuration["policy"]
 
 
 def _every_reference(node) -> Iterator[object]:

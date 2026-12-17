@@ -2145,7 +2145,7 @@ def check_role_workflow_references(app_configs, databases=None, **kwargs):
     ``migrate``): a Warning (``scrud_django.W023``) for each
     ``scrud_workflow`` grant of a stored role whose ``policy``
     (`scrud_django.core.flows.reference_problem`) is not a workflow URN nor
-    a relative URI, names no ``WorkflowPolicy``, names one not in the
+    a relative URI (``null`` included), names no ``WorkflowPolicy``, names one not in the
     domain form, or one whose domain does not cover the grant's type: the
     grant allows nothing. Role writes are scoped-rbac's, which cannot
     refuse them, so this reports them. Run on the database ``Resource`` is

@@ -18,7 +18,9 @@ resource in no context is checked under the settings default, and only a
 superuser may make its transition, as scoped-rbac's object checks allow. In
 a context where no policy applies that the write keeps or moves the resource
 into, a grant conditioned on ``scrud_workflow`` allows nothing
-(`NoWorkflowPolicyDenied`); one it leaves is not asked (#4). Operators and
+(`NoWorkflowPolicyDenied`); one it leaves is not asked (#4), unless the
+writer's flows apply there (#70): then it is asked as one kept, the
+flows' transitions being the leaving ones. Operators and
 the `narrow` checks read the body as sent, a ``dict``; a CEL condition reads
 it with the context checked as its ``rbac_context`` (`condition_resource`).
 
@@ -91,7 +93,7 @@ from scrud_django.core.decisions import (
     states_entered_by,
 )
 from scrud_django.core.facts import the_writes_checks
-from scrud_django.core.flows import requester_flows
+from scrud_django.core.flows import may_name_flows, requester_flows
 from scrud_django.core.policy_revisions import (
     check_last_revision,
     check_type_and_context_kept,
@@ -560,9 +562,12 @@ def workflow_check(
     # Without a policy only the contexts the write keeps or puts the resource
     # in are asked: leaving one asks nothing there (#4), as a writer with no
     # grant there may leave it, so a grant conditioned on scrud_workflow
-    # there must not refuse the move.
+    # there must not refuse the move. Unless the writer's flows apply there
+    # (#70): leaving is then a transition under them (`_flows_by_context`),
+    # asked as any other, so a plain grant there allows it, and a flow
+    # grant only if it lists the leaving transition.
     for c, policy in policies:
-        if policy is None and c in contexts_after:
+        if policy is None and (c in contexts_after or flows_in(c).pairs):
             with checking_flows(flows_in(c).names()):
                 authorize_without_policy(
                     request, type_iri, c, proposed, narrow, tried=flows_in(c).pairs
@@ -647,13 +652,14 @@ def _flows_by_context(
     each named context of a write, with the write's transition under each
     (`context_transition`; ``None`` for a workflow error), entering and
     leaving the context as the type-bound transition there does. A
-    superuser has none."""
+    superuser has none; nor has a writer whose policy names no flow on the
+    type there (`may_name_flows`, told from the merged policy the write's
+    other checks build), whose grants are then not read again."""
     named = [c for c in contexts if isinstance(c, str)]
-    if not named:
+    action = access.action_iri_for(request.method)
+    if not named or not may_name_flows(request, type_iri, named, action=action):
         return {}
-    found = requester_flows(
-        request, type_iri, named, action=access.action_iri_for(request.method)
-    )
+    found = requester_flows(request, type_iri, named, action=action)
     by_context = {}
     for c in named:
         entering = is_entering(c, prior=prior, contexts_before=contexts_before)

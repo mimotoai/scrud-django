@@ -330,6 +330,33 @@ def test_w023_reports_bad_references(front_end):
 
 
 @pytest.mark.django_db
+def test_w023_reports_a_null_policy(front_end):
+    """Final review Minor 1 (Ruling F-b): ``"policy": null`` names a policy
+    (the key is there), so the grant allows nothing, and W023 says so."""
+    api_url(front_end, "todos-list")
+    a_domain_policy()
+    nulled = a_role(flow_grant(policy=None))
+    (warning,) = w023()
+    assert f"Role {nulled.pk} " in warning.msg
+    assert "None" in warning.msg
+    assert "not a workflow URN" in warning.msg
+    # A grant without the key names no policy: nothing to report.
+    a_role(
+        {
+            PUT: {
+                TYPE: {
+                    "condition": {
+                        "operator": "scrud_workflow",
+                        "authorized_transitions": ["finish"],
+                    }
+                }
+            }
+        }
+    )
+    assert len(w023()) == 1
+
+
+@pytest.mark.django_db
 def test_w023_is_registered():
     from django.core import checks
 

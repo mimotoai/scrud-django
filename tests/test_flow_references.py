@@ -5,6 +5,7 @@ the flow of a domain policy with an adopted revision."""
 import pytest
 
 from scrud_django.core.flows import Flow, covers, flow_of, resolve_reference
+from scrud_django.models import Resource
 from scrud_django.registration import (
     ResourceRegistration,
     workflow_policy_resource_type,
@@ -127,6 +128,23 @@ def test_flow_of_type_bound_policy_is_none(front_end):
 @pytest.mark.django_db
 def test_flow_of_unadopted_is_none():
     assert flow_of(a_domain_policy(adopt=False)) is None
+
+
+@pytest.mark.django_db
+def test_flow_of_a_domain_policy_without_urn_is_none():
+    """Final review Minor 2 (Ruling F-c): a domain policy stored past the API
+    without a URN is no flow (fail closed): a flow is named by its URN in
+    decisions, moves and action triggers."""
+    assert flow_of(a_domain_policy(urn=None)) is None
+    unnamed = a_domain_policy(urn="urn:scrud:workflow:checklists:other")
+    content = dict(unnamed.content)
+    del content["urn"]
+    Resource.objects.filter(pk=unnamed.pk).update(content=content, urn=None)
+    assert flow_of(Resource.objects.get(pk=unnamed.pk)) is None
+    flow = flow_of(a_domain_policy(urn="urn:scrud:workflow:checklists:named"))
+    for urn in (None, ""):
+        with pytest.raises(ValueError):
+            Flow(pk=flow.pk, urn=urn, policy=flow.policy, revision=flow.revision)
 
 
 @pytest.mark.django_db

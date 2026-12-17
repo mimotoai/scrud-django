@@ -46,6 +46,7 @@ from .test_flow_writes import (
     an_instance,
     assert_put,
     flow_grant,
+    leave_acme_for_beta,
     plain_put,
 )
 
@@ -558,3 +559,28 @@ def test_w018_is_silent_where_a_role_names_a_covering_flow(front_end):
     assert str(stored.pk) in found.msg
     user_with((flow_grant(["submit"]), "acme"))
     assert w018() == []
+
+
+@pytest.mark.django_db
+def test_leaving_a_flows_only_context_fires_only_when_allowed(front_end):
+    """Final review Important 1 (Ruling F-a): a write leaving a context where
+    only the writer's flows apply, refused there for want of a grant of
+    the leaving transition, runs no action for it; allowed, it does."""
+    a_flow()
+    action_policy("acme", {"on": {"transition": "approve"}})
+    in_beta = (plain_put(), "beta")
+    submit_only = user_with((flow_grant(["submit"]), "acme"), in_beta)
+    leave_acme_for_beta(front_end, submit_only, 403)
+    assert runs() == []
+    assert last_event().action == "CREATE"
+
+    approver = user_with((flow_grant(["approve"]), "acme"), in_beta)
+    leave_acme_for_beta(front_end, approver, 200)
+    (run,) = runs()
+    assert run.trigger == flow_trigger(
+        approver,
+        state=None,
+        transition="approve",
+        prior_state="awaiting_approval",
+        leaving=True,
+    )

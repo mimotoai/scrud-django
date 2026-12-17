@@ -11,7 +11,10 @@ import pickle
 
 import pytest
 from django.contrib.auth.models import User
+from django.db import connection
 from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
+from scoped_rbac.models import RoleAssignment
 
 from scrud_django.core import authz
 from scrud_django.core.decisions import (
@@ -644,3 +647,148 @@ def test_same_transitions_reads_the_type_bound_decisions_only():
     )
     assert same_transitions(decision(flows_only), decision())
     assert same_transitions(decision(), decision(flows_only))
+
+
+def leave_acme_for_beta(front_end, user, status):
+    """`user`'s PUT approving a note awaiting approval in ``acme`` and moving
+    it to ``beta``: the write leaves ``acme`` by review's ``approve``."""
+    resource = an_instance(front_end, "a", "acme", step="awaiting_approval")
+    response = put(front_end, user, resource, step="approved", rbac_context="beta")
+    assert response.status_code == status, response.content
+    stored = Resource.objects.get(pk=resource.pk).content
+    if status == 200:
+        assert (stored["step"], stored["rbac_context"]) == ("approved", "beta")
+    else:
+        assert (stored["step"], stored["rbac_context"]) == (
+            "awaiting_approval",
+            "acme",
+        )
+    return response
+
+
+APPROVE_LEAVING = FlowTransition(
+    urn=URN,
+    revision=1,
+    transition=TransitionData("approved", "awaiting_approval", "approve", leaving=True),
+    entered=frozenset(),
+)
+
+
+@pytest.mark.django_db
+def test_leaving_a_flows_only_context_is_governed_by_the_flow(front_end, decisions):
+    """Final review Important 1 (Ruling F-a): a write leaving a context where
+    only the writer's flows apply asks their grants there for the leaving
+    transition, as a type-bound policy's would be."""
+    a_flow()
+    in_beta = (plain_put(), "beta")
+
+    # A flow grant there not listing the leaving transition refuses it, and
+    # nothing is decided, so no flow transition is recorded.
+    submit_only = user_with((flow_grant(["submit"]), "acme"), in_beta)
+    leave_acme_for_beta(front_end, submit_only, 403)
+    assert [d for d in decisions if d.checked and d.type_iri == NOTE] == []
+
+    # One listing it allows it, recorded as leaving acme.
+    approver = user_with((flow_grant(["approve"]), "acme"), in_beta)
+    leave_acme_for_beta(front_end, approver, 200)
+    entry = decisions[-1].get("acme")
+    assert (entry.policy, entry.leaving, entry.flows) == (
+        None,
+        True,
+        (APPROVE_LEAVING,),
+    )
+
+    # A plain grant there allows it, whatever the flow grant lists.
+    plain = user_with((flow_grant(["submit"]), "acme"), (plain_put(), "acme"), in_beta)
+    leave_acme_for_beta(front_end, plain, 200)
+    assert decisions[-1].get("acme").flows == (APPROVE_LEAVING,)
+
+    # Without a PUT grant there (no flow there either), the object check
+    # decides, as before (#4).
+    reader_there = user_with(({"http.GET": [NOTE]}, "acme"), in_beta)
+    leave_acme_for_beta(front_end, reader_there, 403)
+
+
+def role_assignment_queries(queries):
+    table = RoleAssignment._meta.db_table
+    return [q["sql"] for q in queries if table in q["sql"]]
+
+
+@pytest.mark.django_db
+def test_write_without_flows_reads_no_grants_again(front_end):
+    """Final review Important 2: a writer whose policy names no flow on the
+    type (`flows.may_name_flows`, told from the merged policy the write's
+    checks build anyway) is not read again for flows: a PUT under a
+    type-bound ``scrud_workflow`` grant reads the role assignments as often
+    as a GET of the same resource, once. (A plain grant still reads them
+    again: merging may have dropped a flow beside it, follow-up
+    ``flow-gathering-cost``.)"""
+    a_type_bound_policy(NOTE, "delta")
+    type_bound = {
+        "condition": {
+            "operator": "scrud_workflow",
+            "authorized_transitions": ["submit"],
+        }
+    }
+    user = user_with(({"http.GET": [NOTE], "http.PUT": {NOTE: type_bound}}, "delta"))
+    resource = an_instance(front_end, "a", "delta")
+    client = Client()
+    client.force_login(user)
+    url = api_url(front_end, "workflow-notes-detail", args=[resource.pk])
+    with CaptureQueriesContext(connection) as reading:
+        response = client.get(url, HTTP_ACCEPT="application/json")
+    assert response.status_code == 200, response.content
+    with CaptureQueriesContext(connection) as writing:
+        response = put(front_end, user, resource, step="awaiting_approval")
+    assert response.status_code == 200, response.content
+    read = role_assignment_queries(reading.captured_queries)
+    written = role_assignment_queries(writing.captured_queries)
+    assert len(read) == 1, read
+    assert len(written) == len(read), written
+
+
+@pytest.mark.django_db
+def test_a_flow_without_urn_allows_nothing(front_end, decisions):
+    """Final review Minor 2 (Ruling F-c): a domain policy stored past the
+    API without a URN is no flow: a grant naming it by its route allows
+    nothing, and records nothing."""
+    unnamed = [
+        a_flow(urn=None),
+        a_flow(urn=None, states=QUICK),
+    ]
+    for policy in unnamed:
+        assert Resource.objects.get(pk=policy.pk).urn is None
+    references = [
+        api_url(front_end, "workflow-policies-detail", args=[policy.pk])
+        for policy in unnamed
+    ]
+    one = user_with((flow_grant(["*"], references[0]), "acme"))
+    resource = an_instance(front_end, "a", "acme")
+    assert_put(front_end, one, resource, 403, step="awaiting_approval")
+    both = user_with(
+        (flow_grant(["*"], references[0]), "acme"),
+        (flow_grant(["*"], references[1]), "acme"),
+        (plain_put(), "acme"),
+    )
+    assert_put(front_end, both, resource, 200, step="awaiting_approval")
+    assert decisions[-1].get("acme") is None
+
+
+@pytest.mark.django_db
+def test_flow_grant_alone_beside_a_type_bound_policy(front_end, decisions):
+    """Final review Minor 5: where a type-bound policy applies and the write
+    is a valid transition under it, a flow grant alone allows the write
+    when it lists the write's transition under the flow, and only then."""
+    a_flow()
+    a_type_bound_policy(NOTE, "delta")
+    submitter = user_with((flow_grant(["submit"]), "delta"))
+    resource = an_instance(front_end, "a", "delta")
+    assert_put(front_end, submitter, resource, 200, step="awaiting_approval")
+    entry = decisions[-1].get("delta")
+    assert entry.transition.transition == "submit"
+    assert [(f.urn, f.transition.transition) for f in entry.flows] == [(URN, "submit")]
+
+    approver = user_with((flow_grant(["approve"]), "delta"))
+    resource = an_instance(front_end, "a", "delta")
+    response = assert_put(front_end, approver, resource, 400, step="awaiting_approval")
+    assert response.json()["type"] == WORKFLOW_ERROR
