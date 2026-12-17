@@ -1065,6 +1065,12 @@ class StoredPolicyReference:
             return None
         return self.revision.content.get("revision")
 
+    @property
+    def urn(self) -> str | None:
+        """The policy's URN (``Resource.urn``), or ``None`` (a policy stored
+        before URNs, or a resource without one)."""
+        return getattr(self.resource, "urn", None)
+
     def url(self, request=None):
         """The policy's detail URL (absolute given a `request`), on the API
         serving `request`, as `core.urls.type_reverse` links: within the
