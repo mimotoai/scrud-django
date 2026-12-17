@@ -2318,8 +2318,9 @@ such POSTs with the same `If-Match` give one 201 and one 412.
 A write is checked in the contexts the resource ends up in, every one of
 them, and (by the object check of a PUT or DELETE) in any one context it is
 stored in. Removing a resource from a context, by a PUT whose `rbac_context`
-leaves it out, needs no grant in that context unless a workflow policy applies
-there (so a grant there conditioned on `scrud_workflow` does not refuse it
+leaves it out, needs no grant in that context unless a workflow policy, or
+one of the writer's workflow flows, applies there (so a grant there
+conditioned on `scrud_workflow` without `policy` does not refuse it
 either), as a DELETE allowed in one context deletes the resource from all of
 them.
 
@@ -3213,8 +3214,8 @@ or mount (`/api/v1/workflow-policies/12/`; only the route's key is used):
   and the requester need not be able to read it. Role writes are
   scoped-rbac's, which cannot refuse a bad `policy`; `manage.py check
   --database default` warns of each (`scrud_django.W023`: not a URN nor a
-  relative URI, naming no policy, a type-bound one, or one whose domain does
-  not cover the type), and the grant fails closed.
+  relative URI, `null` included, naming no policy, a type-bound one, or one
+  whose domain does not cover the type), and the grant fails closed.
 - A grant without `policy` means what it always meant: transitions of the
   type-bound policy (stored, or the settings default) of the type in the
   context.
@@ -3240,6 +3241,14 @@ flow transition. In each context of a write:
    `policy` (under step 1), or one naming a flow (under step 2). In a
    context with no type-bound policy, a `scrud_workflow` grant without
    `policy` still allows nothing (403).
+
+A write that removes the content from a context (a PUT whose
+`rbac_context` leaves it out) makes its transition there from the stored
+content, under the type-bound policy or the writer's flows alike. Where
+neither applies there it needs no grant there, as before; where only the
+writer's flows do, it is asked there like any other write: a plain grant
+there allows it, and a flow grant only if it lists that transition (a
+writer holding a flow grant there that does not is refused, 403).
 
 So **a plain grant is not restricted by any flow**: a role allowed to PUT a
 type in a context with no workflow condition may put the content in any
@@ -3387,7 +3396,10 @@ PUT changing the domain of a flow adopting a revision, log the same at
 WARNING on the `scrud_django.workflow` logger. It is never a refusal: such
 content is in none of those states. `scrud_django.W018` (an action policy
 that never fires) is not said for a context where a role assigned there (or
-in `"*"`), or a settings default, names a flow covering the type.
+in `"*"`), or a settings default, names a flow covering the type. That is as
+loose as an adoption's scope: the role's grant naming the flow may be on
+another type, so a policy whose rules no grant there can trigger may go
+unreported (follow-up `flow-adoption-scope`).
 
 **Administering a shared flow.** Creating, adopting and deleting a flow
 need `http.POST`, `http.PUT` and `http.DELETE` on `WorkflowPolicy`, and

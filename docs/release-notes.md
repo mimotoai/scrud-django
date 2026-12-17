@@ -39,6 +39,18 @@ and gives every stored `WorkflowPolicy` a generated URN, and, where the
 outbox app is installed, `scrud_django_outbox.0004_outboxevent_flow_transitions`
 adds `OutboxEvent.flow_transitions`. See the README, "Workflow flows shared
 through roles", and "Breaking changes" for `ContextDecision.policy`.
+Before running it:
+
+* it gives every stored `WorkflowPolicy` a new `etag` and `modified_at`
+  (it writes the URN into each policy's content), so a client's cached
+  `If-Match` for a policy gets a 412 after the upgrade: read the policy
+  again before writing it;
+* it adds the column with a `UNIQUE` constraint to the resource table,
+  every resource's: on PostgreSQL the `ALTER TABLE` builds the unique
+  index under an `ACCESS EXCLUSIVE` lock on the table (and a second,
+  `varchar_pattern_ops` index after it, under a lock that blocks writes);
+  on MySQL and MariaDB the `ADD COLUMN ... UNIQUE` may rebuild the table.
+  On a large resource table, plan a maintenance window.
 
 ### Added
 
@@ -173,8 +185,9 @@ through roles", and "Breaking changes" for `ContextDecision.policy`.
   its domain does not define (also logged at WARNING on
   `scrud_django.workflow` when an adoption, or a PUT changing the domain,
   causes it). **`scrud_django.W023`**, a database Warning: a stored role's
-  `scrud_workflow` grant whose `policy` is malformed, names no policy, a
-  type-bound one, or one whose domain does not cover the grant's type.
+  `scrud_workflow` grant whose `policy` is malformed (`null` included: it
+  allows nothing), names no policy, a type-bound one, or one whose domain
+  does not cover the grant's type.
 
 ### Breaking changes
 
