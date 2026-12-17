@@ -282,6 +282,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
         WORKFLOW_POLICY_REVISION_TYPE_URI,
         WORKFLOW_POLICY_TYPE_URI,
         WorkflowPolicy,
+        is_domain_form,
         is_revisioned,
         state_fields_of,
     )
@@ -336,6 +337,23 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
         listed = []
         for policy in stored:
             content = policy.content if isinstance(policy.content, dict) else {}
+            if is_domain_form(content):
+                # A domain policy (#70) has a domain, no resource_type, and
+                # no uniqueness by type and context: only the checks that
+                # need neither apply (E021 and W001).
+                if policy.pk in missing_adopted:
+                    found.append(
+                        checks.Error(
+                            f"WorkflowPolicy pk {policy.pk} (a domain policy) "
+                            f"adopts revision {content.get('adopted')!r}, "
+                            "which it does not have.",
+                            hint=("PUT it adopting one of its revisions (or null)."),
+                            id="scrud_django.E021",
+                        )
+                    )
+                if isinstance(content.get("rbac_context"), (list, tuple)):
+                    listed.append(policy)
+                continue
             type_uri = content.get("resource_type")
             if not isinstance(type_uri, str):
                 found.append(

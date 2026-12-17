@@ -172,3 +172,27 @@ def test_a_put_keeps_the_domain_form_valid(front_end):
     assert_invalid(response, "nope://x")
     response = put(front_end, policy, dict(policy.content, domain=[TODO]), client)
     assert response.status_code == 200, response.content
+
+
+@pytest.mark.django_db
+def test_system_checks_accept_a_stored_domain_policy(front_end):
+    from scrud_django import checks as scrud_checks
+
+    client = admin()
+    first = created(post(front_end, domain_body(), client))
+    created(
+        post(
+            front_end,
+            domain_body(urn="urn:scrud:workflow:checklists:other", name="Other"),
+            client,
+        )
+    )
+    assert (
+        scrud_checks.check_stored_workflow_policies(None, databases=["default"]) == []
+    )
+
+    # A domain policy adopting a revision it lacks is still E021.
+    Resource.objects.filter(pk=first.pk).update(content=dict(first.content, adopted=3))
+    found = scrud_checks.check_stored_workflow_policies(None, databases=["default"])
+    assert [m.id for m in found] == ["scrud_django.E021"]
+    assert str(first.pk) in found[0].msg
