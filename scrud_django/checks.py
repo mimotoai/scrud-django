@@ -2138,3 +2138,69 @@ def check_reserved_fact_names(app_configs, **kwargs):
                 )
             )
     return found
+
+
+def check_role_workflow_references(app_configs, databases=None, **kwargs):
+    """A database check (``manage.py check --database <alias>``, and
+    ``migrate``): a Warning (``scrud_django.W023``) for each
+    ``scrud_workflow`` grant of a stored role whose ``policy``
+    (`scrud_django.core.flows.reference_problem`) is not a workflow URN nor
+    a relative URI, names no ``WorkflowPolicy``, names one not in the
+    domain form, or one whose domain does not cover the grant's type: the
+    grant allows nothing. Role writes are scoped-rbac's, which cannot
+    refuse them, so this reports them. Run on the database ``Resource`` is
+    written to (``router.db_for_write``), if it is among `databases`,
+    migrated and holds the tables (`not_checked`); the roles are read where
+    scoped-rbac reads them. A role whose definition fails scoped-rbac's
+    check grants nothing and is not reported. A database error is reported
+    (`could_not_run`, ``scrud_django.W007``)."""
+    from django.db import router
+    from scoped_rbac.definitions import checked_policy
+    from scoped_rbac.models import Role
+
+    from scrud_django.core.flows import (
+        WORKFLOW_OPERATOR,
+        grant_references,
+        reference_problem,
+    )
+    from scrud_django.models import Resource
+
+    alias = router.db_for_write(Resource)
+    if alias not in (databases or ()) or not_checked(alias):
+        return []
+    found = []
+    try:
+        roles = list(
+            Role.objects.filter(definition__icontains=WORKFLOW_OPERATOR).order_by("pk")
+        )
+        for role in roles:
+            try:
+                node = checked_policy(role.definition)
+            except Exception:  # noqa: BLE001 (scoped-rbac's configuration to report)
+                continue
+            if node is None:
+                continue
+            for action, type_key, reference in grant_references(node):
+                problem = reference_problem(reference, type_key, alias)
+                if problem is None:
+                    continue
+                where = " ".join(
+                    repr(key) for key in (action, type_key) if key is not None
+                )
+                found.append(
+                    checks.Warning(
+                        f"Role {role.pk} has a scrud_workflow grant"
+                        f"{' on ' + where if where else ''} whose policy "
+                        f"{reference!r} {problem}: the grant allows nothing.",
+                        hint=(
+                            "Name a domain-form WorkflowPolicy whose domain covers "
+                            "the type, by its URN or a relative URI of its route, "
+                            "or remove the grant."
+                        ),
+                        obj=f"rbac.Role {role.pk}",
+                        id="scrud_django.W023",
+                    )
+                )
+    except DatabaseError as error:
+        return [could_not_run("scrud_django.W023", alias, error_text(error))]
+    return found

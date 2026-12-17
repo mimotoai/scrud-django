@@ -366,8 +366,9 @@ class ResourceUrnTakenError(ScrudException):
 
 class WorkflowPolicyInUseError(ScrudException):
     """A delete of a ``WorkflowPolicy`` that still has revisions
-    (``WorkflowPolicyRevision`` resources): 409 Conflict, with the reason
-    (how many) as ``detail``."""
+    (``WorkflowPolicyRevision`` resources), or of a domain-form one that
+    stored roles' grants name: 409 Conflict, with the reason (how many
+    revisions, or the roles' pks) as ``detail``."""
 
     status_code = 409
     default_detail = "Conflict"

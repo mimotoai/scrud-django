@@ -379,7 +379,11 @@ def check_last_revision(body: Mapping, stored: Mapping | None) -> None:
 
 def refuse_delete(instance: Resource, using: str) -> None:
     """Refuse the delete of `instance`, read with its row locked under the
-    ``WorkflowPolicy`` type lock on database `using`: a ``WorkflowPolicy``
+    ``WorkflowPolicy`` type lock on database `using`: a domain-form
+    ``WorkflowPolicy`` a stored role's ``scrud_workflow`` grant names
+    (`scrud_django.core.flows.roles_naming`; `WorkflowPolicyInUseError`,
+    naming the roles' pks: change them first; role writes are scoped-rbac's
+    and take no lock of ours), a ``WorkflowPolicy``
     with revisions (`revisions_of`; `WorkflowPolicyInUseError`, naming how
     many: delete them first), and the ``WorkflowPolicyRevision`` its policy
     adopts (`adopted_revision`, the rule the policy lookup applies;
@@ -390,6 +394,16 @@ def refuse_delete(instance: Resource, using: str) -> None:
     ``scrud_django.core.writes.destroy`` once the delete is authorized."""
     type_uri = instance.resource_type.type_uri
     if type_uri == WORKFLOW_POLICY_TYPE_URI:
+        if isinstance(instance.content, Mapping) and is_domain_form(instance.content):
+            # Imported here: `flows` imports this module.
+            from scrud_django.core.flows import roles_naming
+
+            roles = [role.pk for role in roles_naming(instance)]
+            if roles:
+                raise WorkflowPolicyInUseError(
+                    "This WorkflowPolicy is named by the scrud_workflow grants "
+                    f"of roles {roles}; change those roles before deleting it."
+                )
         count = len(revisions_of(instance.pk, using))
         if count:
             revisions = "revision" if count == 1 else "revisions"
