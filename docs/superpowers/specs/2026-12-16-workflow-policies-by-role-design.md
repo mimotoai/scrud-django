@@ -144,29 +144,29 @@ workflow.
 
 ### 1. A URN on resources
 
-- `Resource` gains `urn`: a nullable `CharField`, unique (a real unique
-  index; several `NULL`s allowed on every supported database), immutable
-  once set. *(my call: a column rather than a content field, for the unique
-  index and a one-query lookup from a grant.)*
+- **As planned (2026-12-16, amending the approved text):** the URN is a
+  field of the policy's content, `urn`, **mirrored** by `Resource.save()`
+  into a nullable, unique `Resource.urn` column (as `rbac_context` is
+  mirrored into `ResourceContext` rows), which gives the unique index and
+  the one-query lookup. It is therefore content: write conditions see it,
+  as they see `rbac_context`. Only `WorkflowPolicy` content is mirrored;
+  another type's `urn` property stays ordinary content and is neither
+  refused nor mirrored (refusing it would break apps whose schemas have a
+  `urn` property). `QuerySet.update()` and bulk writes bypass the mirror,
+  as they bypass `ResourceContext`.
 - Syntax for a workflow policy: `urn:scrud:workflow:<authority>:<name>`.
   The prefix `urn:scrud:workflow:` is compared exactly (lowercase);
   `<authority>` contains no `:` and is chosen freely **(owner,
   provisional)**; `<name>` is the rest. Both are non-empty and use only
   RFC 8141 NSS characters *(the exact character rule is left to the
   builder)*.
-- On POST a client may supply it (body field `urn`); without one scrud
-  generates `urn:scrud:workflow:uuid:<uuid4>`. A duplicate is refused (409);
-  a malformed one, or one with another kind, 400; a PUT that changes it, 400.
-  Representations include it.
-- Only `WorkflowPolicy` resources get or accept one now. Other types' bodies
-  with `urn` are refused (400) *(my call: so nothing depends on it before
-  its rules for other kinds exist)*.
+- On POST a client may supply it; without one scrud generates
+  `urn:scrud:workflow:uuid:<uuid4>` into the content. A duplicate is
+  refused (409); a malformed one, or one with another kind, 400; a PUT that
+  changes or drops it, 400.
 - The migration adds the column and gives every stored `WorkflowPolicy` a
-  generated URN. *(my call: every policy, so any of them can be named by a
-  grant.)*
-- **The URN is not content.** It is not part of the ETag's content check, a
-  `TypeDefinition` schema, or a write condition's `stored`/`proposed`
-  *(builder decides how it travels in the body, but these must hold)*.
+  generated URN, in content and column. *(my call: every policy, so any of
+  them can be named by a grant.)*
 
 ### 2. A third form of `WorkflowPolicy`: the domain form
 
@@ -196,9 +196,10 @@ workflow.
   mix and the warning below are my calls, unchallenged by the owner.)**
 - **Property check, a warning**: a type in the domain whose schema lacks a
   top-level property the adopted revision's state rules read gets a warning:
-  a system check (`scrud_django.W0xx`) and a `warnings` entry in the
-  response of the write that caused it (the policy write, a type or family
-  write, a revision adoption). Never a refusal. *(my call)* Which
+  a system check (`scrud_django.W022`) and a logged warning when a
+  policy write or an adoption causes it. Never a refusal. *(As planned:
+  scrud has no way to carry warnings in a response, so the approved
+  "`warnings` entry in the response" is dropped.)* *(my call)* Which
   properties a rule reads is taken from the compiled conditions where it can
   be (JSON-logic paths, CEL field selections on the content); a rule whose
   reads can't be determined is skipped, not warned *(builder decides the
