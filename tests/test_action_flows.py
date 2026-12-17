@@ -538,3 +538,23 @@ def test_flow_run_state_left_when_adopted_revision_moves_on(front_end):
     run.refresh_from_db()
     assert (run.status, run.reason) == ("skipped", STATE_LEFT)
     assert delivered() == []
+
+
+@pytest.mark.django_db
+def test_w018_is_silent_where_a_role_names_a_covering_flow(front_end):
+    """An action policy for notes in a context no type-bound policy governs
+    fires for a flow's transitions there: ``scrud_django.W018`` warns only
+    while no role assigned there names a flow covering the type."""
+    from scrud_django.outbox.checks import check_stored_action_policies
+
+    a_flow()
+    stored = action_policy("acme", {"on": {"enter": "awaiting_approval"}})
+
+    def w018():
+        found = check_stored_action_policies(None, databases=["default"])
+        return [f for f in found if f.id == "scrud_django.W018"]
+
+    (found,) = w018()
+    assert str(stored.pk) in found.msg
+    user_with((flow_grant(["submit"]), "acme"))
+    assert w018() == []

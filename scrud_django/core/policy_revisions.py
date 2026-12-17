@@ -235,8 +235,9 @@ def validate_domain_policy(
     (``scrud_django.workflow.is_domain_form``, #70) unless it has no
     ``resource_type`` (its ``domain`` names its types) and no state fields,
     its ``domain`` is a non-empty list of distinct strings each a type IRI
-    registered on database `using` (``ResourceType``) or the prefix of a
-    type family (stored or declared in code), and it passes the revisioned
+    registered on database `using` (``ResourceType``), claimed by code or
+    governing an app's own model, or the prefix of a type family (stored or
+    declared in code), and it passes the revisioned
     form's own checks (name, no ``restrict_update``, ``adopted``). It does not
     check that ``rbac_context`` is kept (`check_type_and_context_kept`).
     `stored` is unused (kept so the checks share a signature). It never
@@ -277,12 +278,14 @@ def validate_domain_policy(
 
 def _is_domain_entry(entry: str, using: str) -> bool:
     """Whether `entry` is a type IRI registered (a ``ResourceType`` row on the
-    type database, or claimed by code) or a type family's prefix, stored or
-    declared in code."""
+    type database, claimed by code, or the IRI an app's own model is
+    governed under, ``scrud_django.core.transitions.govern``) or a type
+    family's prefix, stored or declared in code."""
     from scrud_django.core import families
+    from scrud_django.core.transitions import governed_models
     from scrud_django.registration import claimed_iris
 
-    if entry in claimed_iris():
+    if entry in claimed_iris() or governed_models(entry):
         return True
     if (
         ResourceType.objects.using(families._types_db(using))

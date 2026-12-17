@@ -2204,3 +2204,79 @@ def check_role_workflow_references(app_configs, databases=None, **kwargs):
     except DatabaseError as error:
         return [could_not_run("scrud_django.W023", alias, error_text(error))]
     return found
+
+
+def check_domain_policy_properties(app_configs, databases=None, **kwargs):
+    """A database check (``manage.py check --database <alias>``, and
+    ``migrate``): a Warning (``scrud_django.W022``) for each state condition
+    of the adopted revision of a stored domain-form ``WorkflowPolicy`` (#70)
+    that reads a top-level property which the JSON Schema of a type in the
+    policy's domain now (``scrud_django.core.adoption.domain_types``) does
+    not define (`scrud_django.core.adoption.missing_properties`; as
+    ``scrud_django.W005`` judges a settings default's, ``rbac_context``
+    always allowed): content of that type never meets the condition. A
+    domain names the types whose properties its states read, so this is a
+    warning, never a refusal. Nothing is said for a policy adopting nothing
+    or a revision it lacks (``scrud_django.E021``), a revision whose states
+    do not compile (``scrud_django.E005``), nor for a type whose schema is
+    not stored or may allow other properties (`schema_properties`). Run on
+    the database ``Resource`` is written to (``router.db_for_write``), if
+    it is among `databases`, migrated and holds the tables (`not_checked`).
+    A database error is reported (`could_not_run`, ``scrud_django.W007``)."""
+    from collections.abc import Mapping
+
+    from django.db import router
+
+    from scrud_django.core.adoption import domain_types, missing_properties
+    from scrud_django.core.policy_revisions import adopted_revision
+    from scrud_django.models import Resource
+    from scrud_django.workflow import (
+        WORKFLOW_POLICY_TYPE_URI,
+        is_domain_form,
+        state_fields_of,
+    )
+
+    alias = router.db_for_write(Resource)
+    if alias not in (databases or ()) or not_checked(alias):
+        return []
+    found = []
+    try:
+        policies = (
+            Resource.objects.using(alias)
+            .filter(resource_type__type_uri=WORKFLOW_POLICY_TYPE_URI)
+            .filter(content__has_key="domain")
+            .order_by("pk")
+        )
+        for policy in policies:
+            content = policy.content
+            if not is_domain_form(content) or content.get("adopted") is None:
+                continue
+            revision = adopted_revision(policy.pk, content, alias)
+            if revision is None or not isinstance(revision.content, Mapping):
+                continue
+            number = revision.content.get("revision")
+            urn = policy.urn or content.get("urn")
+            states = state_fields_of(revision.content)
+            types = domain_types(content, alias)
+            for type_uri, state, name in missing_properties(states, types, alias):
+                found.append(
+                    checks.Warning(
+                        f"The condition of state {state!r} of revision {number} "
+                        f"of the workflow policy {urn} (WorkflowPolicy "
+                        f"{policy.pk}) reads {name!r}, which the JSON Schema of "
+                        f"{type_uri!r}, a type in the policy's domain, does not "
+                        "define: content of that type never meets the condition.",
+                        hint=(
+                            "Fix the condition (a misspelled property?), define "
+                            "the property in the type's schema, or take the type "
+                            "out of the policy's domain; a schema that expects "
+                            'other properties says so with "additionalProperties": '
+                            "true."
+                        ),
+                        obj=type_uri,
+                        id="scrud_django.W022",
+                    )
+                )
+    except DatabaseError as error:
+        return [could_not_run("scrud_django.W022", alias, error_text(error))]
+    return found

@@ -496,6 +496,31 @@ def contexts_using(policy: Resource) -> frozenset[str] | AllContexts:
     return ALL_CONTEXTS if ANY in contexts else contexts
 
 
+def flow_used_in(type_iri: str, context: str, using: str) -> bool:
+    """Whether a flow covering `type_iri` (a domain-form policy stored on
+    database `using` with an adopted revision, whose domain covers the type)
+    is used in `context` (`contexts_using`: a role naming it is assigned
+    there or in ``"*"``, or a settings default names it). Whether a
+    requester's grants there name it on the type is theirs to say
+    (`requester_flows`)."""
+    policies = (
+        Resource.objects.using(using)
+        .filter(resource_type__type_uri=WORKFLOW_POLICY_TYPE_URI)
+        .filter(content__has_key="domain")
+        .order_by("pk")
+    )
+    for policy in policies:
+        content = policy.content
+        if not is_domain_form(content) or content.get("adopted") is None:
+            continue
+        if not covers(content, type_iri):
+            continue
+        used = contexts_using(policy)
+        if used is ALL_CONTEXTS or context in used:
+            return True
+    return False
+
+
 def reference_problem(
     reference: object, type_key: str | None, using: str
 ) -> str | None:

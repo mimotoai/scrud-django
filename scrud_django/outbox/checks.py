@@ -131,8 +131,10 @@ def check_stored_action_policies(app_configs, databases=None, **kwargs):
     ``scrud_django.W016`` (a rule's kind is not in ``ACTION_KINDS``),
     ``W017`` (its ``resource_type`` is not registered on that database),
     ``W018`` (no workflow policy is in effect for the type in the policy's
-    context: its rules never fire; only asked of the database writes go to,
-    ``router.db_for_write(Resource)``, whose workflow policies a write reads;
+    context, and no flow covering the type is used there,
+    ``scrud_django.core.flows.flow_used_in``: its rules never fire; only
+    asked of the database writes go to, ``router.db_for_write(Resource)``,
+    whose workflow policies a write reads;
     nothing is said when the lookup itself raises ``ImproperlyConfigured``, as
     ``E005`` and ``E021`` report that; a database error is ``W007``) and ``W019`` (policies are
     stored and ``BASE_URL`` is not set: one warning for the database).
@@ -143,6 +145,7 @@ def check_stored_action_policies(app_configs, databases=None, **kwargs):
     from django.db.utils import OperationalError, ProgrammingError
 
     from scrud_django.checks import could_not_run, error_text, not_checked
+    from scrud_django.core.flows import flow_used_in
     from scrud_django.models import Resource, ResourceType
     from scrud_django.outbox.policies import ACTION_POLICY_TYPE_URI
     from scrud_django.workflow import workflow_policies_for
@@ -230,13 +233,24 @@ def check_stored_action_policies(app_configs, databases=None, **kwargs):
                 )
                 break
             if workflow is None:
+                try:
+                    if flow_used_in(type_uri, context, alias):
+                        continue  # a flow's transitions fire its rules (#70)
+                except (OperationalError, ProgrammingError) as error:
+                    found.append(
+                        could_not_run("scrud_django.W018", alias, error_text(error))
+                    )
+                    break
                 found.append(
                     _warning(
                         f"no workflow policy is in effect for {type_uri!r} in "
-                        f"context {context!r}: its rules never fire.",
+                        f"context {context!r}, and no role assigned there names "
+                        "a workflow flow covering it: its rules never fire.",
                         policy.pk,
                         "scrud_django.W018",
-                        "Store a workflow policy for the type in that context.",
+                        "Store a workflow policy for the type in that context, "
+                        "or name a flow whose domain covers it in a role "
+                        "assigned there.",
                     )
                 )
     return found

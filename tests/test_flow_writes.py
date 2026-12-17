@@ -500,6 +500,13 @@ def test_flow_adopted_after_grant_written(front_end, decisions):
         transitions={"submit": {"from": "filling", "to": "approved"}},
     )
     assert response.status_code == 201, response.content
+    # The submitted note is in no state of revision 2 in "acme", where the
+    # role names the flow: the adoption is refused (#70, spec §5) until it
+    # is gone.
+    response = put_policy(client, front_end, policy, adopted=2)
+    assert response.status_code == 409, response.content
+    assert [found["key"] for found in response.json()["stranded"]] == [str(resource.pk)]
+    Resource.objects.get(pk=resource.pk).delete()
     response = put_policy(client, front_end, policy, adopted=2)
     assert response.status_code == 200, response.content
     resource = an_instance(front_end, "a", "acme")
