@@ -26,9 +26,12 @@ reads `request_fields`' facts over the configured hook's fields
                           `UNKNOWN` while asking a move (`asking_move`).
 ``prior_states``          The states of the context's workflow policy
                           ``stored`` is in; ``[]`` with no ``stored`` or no
-                          policy; `UNKNOWN` where ``stored`` is.
+                          policy; `UNKNOWN` where ``stored`` is. In the
+                          ``when`` of a ``scrud_workflow`` grant naming a
+                          flow (#70), that flow's states.
 ``transition``            The transition the workflow check is authorizing
-                          (`scrud_django.core.authz.current_transition`).
+                          (`scrud_django.core.authz.current_transition`);
+                          in such a ``when``, the flow's.
 ========================  ==================================================
 
 The facts describe the operation, not the check. A write (a POST or PUT)
@@ -125,7 +128,12 @@ from scoped_rbac import access
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from scrud_django.core import refusals
-from scrud_django.core.authz import current_transition, in_context, with_context
+from scrud_django.core.authz import (
+    asked_flow,
+    current_transition,
+    in_context,
+    with_context,
+)
 from scrud_django.core.decisions import snapshot_content
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 
@@ -708,9 +716,16 @@ def _prior_states(request, permission, context, stored) -> list[str]:
     """The states of the workflow policy of `permission`'s type in
     `context` that `stored` is in; ``[]`` with no `stored`, no policy, no
     context named (ledger ruling R1), or a policy text of the requester's
-    that never mentions ``prior_states``."""
+    that never mentions ``prior_states``. Within the ``when`` of a
+    ``scrud_workflow`` grant naming a flow (`authz.asked_flow`, #70), the
+    states of that flow's adopted revision instead."""
     if stored is None or not _is_context_name(context):
         return []
+    flow = asked_flow()
+    if flow is not None:
+        # A scrud_workflow grant naming a flow asks under that flow (#70).
+        policy = flow[0].policy
+        return policy.matching_states(stored, policy.state_expressions)
     if not _reads_prior_states(request):
         return []
     workflow_policy = _workflow_policy(request, permission.resource_type, context)
@@ -771,7 +786,8 @@ def request_fields(request, *, permission, context, resource) -> dict:
     else:
         fields["stored"] = stored
         fields["prior_states"] = _prior_states(request, permission, context, stored)
-    fields["transition"] = current_transition()
+    flow = asked_flow()
+    fields["transition"] = current_transition() if flow is None else flow[1]
     item = _item_fields(request, permission, context, resource)
     if item:
         # The item's own fields, under the facts (which win).

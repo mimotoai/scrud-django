@@ -91,6 +91,34 @@ def decision_key(context: str | None) -> tuple:
     return (context,)
 
 
+def states_entered_by(transition: TransitionData | None, entering: bool) -> frozenset:
+    """The states a write enters by `transition` (`entering` the context or
+    not): its proposed state when the transition is not leaving, has one
+    (an ``__OVERRIDE__`` may not), and the write enters the context or
+    changes the state; none without a transition."""
+    if transition is None or transition.leaving:
+        return frozenset()
+    state = transition.proposed_state
+    if state is None:
+        return frozenset()
+    if entering or transition.prior_state != state:
+        return frozenset({state})
+    return frozenset()
+
+
+@dataclass(frozen=True)
+class FlowTransition:
+    """A write's valid `transition` under one of the writer's flows (#70: a
+    domain-form ``WorkflowPolicy`` a grant of theirs names) in a context:
+    the flow's `urn`, the number of its adopted `revision`, and the states
+    the write `entered` there (`states_entered_by`)."""
+
+    urn: str
+    revision: int
+    transition: TransitionData
+    entered: frozenset[str]
+
+
 @dataclass(frozen=True)
 class ContextDecision:
     """What a workflow check decided in one context: the `transition` under
@@ -102,17 +130,42 @@ class ContextDecision:
     not), so that `transition` is the transition there from the stored
     content, flagged as `leaving` too. `overridden` is the workflow error
     the policy raised there that a superuser's write overrode: it is set
-    exactly when `transition` is an ``__OVERRIDE__`` (`override`)."""
+    exactly when `transition` is an ``__OVERRIDE__`` (`override`).
+
+    `flows` (#70) are the write's `FlowTransition` under each of the
+    writer's flows in the context under which it is a valid transition,
+    ordered by URN, whichever grant authorized the write; ``()`` for a
+    superuser's write and a save no workflow check decided. A context
+    where no type-bound policy applies has a decision only when it has
+    flows (`flows_only`): its `policy`, `transition` and `error` are
+    ``None``. `WorkflowDecision.transitions`, ``transition_data`` and
+    ``transition_error`` read only the type-bound decisions."""
 
     context: str | None
-    policy: StoredPolicyReference | DefaultPolicyReference
+    policy: StoredPolicyReference | DefaultPolicyReference | None
     transition: TransitionData | None
     error: WorkflowTransitionError | None
     entering: bool
     leaving: bool = False
     overridden: WorkflowTransitionError | None = None
+    flows: tuple[FlowTransition, ...] = ()
 
     def __post_init__(self):
+        object.__setattr__(self, "flows", tuple(self.flows))
+        if self.policy is None:
+            if (
+                self.transition is not None
+                or self.error is not None
+                or self.overridden is not None
+                or not self.flows
+            ):
+                raise ValueError(
+                    "A ContextDecision without a policy records flows only: "
+                    "no transition, error or override, and at least one flow; "
+                    f"got transition={self.transition!r}, error={self.error!r}, "
+                    f"overridden={self.overridden!r}, flows={self.flows!r}."
+                )
+            return
         if (self.transition is None) == (self.error is None):
             raise ValueError(
                 "A ContextDecision has a transition or an error, exactly one: "
@@ -132,6 +185,12 @@ class ContextDecision:
                 f"transition is {OVERRIDE}: got transition={self.transition!r}, "
                 f"overridden={self.overridden!r}."
             )
+
+    @property
+    def flows_only(self) -> bool:
+        """Whether only the writer's flows decided here: no type-bound
+        policy applies (`policy` is ``None``)."""
+        return self.policy is None
 
     @property
     def override(self) -> bool:
@@ -199,8 +258,11 @@ class WorkflowDecision:
     @property
     def transitions(self) -> Mapping[str | None, TransitionData | None]:
         """Context -> its transition (``None``: invalid there), for each
-        context with a decision; a read-only view."""
-        return MappingProxyType({e.context: e.transition for e in self.contexts})
+        context with a type-bound decision (not `ContextDecision.flows_only`);
+        a read-only view."""
+        return MappingProxyType(
+            {e.context: e.transition for e in self.contexts if not e.flows_only}
+        )
 
     @property
     def errors(self) -> Mapping[str | None, WorkflowTransitionError]:
@@ -219,21 +281,21 @@ class WorkflowDecision:
     def _first_entry(self) -> ContextDecision | None:
         for context in self.contexts_after:
             entry = self.get(context)
-            if entry is not None:
+            if entry is not None and not entry.flows_only:
                 return entry
         return None
 
     @property
     def transition_data(self) -> TransitionData | None:
         """The transition in the first of `contexts_after` that has a
-        decision; ``None`` if there is none or it is invalid."""
+        type-bound decision; ``None`` if there is none or it is invalid."""
         entry = self._first_entry()
         return None if entry is None else entry.transition
 
     @property
     def transition_error(self) -> WorkflowTransitionError | None:
         """The workflow error in the first of `contexts_after` that has a
-        decision, ``None`` if there is none or it is valid."""
+        type-bound decision, ``None`` if there is none or it is valid."""
         entry = self._first_entry()
         return None if entry is None else entry.error
 
@@ -261,10 +323,13 @@ def same_transitions(checked: WorkflowDecision, saved: WorkflowDecision) -> bool
     has an error there between the same states as the error the check
     overrode (`ContextDecision.overridden`): the recompute carries no
     override, and a save that wrote another invalid state there is another
-    write."""
-    if {e.context for e in checked.contexts} != {e.context for e in saved.contexts}:
+    write. Only the type-bound decisions are compared: a recompute knows no
+    writer, hence no flows (`ContextDecision.flows_only` contexts)."""
+    checked_entries = [e for e in checked.contexts if not e.flows_only]
+    saved_entries = [e for e in saved.contexts if not e.flows_only]
+    if {e.context for e in checked_entries} != {e.context for e in saved_entries}:
         return False
-    for entry in checked.contexts:
+    for entry in checked_entries:
         other = saved.get(entry.context)
         if entry.override and other is not None and other.error is not None:
             if _error_states(other.error) != _error_states(entry.overridden):

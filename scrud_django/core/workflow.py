@@ -35,6 +35,21 @@ superuser's is its own transition, not an override.
 An error under a stored policy the requester may not read, or about a stored
 resource they may not read, names neither the policy nor its states
 (`HiddenWorkflowTransitionError`).
+
+**Flows** (#70). A ``scrud_workflow`` grant naming a ``policy`` draws its
+transitions from that flow (`scrud_django.core.flows`): in each named
+context the check computes the write's transition under each of the
+writer's flows there (`requester_flows`; a superuser has none), ``None``
+where it is invalid under one (which refuses nothing by itself), and asks
+every grant with them in force (`authz.checking_flows`). A context's
+type-bound policy still refuses an invalid write as above; where none
+applies, a grant naming a flow under which the write's transition is one it
+grants allows it. The decision records, in each context, the writer's flows
+under which the write is a valid transition (`ContextDecision.flows`),
+whichever grant allowed it; a context without a type-bound policy has a
+decision only when it has such flows (`ContextDecision.flows_only`). A
+refusal's reasons name the flows tried, each only for a requester who may
+read its policy and adopted revision (`flows_tried_reasons`).
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -54,6 +69,7 @@ from scrud_django.core.authz import (
     _reading_every_context,
     _workflow_authorized,
     asking_workflow,
+    checking_flows,
     condition_resource,
     content_of,
     is_workflow_superuser,
@@ -64,6 +80,7 @@ from scrud_django.core.decisions import (
     NULL_CONTENT,
     WORKFLOW_ERRORS,
     ContextDecision,
+    FlowTransition,
     NullContent,
     WorkflowDecision,
     context_transition,
@@ -71,8 +88,10 @@ from scrud_django.core.decisions import (
     normalized_contexts_after,
     override_transition,
     snapshot_prior,
+    states_entered_by,
 )
 from scrud_django.core.facts import the_writes_checks
+from scrud_django.core.flows import requester_flows
 from scrud_django.core.policy_revisions import (
     check_last_revision,
     check_type_and_context_kept,
@@ -477,6 +496,19 @@ def workflow_check(
         return _decision(type_iri, write, stored_pk, None, prior, contexts_after, ())
     transitions = []
     superuser = is_workflow_superuser(request)
+    flows_by_context = _flows_by_context(
+        request,
+        type_iri,
+        contexts,
+        prior=prior,
+        proposed=proposed,
+        contexts_before=contexts_before,
+        contexts_after=contexts_after,
+    )
+
+    def flows_in(context) -> _FlowsIn:
+        return flows_by_context.get(context, _NO_FLOWS)
+
     for c, policy in policies:
         if policy is None:
             continue
@@ -506,11 +538,15 @@ def workflow_check(
                     entering=entering,
                     leaving=leaving,
                     overridden=overridden,
+                    flows=flows_in(c).valid(),
                 ),
             )
         )
     for policy, entry in transitions:
-        with errors_hidden_unless_readable(policy, request, prior, readable):
+        with (
+            errors_hidden_unless_readable(policy, request, prior, readable),
+            checking_flows(flows_in(entry.context).names()),
+        ):
             authorize(
                 request,
                 type_iri,
@@ -519,6 +555,7 @@ def workflow_check(
                 entry.context,
                 proposed,
                 narrow,
+                tried=flows_in(entry.context).pairs,
             )
     # Without a policy only the contexts the write keeps or puts the resource
     # in are asked: leaving one asks nothing there (#4), as a writer with no
@@ -526,7 +563,25 @@ def workflow_check(
     # there must not refuse the move.
     for c, policy in policies:
         if policy is None and c in contexts_after:
-            authorize_without_policy(request, type_iri, c, proposed, narrow)
+            with checking_flows(flows_in(c).names()):
+                authorize_without_policy(
+                    request, type_iri, c, proposed, narrow, tried=flows_in(c).pairs
+                )
+    # A context no type-bound policy applies in records the writer's flows
+    # there, when the write is a valid transition under one of them.
+    flows_only = [
+        ContextDecision(
+            context=c,
+            policy=None,
+            transition=None,
+            error=None,
+            entering=flows_in(c).entering,
+            leaving=c in contexts_before and c not in contexts_after,
+            flows=flows_in(c).valid(),
+        )
+        for c, policy in policies
+        if policy is None and flows_in(c).valid()
+    ]
     decision = _decision(
         type_iri,
         write,
@@ -534,7 +589,7 @@ def workflow_check(
         request_actor(request),
         prior,
         contexts_after,
-        [entry for _, entry in transitions],
+        [entry for _, entry in transitions] + flows_only,
     )
     # The post-save check lets a grant conditioned on scrud_workflow allow
     # only the one write authorized here: of this resource, of this type.
@@ -547,6 +602,77 @@ def workflow_check(
             decision=decision,
         )
     return decision
+
+
+@dataclass(frozen=True)
+class _FlowsIn:
+    """The writer's flows (#70) in one context of a write: each
+    ``(Flow, TransitionData or None)``, the write's transition under it
+    (``None``: no valid transition there), and whether the write is
+    `entering` the context."""
+
+    pairs: tuple = ()
+    entering: bool = False
+
+    def names(self) -> dict[int, str | None]:
+        """Policy pk -> the transition's name (`authz.checking_flows`)."""
+        return {
+            flow.pk: None if data is None else data.transition
+            for flow, data in self.pairs
+        }
+
+    def valid(self) -> tuple[FlowTransition, ...]:
+        """The `FlowTransition` of each flow the write is a valid transition
+        under, ordered by URN."""
+        found = [
+            FlowTransition(
+                urn=flow.urn,
+                revision=flow.revision,
+                transition=data,
+                entered=states_entered_by(data, self.entering),
+            )
+            for flow, data in self.pairs
+            if data is not None
+        ]
+        return tuple(sorted(found, key=lambda flow: flow.urn))
+
+
+_NO_FLOWS = _FlowsIn()
+
+
+def _flows_by_context(
+    request, type_iri, contexts, *, prior, proposed, contexts_before, contexts_after
+) -> dict[str | None, _FlowsIn]:
+    """The writer's flows (`requester_flows`, for the request's action) in
+    each named context of a write, with the write's transition under each
+    (`context_transition`; ``None`` for a workflow error), entering and
+    leaving the context as the type-bound transition there does. A
+    superuser has none."""
+    named = [c for c in contexts if isinstance(c, str)]
+    if not named:
+        return {}
+    found = requester_flows(
+        request, type_iri, named, action=access.action_iri_for(request.method)
+    )
+    by_context = {}
+    for c in named:
+        entering = is_entering(c, prior=prior, contexts_before=contexts_before)
+        leaving = c in contexts_before and c not in contexts_after
+        pairs = []
+        for grant_set in found.get(c, ()):
+            try:
+                data = context_transition(
+                    grant_set.flow.policy,
+                    prior,
+                    proposed,
+                    entering=entering,
+                    leaving=leaving,
+                )
+            except WORKFLOW_ERRORS:
+                data = None
+            pairs.append((grant_set.flow, data))
+        by_context[c] = _FlowsIn(tuple(pairs), entering)
+    return by_context
 
 
 def _transition_or_override(policy, prior, proposed, *, entering, leaving, superuser):
@@ -622,11 +748,56 @@ def errors_hidden_unless_readable(workflow_policy, request, prior=None, readable
         raise
 
 
+def flows_tried_reasons(request, tried) -> tuple[str, ...]:
+    """The refusal's reasons naming the flows tried (#70): for each
+    ``(Flow, TransitionData or None)`` of `tried`, its URN, adopted revision
+    and the transition the write is under it, only when the requester may
+    read (``http.GET``) both the stored policy and that revision in one of
+    their contexts, as #62's hidden-errors rule
+    (`errors_hidden_unless_readable`); a flow they may not read is left
+    out."""
+    reasons = []
+    for flow, data in tried:
+        stored = (flow.policy.resource, getattr(flow.policy, "revision", None))
+        if any(
+            resource is None
+            or not may_read_in_context(
+                request, type_uri, content_of(resource), resource.rbac_contexts
+            )
+            for type_uri, resource in zip(
+                (WORKFLOW_POLICY_TYPE_URI, WORKFLOW_POLICY_REVISION_TYPE_URI),
+                stored,
+                strict=True,
+            )
+        ):
+            continue
+        seen = (
+            "no valid transition"
+            if data is None
+            else f"the transition {data.transition!r}"
+        )
+        reasons.append(
+            f"The workflow {flow.urn} (revision {flow.revision}) saw {seen}."
+        )
+    return tuple(reasons)
+
+
 def authorize(
-    request, type_iri, workflow_policy, transition_data, rbac_context, data, narrow=()
+    request,
+    type_iri,
+    workflow_policy,
+    transition_data,
+    rbac_context,
+    data,
+    narrow=(),
+    *,
+    tried=(),
 ):
     """Raise unless the user may make `transition_data`'s transition in
-    `rbac_context` (``None``: the resource is in no context)."""
+    `rbac_context` (``None``: the resource is in no context), under the
+    type-bound `workflow_policy` or, through a grant naming one, under one
+    of the writer's flows (`authz.checking_flows` in force). The refusal's
+    reasons name the flows `tried` (`flows_tried_reasons`)."""
     if not allowed(
         request, type_iri, rbac_context, transition_data.transition, data, narrow
     ):
@@ -637,16 +808,22 @@ def authorize(
             message="The user isn't authorized to perform this state transition on this resource.",
             reasons=refusal_reasons(
                 request, type_iri, rbac_context, transition_data.transition, data
-            ),
+            )
+            + flows_tried_reasons(request, tried),
         )
 
 
-def authorize_without_policy(request, type_iri, rbac_context, data, narrow=()):
+def authorize_without_policy(
+    request, type_iri, rbac_context, data, narrow=(), *, tried=()
+):
     """Where no workflow policy applies there is no transition: a grant
     conditioned on ``scrud_workflow`` allows nothing there (it is asked
-    with no transition, ``None``), and the write is refused
+    with no transition, ``None``), unless it names one of the writer's
+    flows (#70, `authz.checking_flows` in force), under which the write's
+    transition is one it grants; and the write is refused
     (`NoWorkflowPolicyDenied`, 403) when such a grant is the reason it would
-    otherwise be allowed. Where the user holds no grant at all, or an
+    otherwise be allowed, its reasons naming the flows `tried`
+    (`flows_tried_reasons`). Where the user holds no grant at all, or an
     unconditional or CEL one, the object and post-save checks decide."""
     if allowed(request, type_iri, rbac_context, None, data, narrow):
         return
@@ -661,6 +838,7 @@ def authorize_without_policy(request, type_iri, rbac_context, data, narrow=()):
         return
     raise NoWorkflowPolicyDenied(
         reasons=refusal_reasons(request, type_iri, rbac_context, None, data)
+        + flows_tried_reasons(request, tried)
     )
 
 

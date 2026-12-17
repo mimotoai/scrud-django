@@ -44,6 +44,19 @@ _WRITE = object()
 _transition = ContextVar("scrud_django_transition", default=_OUTSIDE)
 
 
+# The transition of the write under each of the writer's flows (#70) in the
+# context the workflow check is asking about: policy pk -> transition name,
+# ``None`` where the write is no valid transition under it
+# (`checking_flows`). ``None`` anywhere else: a ``scrud_workflow`` grant
+# naming a ``policy`` allows nothing there.
+_flow_transitions = ContextVar("scrud_django_flow_transitions", default=None)
+
+# The flow a ``scrud_workflow`` grant naming a ``policy`` is asking its
+# ``when`` under, ``(Flow, transition name)``, while the operator evaluates
+# that ``when`` (`asked_flow`): the facts ``prior_states`` and
+# ``transition`` read it first. ``None`` anywhere else.
+_asked_flow = ContextVar("scrud_django_asked_flow", default=None)
+
 # The question the workflow check is asking, ``(request, permission,
 # context)``, while it asks the policy, and the view's permissions, whether a
 # transition is allowed in a context (`asking_workflow`): what a
@@ -185,6 +198,40 @@ def _checking_transition(transition):
     `current_transition` and the ``scrud_workflow`` operator read. Reset
     when the block ends, however it ends."""
     return _transition_state(transition)
+
+
+@contextmanager
+def checking_flows(transitions: Mapping[int, str | None]):
+    """While the block runs, the workflow check asks about a context where
+    the writer's flows (#70, ``core.flows.requester_flows``) are
+    `transitions`: each flow's policy pk -> the write's transition under its
+    adopted revision (``None``: no valid transition there). A
+    ``scrud_workflow`` grant naming a ``policy`` reads its flow's
+    transition here (`authorized_transitions`); a flow missing from it
+    allows nothing. Reset when the block ends, however it ends."""
+    token = _flow_transitions.set(transitions)
+    try:
+        yield
+    finally:
+        _flow_transitions.reset(token)
+
+
+@contextmanager
+def _asking_flow(flow, transition: str):
+    token = _asked_flow.set((flow, transition))
+    try:
+        yield
+    finally:
+        _asked_flow.reset(token)
+
+
+def asked_flow():
+    """``(Flow, transition name)`` while a ``scrud_workflow`` grant naming a
+    ``policy`` evaluates its ``when`` under that flow, else ``None``: the
+    facts ``prior_states`` and ``transition`` there are that flow's
+    (`scrud_django.core.facts.request_fields`), not the type-bound
+    policy's."""
+    return _asked_flow.get()
 
 
 def _checking_write():
@@ -455,6 +502,20 @@ def authorized_transitions(resource, configuration):
     (`_when_result`), answers ``None``, undetermined, instead; every other
     answer is as without it.
 
+    With ``policy`` (#70), a workflow URN or a relative URI of a
+    ``WorkflowPolicy`` (a flow: a domain-form policy with an adopted
+    revision, ``core.flows``), the grant draws its transitions from that
+    flow instead of the context's type-bound policy: in the workflow check
+    it allows when the write's transition under the flow
+    (`checking_flows`, which the check sets per context from the writer's
+    flows there) is listed, ``"*"`` listing every one, and its ``when``
+    holds with ``prior_states`` and ``transition`` read under that flow
+    (`asked_flow`). A reference naming no flow, a flow that is not one of
+    the writer's in that context (not adopted, its domain not covering the
+    type), and a write that is no valid transition under it allow nothing.
+    Without ``policy``, ``"*"`` is a transition's name, as before. In the
+    other checks of a covered write it allows as without ``policy``.
+
     ``authorized_transitions`` must be a list of strings, and ``when``, when
     present, a string that compiles; anything else (a string or a mapping
     for the transitions, a list with a non-string in it, a ``when`` of
@@ -487,15 +548,54 @@ def authorized_transitions(resource, configuration):
     transition = _transition.get()
     if transition is _WRITE:
         return True
-    if transition is _OUTSIDE or transition is None:
+    if transition is _OUTSIDE:
+        return False
+    if "policy" in configuration:
+        return _flow_allows(configuration["policy"], transitions, when, resource)
+    if transition is None:
         return False
     if transition not in transitions:
         return False
+    return _when_decides(when, resource)
+
+
+def _when_decides(when, resource) -> bool | None:
+    """The answer of a listed transition's ``when`` (``None``: there is
+    none, which allows)."""
     if when is None:
         return True
     if _answering_undetermined.get():
         return _when_result(when, resource)
     return _when_allows(when, resource)
+
+
+def _flow_allows(reference, transitions, when, resource) -> bool | None:
+    """The ``scrud_workflow`` operator's answer, in the workflow check, for
+    a grant naming the flow `reference` (#70): its transition under the
+    flow, as the check computed it (`checking_flows`), must be one of
+    `transitions` (``"*"``: any), and `when` must hold with the facts under
+    that flow (`asked_flow`). A reference that names no flow
+    (``core.flows.flow_for_reference``), a flow that is not one of the
+    writer's there (its domain does not cover the type, or no grant there
+    names it) and a write that is no valid transition under it allow
+    nothing."""
+    # Imported here: core.flows imports this module.
+    from scrud_django.core.flows import flow_for_reference
+
+    flows = _flow_transitions.get()
+    question = _workflow_question.get()
+    if flows is None or question is None:
+        return False
+    flow = flow_for_reference(question[0], reference)
+    if flow is None:
+        return False
+    name = flows.get(flow.pk)
+    if name is None:
+        return False
+    if "*" not in transitions and name not in transitions:
+        return False
+    with _asking_flow(flow, name):
+        return _when_decides(when, resource)
 
 
 # The compiled ``when`` expressions, by text: ``text -> (environment,
