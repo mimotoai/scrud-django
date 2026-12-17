@@ -15,16 +15,18 @@ recipient. Imports nothing from ``rest_framework``."""
 
 import copy
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
+from django.db import router
 from django.http import HttpRequest
 from scoped_rbac import iris
 
 from scrud_django.core.authz import content_of
+from scrud_django.core.flows import covers, flow_of, resolve_reference
 from scrud_django.core.lists import read_view
 from scrud_django.core.moves import Answer, may_act_on
 from scrud_django.core.requirements import as_get
@@ -38,7 +40,7 @@ from scrud_django.outbox import conf
 from scrud_django.outbox.models import ActionRun
 from scrud_django.outbox.policies import recipients_of
 from scrud_django.outbox.requests import outbox_request
-from scrud_django.workflow import workflow_policies_for
+from scrud_django.workflow import WorkflowPolicy, workflow_policies_for
 
 logger = logging.getLogger("scrud_django.workflow_actions")
 
@@ -102,14 +104,21 @@ def load_instance(run: ActionRun, using: str) -> Resource:
     return found
 
 
-def states_in_context(resource: Resource, context: str) -> frozenset[str]:
+def states_in_context(
+    resource: Resource, context: str, workflow: str | None = None
+) -> frozenset[str]:
     """The states `resource`'s content is in under the workflow policy in
     effect in `context` now (`workflow_policies_for`, the one lookup, the
-    adopted revision included): one, or each it matches when the content
-    is ambiguous there, or none. `Skip` (`NO_WORKFLOW`) when no policy is
-    in effect there; the lookup's ``ImproperlyConfigured`` (two policies, a
-    bad ``adopted``) propagates."""
-    ((_, policy),) = workflow_policies_for(resource.resource_type, [context])
+    adopted revision included), or, given `workflow` (#70: the URN of the
+    flow a run's trigger came from), under that flow's adopted revision now
+    (`flow_now`): one, or each it matches when the content is ambiguous
+    there, or none. `Skip` (`NO_WORKFLOW`) when no policy is in effect
+    there, or the flow is gone; the lookup's ``ImproperlyConfigured`` (two
+    policies, a bad ``adopted``) propagates."""
+    if workflow is not None:
+        policy = flow_now(resource, workflow)
+    else:
+        ((_, policy),) = workflow_policies_for(resource.resource_type, [context])
     if policy is None:
         raise Skip(NO_WORKFLOW)
     # `matching_states` is `policy.state`'s answer, and, for content that
@@ -119,28 +128,47 @@ def states_in_context(resource: Resource, context: str) -> frozenset[str]:
     )
 
 
+def flow_now(resource: Resource, workflow: str) -> WorkflowPolicy | None:
+    """The adopted revision now (compiled) of the flow whose URN is
+    `workflow`, read on `resource`'s database: ``None`` when no policy has
+    that URN, it is no flow (not in the domain form, or nothing adopted),
+    or its domain no longer covers `resource`'s type."""
+    using = resource._state.db or router.db_for_read(Resource)
+    stored = resolve_reference(workflow, using)
+    if stored is None or not isinstance(stored.content, Mapping):
+        return None
+    if not covers(stored.content, resource.resource_type.type_uri):
+        return None
+    flow = flow_of(stored)
+    return None if flow is None else flow.policy
+
+
 def check_still_there(run: ActionRun, resource: Resource) -> frozenset[str]:
-    """The states of `resource` in the run's context (`states_in_context`),
-    once it is known the run still applies (sending step 2). A run of a
+    """The states of `resource` in the run's context (`states_in_context`,
+    under the flow its trigger names, ``workflow``, if any; a run recorded
+    before #70 names none), once it is known the run still applies
+    (sending step 2). A run of a
     rule entering a state: `Skip` (`CONTEXT_LEFT`) when the content is no
     longer in the run's context, (`NO_WORKFLOW`) when no policy is in
-    effect there, (`STATE_LEFT`) when the state the write entered is not
-    among its states. A run of a transition rule is never skipped here (the
-    transition happened): with ``only_if_may_act``, its states, none
-    without a policy; without, none, and no policy is looked up (only
-    ``only_if_may_act`` asks of the states)."""
+    effect there (or the run's flow is gone), (`STATE_LEFT`) when the state
+    the write entered is not among its states. A run of a transition rule
+    is never skipped here (the transition happened): with
+    ``only_if_may_act``, its states, none without a policy; without, none,
+    and no policy is looked up (only ``only_if_may_act`` asks of the
+    states)."""
+    workflow = run.trigger.get("workflow")
     if "enter" not in run.rule["on"]:
         if not run.rule.get("only_if_may_act"):
             # No state is asked of (`resolve_recipients`): no lookup, which a
             # broken policy the rule does not need could fail.
             return frozenset()
         try:
-            return states_in_context(resource, run.context)
+            return states_in_context(resource, run.context, workflow)
         except Skip:
             return frozenset()
     if run.context not in rbac_contexts_of(content_of(resource)):
         raise Skip(CONTEXT_LEFT)
-    states = states_in_context(resource, run.context)
+    states = states_in_context(resource, run.context, workflow)
     if run.trigger["state"] not in states:
         raise Skip(STATE_LEFT)
     return states

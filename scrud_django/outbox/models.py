@@ -16,7 +16,13 @@ class OutboxEvent(models.Model):
     delete or a save sent without a decision. `transitions` is a list, in
     the decision's order, of ``{"context", "transition", "prior_state",
     "proposed_state", "leaving", "error"}`` (``error`` the workflow error's
-    message, ``transition`` and the states ``None`` with it). `user_id` is
+    message, ``transition`` and the states ``None`` with it), one per
+    context a type-bound policy decided in. `flow_transitions` (#70) is a
+    list of the writer's flow transitions, ``{"context", "workflow",
+    "revision", "transition", "prior_state", "proposed_state", "leaving"}``
+    (``workflow`` the flow's URN, ``revision`` the number of its revision the
+    write was decided under), ``[]`` for a write without one (and for
+    events stored before it was added). `user_id` is
     the actor's primary key as text, ``None`` when unknown; `content` the
     content written (``None`` for an own model's delete), `prior_content`
     the stored content before it (``None`` for a create or a delete).
@@ -34,6 +40,7 @@ class OutboxEvent(models.Model):
     action = models.CharField(max_length=6)
     checked = models.BooleanField(null=True)
     transitions = models.JSONField(default=list)
+    flow_transitions = models.JSONField(default=list)
     user_id = models.CharField(max_length=255, null=True)
     content = models.JSONField(null=True, encoder=DjangoJSONEncoder)
     prior_content = models.JSONField(null=True, encoder=DjangoJSONEncoder)
