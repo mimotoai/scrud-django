@@ -14,7 +14,7 @@
     },
     "urn": {
       "type": "string",
-      "description": "The policy's URN, urn:scrud:workflow:<authority>:<name>. Generated (urn:scrud:workflow:uuid:<uuid4>) when a created policy has none; it cannot be changed or dropped afterwards."
+      "description": "The policy's URN, urn:scrud:workflow:<authority>:<name>. Generated (urn:scrud:workflow:uuid:<uuid4>) when a created policy has none; a write that omits it keeps the stored one; changing it, or a malformed one (at most 255 characters, the authority without ':'), is refused (400)."
     },
     "name": {
       "type": "string",

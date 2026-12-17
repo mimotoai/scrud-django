@@ -204,3 +204,50 @@ def test_put_without_urn_keeps_the_stored_one(front_end):
     again = Resource.objects.get(pk=stored.pk)
     assert again.urn == stored.urn
     assert again.content["urn"] == stored.urn
+
+
+@pytest.mark.django_db
+def test_a_name_may_hold_colons(front_end):
+    urn = "urn:scrud:workflow:checklists:review:and:approve"
+    reverse("todos-list", urlconf="tests.urls")
+    workflow_policy_resource_type()
+    response = post(front_end, urn=urn)
+    assert response.status_code == 201, response.content
+    stored = Resource.objects.get(pk=_pk(response))
+    assert stored.urn == urn
+    # A PUT that echoes it is accepted as it is.
+    assert put(front_end, stored, dict(POLICY, urn=urn)).status_code == 200
+
+
+@pytest.mark.django_db
+def test_a_urn_is_at_most_255_characters(front_end):
+    prefix = "urn:scrud:workflow:a:"
+    reverse("todos-list", urlconf="tests.urls")
+    workflow_policy_resource_type()
+    assert post(front_end, urn=prefix + "x" * (255 - len(prefix))).status_code == 201
+    response = post(
+        front_end, urn=prefix + "y" * (256 - len(prefix)), rbac_context="other"
+    )
+    assert response.status_code == 400, response.content
+    assert response.json()["type"] == INVALID
+
+
+@pytest.mark.django_db
+def test_urns_differing_only_by_case_are_two(front_end):
+    reverse("todos-list", urlconf="tests.urls")
+    workflow_policy_resource_type()
+    first = post(front_end, urn="urn:scrud:workflow:a:Review")
+    second = post(front_end, urn="urn:scrud:workflow:a:review", rbac_context="other")
+    assert (first.status_code, second.status_code) == (201, 201), second.content
+    assert Resource.objects.filter(urn="urn:scrud:workflow:a:review").count() == 1
+    assert Resource.objects.filter(urn="urn:scrud:workflow:a:Review").count() == 1
+
+
+def test_the_migrations_frozen_grammar_is_the_live_one():
+    import importlib
+
+    from scrud_django.core import urns
+
+    migration = importlib.import_module("scrud_django.migrations.0011_resource_urn")
+    assert migration.WORKFLOW_URN_PATTERN == urns.WORKFLOW_URN_PATTERN
+    assert migration.MAX_URN_LENGTH == urns.MAX_URN_LENGTH

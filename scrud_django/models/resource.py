@@ -21,7 +21,7 @@ from scoped_rbac.rbac_contexts import SOME_CONTEXT
 from scrud_django.core.signals import acting_user, scrud_post_delete
 from scrud_django.core.versions import audit_label
 from scrud_django.mixins.resource_mixin import ResourceMixin, rbac_contexts_of
-from scrud_django.models.fields import ContextField
+from scrud_django.models.fields import ContextField, UrnField
 from scrud_django.models.resource_type import ResourceType
 
 # Deletions a queryset delete could not send ``scrud_post_delete`` for
@@ -303,7 +303,7 @@ class Resource(ResourceMixin):
     # The ``urn`` of a ``WorkflowPolicy``'s content, mirrored by `save_base`
     # (`mirror_urn`): ``None`` for every other type, whose ``urn`` content
     # is ordinary. A policy's URN is generated on its creation.
-    urn = models.CharField(max_length=255, null=True, unique=True, editable=False)
+    urn = UrnField(max_length=255, null=True, unique=True, editable=False)
 
     def delete(self, using=None, keep_parents=False):
         """``Model.delete()``, with the row locked first (`lock_for_delete`),

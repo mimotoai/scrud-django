@@ -1,16 +1,32 @@
 import re
 from uuid import uuid4
 
-from django.db import migrations, models
+from django.db import migrations
 from django.utils import timezone
 
+import scrud_django.models.fields
+
 WORKFLOW_POLICY_TYPE_URI = "http://api.openteams.com/json-ld/WorkflowPolicy"
-# Frozen here: a migration does not follow later changes of scrud_django.core.urns.
-WORKFLOW_URN = re.compile(r"urn:scrud:workflow:[^:\s]+:\S+\Z")
+# Frozen here: a migration does not follow later changes of
+# scrud_django.core.urns, whose grammar these are copies of
+# (tests/test_policy_urns.py pins them alike).
+MAX_URN_LENGTH = 255
+WORKFLOW_URN_PATTERN = (
+    r"urn:scrud:workflow:"
+    r"(?:[A-Za-z0-9\-._~!$&'()*+,;=@/?]|%[0-9A-Fa-f]{2})+"
+    r":"
+    r"(?:[A-Za-z0-9\-._~!$&'()*+,;=@/?:]|%[0-9A-Fa-f]{2})+"
+    r"\Z"
+)
+WORKFLOW_URN = re.compile(WORKFLOW_URN_PATTERN)
 
 
 def is_workflow_urn(value):
-    return isinstance(value, str) and WORKFLOW_URN.match(value) is not None
+    return (
+        isinstance(value, str)
+        and len(value) <= MAX_URN_LENGTH
+        and WORKFLOW_URN.match(value) is not None
+    )
 
 
 def generated_workflow_urn():
@@ -57,7 +73,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='resource',
             name='urn',
-            field=models.CharField(
+            field=scrud_django.models.fields.UrnField(
                 editable=False, max_length=255, null=True, unique=True
             ),
         ),

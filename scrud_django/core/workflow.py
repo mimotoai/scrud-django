@@ -193,8 +193,8 @@ def validate_policy_write(
     and gets a create's checks, and a stored policy whose content is not an
     object is read as one with no field) whose ``rbac_context`` is present
     but not a string (a policy is in exactly one context), whose ``urn`` is
-    malformed or, on a replacement, changes or drops the policy's
-    (`scrud_django.core.urns.check_policy_urn`), that sets the
+    malformed or, on a replacement, changes the policy's (one that omits
+    it keeps the stored one; `scrud_django.core.urns.check_policy_urn`), that sets the
     server's ``last_revision``
     (`scrud_django.core.policy_revisions.check_last_revision`), that
     changes the ``resource_type`` or ``rbac_context`` of a policy that is
