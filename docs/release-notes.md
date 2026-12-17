@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 0.22.0
 
 Workflow policies with names, revisions and explicit adoption (#62). A
 policy stored today is in effect as before, and edits of it that pass
