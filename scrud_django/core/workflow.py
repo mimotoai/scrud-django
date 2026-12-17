@@ -76,6 +76,7 @@ from scrud_django.core.facts import the_writes_checks
 from scrud_django.core.policy_revisions import (
     check_last_revision,
     check_type_and_context_kept,
+    validate_domain_policy,
     validate_revisioned_policy,
 )
 from scrud_django.core.urns import check_policy_urn, is_workflow_urn
@@ -95,6 +96,7 @@ from scrud_django.workflow import (
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
     default_workflow_policy_for,
+    is_domain_form,
     is_revisioned,
     stored_policies_in,
     workflow_policies_for,
@@ -158,6 +160,9 @@ def check_policy_is_unique(content, pk=None):
     `lock_workflow_policy_type`
     (`scrud_django.core.writes.serialized_policy_save`), so that
     of two concurrent writes the second is refused."""
+    if is_domain_form(content):
+        # Any number of domain policies share a type and context (#70).
+        return
     resource_type = content.get("resource_type")
     contexts = rbac_contexts_of(content)
     stored = stored_policies_in(resource_type, contexts)
@@ -230,7 +235,9 @@ def validate_policy_write(
     check_urn_free(body, stored_pk)
     check_last_revision(body, stored)
     check_type_and_context_kept(body, stored_pk, stored, write_db())
-    if is_revisioned(body):
+    if is_domain_form(body):
+        validate_domain_policy(body, stored_pk, stored, write_db())
+    elif is_revisioned(body):
         validate_revisioned_policy(body, stored_pk, stored, write_db())
     else:
         _validate_legacy_policy(body, stored)

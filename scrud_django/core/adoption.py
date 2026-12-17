@@ -57,6 +57,7 @@ from scrud_django.models.resource import locking_by_key
 from scrud_django.workflow import (
     WorkflowPolicy,
     default_workflow_policy_for,
+    is_domain_form,
     is_revisioned,
     state_fields_of,
 )
@@ -114,6 +115,10 @@ def check_adoption(
     ``scrud_django.E005``), naming it."""
     content = saved.content
     if not adopts(prior, content):
+        return
+    if is_domain_form(content):
+        # TODO(#70 Task 8): a domain policy's stranded check runs across the
+        # contexts of the grants naming it, not on one resource_type here.
         return
     type_uri = content.get("resource_type")
     number = content.get("adopted")

@@ -66,6 +66,25 @@ def is_revisioned(content) -> bool:
     )
 
 
+def is_domain_form(content) -> bool:
+    """Whether the ``WorkflowPolicy`` content `content` is in the domain form
+    (#70): an object with a ``domain`` (type IRIs and family prefixes it is
+    granted over, in place of one ``resource_type``). A domain policy is also
+    revisioned (`is_revisioned`: its states are kept in revisions), and has no
+    ``resource_type``, so the type lookup (`stored_policies_in`) never finds
+    it."""
+    return isinstance(content, Mapping) and "domain" in content
+
+
+def domain_entries(content: Mapping) -> tuple[str, ...]:
+    """The ``domain`` entries of the domain-form `content` that are strings,
+    in order (a validated policy's are all of them)."""
+    domain = content.get("domain") if isinstance(content, Mapping) else None
+    if not isinstance(domain, (list, tuple)):
+        return ()
+    return tuple(entry for entry in domain if isinstance(entry, str))
+
+
 def state_fields_of(content: Mapping) -> dict:
     """The state fields (`STATE_FIELDS`) of the ``WorkflowPolicyRevision``
     content `content` that it has: the policy content a revision is

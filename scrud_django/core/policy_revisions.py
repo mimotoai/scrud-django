@@ -44,6 +44,8 @@ from scrud_django.workflow import (
     WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
+    domain_entries,
+    is_domain_form,
     is_revisioned,
     state_fields_of,
 )
@@ -222,6 +224,78 @@ def validate_revisioned_policy(
     ``scrud_django.core.workflow.validate_policy_write``, runs
     `check_type_and_context_kept` for that. `stored` is unused (kept so the
     two checks share a signature). It never changes `body`."""
+    _check_revisioned_fields(body, stored_pk, using)
+
+
+def validate_domain_policy(
+    body: Mapping, stored_pk: int | None, stored: Mapping | None, using: str
+) -> None:
+    """Refuse (`WorkflowPolicyInvalidError`, naming the field) the
+    ``WorkflowPolicy`` write `body` in the domain form
+    (``scrud_django.workflow.is_domain_form``, #70) unless it has no
+    ``resource_type`` (its ``domain`` names its types) and no state fields,
+    its ``domain`` is a non-empty list of distinct strings each a type IRI
+    registered on database `using` (``ResourceType``) or the prefix of a
+    type family (stored or declared in code), and it passes the revisioned
+    form's own checks (name, no ``restrict_update``, ``adopted``). It does not
+    check that ``rbac_context`` is kept (`check_type_and_context_kept`).
+    `stored` is unused (kept so the checks share a signature). It never
+    changes `body`."""
+    if "resource_type" in body:
+        raise WorkflowPolicyInvalidError(
+            "A WorkflowPolicy has a domain or a resource_type, not both."
+        )
+    present = [field for field in LEGACY_STATE_FIELDS if field in body]
+    if present:
+        raise WorkflowPolicyInvalidError(
+            "A domain WorkflowPolicy has no state fields of its own "
+            f"({present[0]}); its revisions hold them."
+        )
+    domain = body.get("domain")
+    if not isinstance(domain, list) or not domain:
+        raise WorkflowPolicyInvalidError(
+            "A WorkflowPolicy's domain must be a non-empty list of type IRIs "
+            f"and family prefixes, not {domain!r}."
+        )
+    for entry in domain:
+        if not isinstance(entry, str) or not entry:
+            raise WorkflowPolicyInvalidError(
+                f"A WorkflowPolicy's domain entries are strings, not {entry!r}."
+            )
+    if len(set(domain)) != len(domain):
+        raise WorkflowPolicyInvalidError(
+            "A WorkflowPolicy's domain names an entry more than once."
+        )
+    for entry in domain_entries(body):
+        if not _is_domain_entry(entry, using):
+            raise WorkflowPolicyInvalidError(
+                f"The domain entry {entry!r} is neither a registered type IRI "
+                "nor the prefix of a type family."
+            )
+    _check_revisioned_fields(body, stored_pk, using)
+
+
+def _is_domain_entry(entry: str, using: str) -> bool:
+    """Whether `entry` is a type IRI registered (a ``ResourceType`` row on the
+    type database, or claimed by code) or a type family's prefix, stored or
+    declared in code."""
+    from scrud_django.core import families
+    from scrud_django.registration import claimed_iris
+
+    if entry in claimed_iris():
+        return True
+    if (
+        ResourceType.objects.using(families._types_db(using))
+        .filter(type_uri=entry)
+        .exists()
+    ):
+        return True
+    return entry in {family.prefix for family in families.all_families(using=using)}
+
+
+def _check_revisioned_fields(body: Mapping, stored_pk: int | None, using: str) -> None:
+    """The checks the revisioned and the domain forms share: no
+    ``restrict_update``, a non-empty ``name`` and a valid ``adopted``."""
     if "restrict_update" in body:
         raise WorkflowPolicyInvalidError(
             "A revisioned WorkflowPolicy (one without initial_states, states "
@@ -252,6 +326,11 @@ def check_type_and_context_kept(
     change both, as before. It never changes `body`."""
     if stored is None:
         return
+    if is_domain_form(body) != is_domain_form(stored):
+        raise WorkflowPolicyInvalidError(
+            "A WorkflowPolicy cannot change between the domain form (a "
+            "domain) and the forms bound to one resource_type."
+        )
     changed = [
         field
         for field, differs in (
@@ -262,6 +341,11 @@ def check_type_and_context_kept(
     ]
     if not changed:
         return
+    if is_domain_form(body) or is_domain_form(stored):
+        # A domain policy has no resource_type: only its context is fixed.
+        changed = [field for field in changed if field == "rbac_context"]
+        if not changed:
+            return
     if is_revisioned(body) or is_revisioned(stored) or revisions_of(stored_pk, using):
         raise WorkflowPolicyInvalidError(
             f"The {changed[0]} of a WorkflowPolicy that is revisioned or has "

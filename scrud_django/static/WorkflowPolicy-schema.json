@@ -2,7 +2,7 @@
   "$id": "http://api.openteams.com/json-schema/WorkflowPolicy",
   "$schema": "http://json-schema.org/draft-04/schema",
   "title": "Workflow Policy",
-  "description": "The Workflow Policy for scrud-django ResourceType. In one of two forms: legacy, with initial_states, states and transitions (all three) of its own, in effect as written; or revisioned, with none of them and at least one of name, adopted and last_revision (that is what marks the form), its states kept in WorkflowPolicyRevision resources and adopted naming the one in effect. Content with neither form's fields is the legacy form.",
+  "description": "The Workflow Policy for scrud-django ResourceType. In one of three forms: legacy, with initial_states, states and transitions (all three) of its own, in effect as written; or revisioned, with none of them and at least one of name, adopted and last_revision (that is what marks the form), its states kept in WorkflowPolicyRevision resources and adopted naming the one in effect. or domain, with a domain (type IRIs and family prefixes) in place of resource_type, its states in revisions as the revisioned form's are, and any number of them per type and context. Content with none of the forms' fields is the legacy form.",
   "properties": {
     "rbac_context": {
       "type": "string",
@@ -11,6 +11,13 @@
     "resource_type": {
       "type": "string",
       "description": "RDF Type URI for the Resource Type this workflow applies to."
+    },
+    "domain": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string" },
+      "description": "Domain form only (instead of resource_type): the type IRIs, each registered, and type family prefixes the policy is for."
     },
     "urn": {
       "type": "string",
@@ -38,7 +45,7 @@
       "items": { "type": "string" }
     }
   },
-  "required": ["resource_type"],
+  "anyOf": [{ "required": ["resource_type"] }, { "required": ["domain"] }],
   "definitions": {
     "StateDefinitionObject": {
       "type": "object",
