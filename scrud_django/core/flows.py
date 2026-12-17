@@ -353,6 +353,44 @@ def requester_flows(
     return found
 
 
+def may_name_flows(
+    request, type_iri: str, contexts: Sequence[str], *, action: str
+) -> bool:
+    """Whether the requester's grants may name a flow on `type_iri` in any
+    of `contexts` for the action IRI `action`: false only when
+    `requester_flows` finds none there, told from the requester's merged
+    policy (``access.policy_for``, built once per request, so no grant is
+    read again). Merging keeps every condition where no allow-all node
+    stands (scoped-rbac's ``PolicyNode.sum_with``), so where none stands on
+    the way an evaluation of the action on the type in a context takes, the
+    grants name a flow there only if a ``scrud_workflow`` condition on the
+    way names a ``policy``; an allow-all node on the way may have dropped
+    one, so it may (as a superuser's policy, allowing all, does; they have
+    no flow, `requester_flows`)."""
+    root = access.policy_for(request).policy
+    return any(
+        _may_name_on_the_way(root, (context, action, type_iri)) for context in contexts
+    )
+
+
+def _may_name_on_the_way(node, keys: tuple) -> bool:
+    """Whether the merged `node` may name a flow on the way evaluating it for
+    `keys` takes (`_conditions_for`'s): an allow-all node there, or a
+    condition there naming a ``policy`` (a string, as `_flows_in` reads
+    one)."""
+    node = as_node(node)
+    if node.allow_all:
+        return True
+    if any(isinstance(_policy_of(c), str) for c in node.conditions):
+        return True
+    if keys:
+        for key in _keys_for(keys[0]):
+            child = node.children.get(key)
+            if child is not None and _may_name_on_the_way(child, keys[1:]):
+                return True
+    return False
+
+
 def _flows_in(
     gathered: _Gathered, type_iri: str, context: str, action: str
 ) -> tuple[FlowGrantSet, ...]:
