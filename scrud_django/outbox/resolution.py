@@ -190,8 +190,12 @@ def resolve_recipients(
     a GET under the serving version's hooks (the type serves GET on its
     item route, `served_methods`, else the route answers 405; and
     `readable_content`) and, with the rule's ``only_if_may_act``, when an
-    exit out of one of `states` is answered yes or depends on their own
-    grants (`may_act_on`, ``grants_only``, as my-work counts it). A dropped
+    exit out of one of `states` under the policy the run came from is
+    answered yes or depends on their own grants (`may_act_on`,
+    ``grants_only``, as my-work counts it): a `Move` whose ``policy`` is
+    the URN of the run's flow (its trigger's ``workflow``), or, for a run
+    of a type-bound policy, ``None`` (a type-bound or settings-default
+    move), never another flow's exit from a state of the same name. A dropped
     one is logged at INFO. Each kept one carries the content their GET
     answers (`read_view`, deep-copied: a kind never sees the stored content
     when the type's ``read_view`` redacts it, nor another recipient's).
@@ -207,7 +211,8 @@ def resolve_recipients(
 
     `Moves` merges the exits of every context and a `Move` names none, so
     an exit from a state of the same name under another context's policy
-    counts too (sending step 5). Without ``BASE_URL`` the may-act request
+    of the same kind (type-bound, or the same flow) counts too (sending
+    step 5). Without ``BASE_URL`` the may-act request
     is lent no host (`request` has none to lend)."""
     content = content_of(resource)
     requirement = requirement_for(resource.resource_type)
@@ -230,6 +235,7 @@ def resolve_recipients(
                 requirement=requirement,
                 serves_get=serves_get,
                 states=states if only_if_may_act else None,
+                workflow=run.trigger.get("workflow"),
                 like=like,
             )
         except ImproperlyConfigured:
@@ -264,11 +270,13 @@ def _resolve_one(
     requirement,
     serves_get,
     states,
+    workflow,
     like,
 ) -> Recipient | None:
     """The `Recipient` `iri` names for `run`, ``None`` when dropped (logged)
     or already decided (its user's pk in `decided`, which it adds to).
-    `states` is ``None`` without ``only_if_may_act``."""
+    `states` is ``None`` without ``only_if_may_act``; `workflow` is the
+    URN of the run's flow (``None``: a type-bound policy's run)."""
     user = iris.user_from_iri(request, iri)
     if user is None:
         _dropped(run, iri, "it names no user")
@@ -286,7 +294,7 @@ def _resolve_one(
     if not readable_content(reading, content, requirement):
         _dropped(run, iri, f"the user {user.pk} may not GET the instance")
         return None
-    if states is not None and not _may_move_on(user, resource, states, like):
+    if states is not None and not _may_move_on(user, resource, states, workflow, like):
         _dropped(
             run, iri, f"the user {user.pk} may make no move out of {sorted(states)}"
         )
@@ -295,10 +303,15 @@ def _resolve_one(
     return Recipient(user, iri, copy.deepcopy(seen))
 
 
-def _may_move_on(user, resource, states, like) -> bool:
+def _may_move_on(user, resource, states, workflow, like) -> bool:
+    """Whether `user` has an exit out of one of `states` under the policy a
+    run came from: the flow whose URN is `workflow`, else (``None``) a
+    type-bound or settings-default policy (`Move.policy` ``None``)."""
     moves = may_act_on(user, resource, grants_only=True, like=like)
     return any(
-        move.from_state in states and move.answer is not Answer.NO
+        move.policy == workflow
+        and move.from_state in states
+        and move.answer is not Answer.NO
         for move in moves.exits
     )
 

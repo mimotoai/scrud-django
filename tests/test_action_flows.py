@@ -17,6 +17,7 @@ import pytest
 from django.contrib.auth.models import User
 from django.test import override_settings
 
+from scrud_django.core.moves import Answer, may_act_on
 from scrud_django.models import Resource
 from scrud_django.outbox import send_actions
 from scrud_django.outbox.models import ActionRun, OutboxEvent
@@ -29,6 +30,7 @@ from scrud_django.outbox.resolution import (
     states_in_context,
 )
 from scrud_django.registration import ResourceRegistration
+from scrud_django.workflow import WORKFLOW_POLICY_REVISION_SLUG
 
 from . import action_kinds as recording
 from .fixtures import iri_of, user_with
@@ -37,6 +39,7 @@ from .test_flow_writes import (
     NOTE,
     QUICK,
     QUICK_URN,
+    REVIEW_SUBMIT_ONLY,
     URN,
     a_flow,
     a_type_bound_policy,
@@ -401,3 +404,137 @@ def test_only_if_may_act_uses_recipient_grants(front_end):
     assert run.status == "done"
     # Only the approver may move it out of awaiting_approval under the flow.
     assert delivered() == [(run.pk, approver.pk)]
+
+
+OTHER_URN = "urn:scrud:workflow:tests:other"
+# Another flow sharing review's "awaiting_approval", whose only exit from it
+# is "reject".
+OTHER = {
+    "initial_states": {"filling": 'step == "filling"'},
+    "states": {
+        "awaiting_approval": 'step == "awaiting_approval"',
+        "rejected": 'step == "rejected"',
+    },
+    "transitions": {
+        "submit": {"from": "filling", "to": "awaiting_approval"},
+        "reject": {"from": "awaiting_approval", "to": "rejected"},
+    },
+}
+
+
+def type_bound_grant(*transitions):
+    """A plain ``scrud_workflow`` grant (no ``policy``) of `transitions`
+    on notes, and reading them."""
+    return {
+        "http.GET": [NOTE],
+        "http.PUT": {
+            NOTE: {
+                "condition": {
+                    "operator": "scrud_workflow",
+                    "authorized_transitions": list(transitions),
+                }
+            }
+        },
+    }
+
+
+@pytest.mark.django_db
+def test_only_if_may_act_counts_the_runs_own_flow(front_end):
+    """A flow's run goes to a recipient who may make a move of that flow
+    out of the state, not one of another flow's state of the same name."""
+    a_flow()
+    a_flow(OTHER_URN, OTHER)
+    writer = user_with((flow_grant(["submit"]), "acme"))
+    approver = user_with((flow_grant(["approve"]), "acme"))
+    rejecter = user_with((flow_grant(["reject"], OTHER_URN), "acme"))
+    action_policy(
+        "acme",
+        {
+            "on": {"transition": "submit"},
+            "to": to(rejecter, approver),
+            "only_if_may_act": True,
+        },
+    )
+    resource = an_instance(front_end, "a", "acme")
+    assert_put(front_end, writer, resource, 200, step="awaiting_approval")
+    (run,) = runs()
+    assert run.trigger["workflow"] == URN
+    assert send_actions() == 1
+    assert delivered() == [(run.pk, approver.pk)]
+
+
+@pytest.mark.django_db
+def test_only_if_may_act_counts_type_bound_moves_for_a_type_bound_run(front_end):
+    """A type-bound run goes to a recipient with a type-bound move out of
+    the state (as before #70), not to one whose only exit from a state of
+    the same name is a flow's. The type-bound policy here has no exit from
+    "awaiting_approval"; the other flow's "reject" is one (answered
+    depends: the type-bound policy decides the write by its body)."""
+    a_flow(OTHER_URN, OTHER)
+    a_type_bound_policy(NOTE, "delta", REVIEW_SUBMIT_ONLY)
+    writer = user_with((plain_put(), "delta"))
+    rejecter = user_with((flow_grant(["reject"], OTHER_URN), "delta"))
+    action_policy(
+        "delta",
+        {
+            "on": {"enter": "awaiting_approval"},
+            "to": to(rejecter),
+            "only_if_may_act": True,
+        },
+    )
+    resource = an_instance(front_end, "a", "delta")
+    ActionRun.objects.all().delete()  # the create's
+    assert_put(front_end, writer, resource, 200, step="awaiting_approval")
+    (run,) = runs()
+    assert "workflow" not in run.trigger
+    stored = Resource.objects.get(pk=resource.pk)
+    (exit_,) = may_act_on(rejecter, stored, grants_only=True).exits
+    assert (exit_.name, exit_.from_state, exit_.policy) == (
+        "reject",
+        "awaiting_approval",
+        OTHER_URN,
+    )
+    assert exit_.answer is not Answer.NO
+    assert send_actions() == 1
+    run.refresh_from_db()
+    assert run.status == "done"
+    assert delivered() == []
+
+
+@pytest.mark.django_db
+def test_flow_run_state_left_when_adopted_revision_moves_on(front_end):
+    """A flow's enter run is judged under the revision adopted now: one
+    without the state entered leaves it."""
+    policy = a_flow()
+    writer = user_with((flow_grant(["submit"]), "acme"))
+    recipient = reader()
+    action_policy("acme", {"on": {"enter": "awaiting_approval"}, "to": to(recipient)})
+    resource = an_instance(front_end, "a", "acme")
+    assert_put(front_end, writer, resource, 200, step="awaiting_approval")
+    (run,) = runs()
+
+    # Revision 2 has no "awaiting_approval": submit goes straight on.
+    policy = Resource.objects.get(pk=policy.pk)
+    policy.content = dict(policy.content, last_revision=2)
+    policy.save()
+    ResourceRegistration.register(
+        {
+            "policy": str(policy.pk),
+            "rbac_context": "flows",
+            "revision": 2,
+            "initial_states": {"filling": 'step == "filling"'},
+            "states": {"approved": 'step == "approved"'},
+            "transitions": {"submit": {"from": "filling", "to": "approved"}},
+        },
+        WORKFLOW_POLICY_REVISION_SLUG,
+    )
+    policy.content = dict(policy.content, adopted=2)
+    policy.save()
+
+    with pytest.raises(Skip) as raised:
+        check_still_there(run, Resource.objects.get(pk=resource.pk))
+    assert raised.value.reason == STATE_LEFT
+    assert send_actions() == 1
+    run.refresh_from_db()
+    assert (run.status, run.reason) == ("skipped", STATE_LEFT)
+    assert delivered() == []
