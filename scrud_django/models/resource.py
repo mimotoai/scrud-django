@@ -21,7 +21,7 @@ from scoped_rbac.rbac_contexts import SOME_CONTEXT
 from scrud_django.core.signals import acting_user, scrud_post_delete
 from scrud_django.core.versions import audit_label
 from scrud_django.mixins.resource_mixin import ResourceMixin, rbac_contexts_of
-from scrud_django.models.fields import ContextField
+from scrud_django.models.fields import ContextField, UrnField
 from scrud_django.models.resource_type import ResourceType
 
 # Deletions a queryset delete could not send ``scrud_post_delete`` for
@@ -300,6 +300,11 @@ class Resource(ResourceMixin):
         related_name='resource_type',
     )
 
+    # The ``urn`` of a ``WorkflowPolicy``'s content, mirrored by `save_base`
+    # (`mirror_urn`): ``None`` for every other type, whose ``urn`` content
+    # is ordinary. A policy's URN is generated on its creation.
+    urn = UrnField(max_length=255, null=True, unique=True, editable=False)
+
     def delete(self, using=None, keep_parents=False):
         """``Model.delete()``, with the row locked first (`lock_for_delete`),
         in the caller's transaction or one of its own: the admin's delete,
@@ -313,6 +318,32 @@ class Resource(ResourceMixin):
             return super().delete(using=using, keep_parents=keep_parents)
 
     delete.alters_data = True
+
+    def _save_row(self, *args, using, update_fields, **kwargs):
+        """``Model.save_base``, a taken ``urn`` (the unique index refusing
+        it, which a concurrent write's commit may cause after the write's
+        own check) turned into `ResourceUrnTakenError`."""
+        if self.urn is None:
+            return super().save_base(
+                *args, using=using, update_fields=update_fields, **kwargs
+            )
+        try:
+            with transaction.atomic(using=using):
+                return super().save_base(
+                    *args, using=using, update_fields=update_fields, **kwargs
+                )
+        except IntegrityError:
+            taken = (
+                Resource.objects.using(using)
+                .filter(urn=self.urn)
+                .exclude(pk=self.pk)
+                .exists()
+            )
+            if not taken:
+                raise
+            from scrud_django.exceptions import ResourceUrnTakenError
+
+            raise ResourceUrnTakenError(f"The URN {self.urn!r} is taken.") from None
 
     def save_base(self, *args, raw=False, using=None, update_fields=None, **kwargs):
         """Save the row and, in the same transaction on the same database, its
@@ -344,10 +375,12 @@ class Resource(ResourceMixin):
             check_contexts(self.content)
         with transaction.atomic(using=using, savepoint=False):
             if sync:
-                lock_workflow_policy_type_for(self, using)
-            super().save_base(
-                *args, raw=raw, using=using, update_fields=update_fields, **kwargs
-            )
+                type_uri = type_uri_of(self, using)
+                lock_workflow_policy_type_for(self, using, type_uri)
+                mirror_urn(self, type_uri, generate=self._state.adding)
+                if update_fields is not None:
+                    update_fields = {*update_fields, "urn"}
+            self._save_row(*args, using=using, update_fields=update_fields, **kwargs)
             if sync:
                 sync_resource_contexts(self, using, inserting=inserting)
 
@@ -593,7 +626,48 @@ def upsert_removal(connection, resource_type_id, context, when):
         cursor.execute(sql, params)
 
 
-def lock_workflow_policy_type_for(resource, using):
+def type_uri_of(resource, using):
+    """The ``type_uri`` of `resource`'s type: the one cached on it, else read
+    on `using`."""
+    field = Resource.resource_type.field
+    if field.is_cached(resource):
+        cached = field.get_cached_value(resource)
+        return cached.type_uri if cached is not None else None
+    return (
+        ResourceType.objects.using(using)
+        .filter(pk=resource.resource_type_id)
+        .values_list("type_uri", flat=True)
+        .first()
+    )
+
+
+def mirror_urn(resource, type_uri, *, generate=False):
+    """Set ``resource.urn`` to the ``urn`` of its content when it is a
+    ``WorkflowPolicy`` (`type_uri`) whose content is an object with a string
+    ``urn``, else ``None``: the other types' ``urn`` content is ordinary. A
+    policy created (`generate`) without a ``urn`` first gets a generated one
+    (`scrud_django.core.urns.generated_workflow_urn`), one saved over a row
+    that had a URN (``resource.urn``, as loaded) keeps it, in a copy of its
+    content, so that the body its writer sent is not changed."""
+    from scrud_django.core.urns import generated_workflow_urn
+    from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
+
+    content = resource.content
+    if type_uri != WORKFLOW_POLICY_TYPE_URI or not isinstance(content, dict):
+        resource.urn = None
+        return
+    if "urn" not in content:
+        if generate:
+            kept = generated_workflow_urn()
+        else:
+            kept = resource.urn
+        if kept is not None:
+            content = resource.content = {**content, "urn": kept}
+    urn = content.get("urn")
+    resource.urn = urn if isinstance(urn, str) else None
+
+
+def lock_workflow_policy_type_for(resource, using, type_uri=...):
     """Take the ``WorkflowPolicy`` type lock
     (`scrud_django.workflow.lock_workflow_policy_type`) on database `using`,
     in the caller's transaction, when `resource` is a ``WorkflowPolicy`` or
@@ -606,17 +680,8 @@ def lock_workflow_policy_type_for(resource, using):
     one cached on `resource`, else read on `using`."""
     from scrud_django.workflow import lock_workflow_policy_type, takes_policy_lock
 
-    field = Resource.resource_type.field
-    if field.is_cached(resource):
-        cached = field.get_cached_value(resource)
-        type_uri = cached.type_uri if cached is not None else None
-    else:
-        type_uri = (
-            ResourceType.objects.using(using)
-            .filter(pk=resource.resource_type_id)
-            .values_list("type_uri", flat=True)
-            .first()
-        )
+    if type_uri is ...:
+        type_uri = type_uri_of(resource, using)
     if takes_policy_lock(type_uri):
         lock_workflow_policy_type(using)
 
@@ -654,7 +719,9 @@ def check_raw_save(sender, instance, raw, using, update_fields, **kwargs):
     if _content_saved(update_fields):
         require_transaction(using, "A raw save of a Resource")
         check_contexts(instance.content)
-        lock_workflow_policy_type_for(instance, using)
+        type_uri = type_uri_of(instance, using)
+        lock_workflow_policy_type_for(instance, using, type_uri)
+        mirror_urn(instance, type_uri)
     instance.etag = uuid4().hex
     instance.modified_at = timezone.now()
 

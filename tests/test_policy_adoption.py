@@ -879,7 +879,10 @@ def test_converting_a_legacy_policy_is_an_adoption(front_end):
     # Revision 1 here is REVISION_2's states: "review" is one of them.
     assert response.status_code == 409, response.content
     assert response.json()["stranded"] == [entry(front_end, lost)]
-    assert Resource.objects.get(pk=policy.pk).content == dict(legacy, last_revision=1)
+    # The policy's generated URN is part of its content now.
+    assert Resource.objects.get(pk=policy.pk).content == dict(
+        legacy, last_revision=1, urn=policy.urn
+    )
 
 
 def a_legacy_policy_with_a_revision(front_end):
@@ -941,7 +944,10 @@ def test_converting_adopting_nothing_checks_the_default(front_end):
         "count": 1,
         "stranded": [entry(front_end, draft_one)],
     }
-    assert Resource.objects.get(pk=policy.pk).content == dict(legacy, last_revision=1)
+    # The policy's generated URN is part of its content now.
+    assert Resource.objects.get(pk=policy.pk).content == dict(
+        legacy, last_revision=1, urn=policy.urn
+    )
 
 
 @pytest.mark.django_db

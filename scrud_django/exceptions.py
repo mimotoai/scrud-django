@@ -350,10 +350,25 @@ class TypeFamilyInUseError(ScrudException):
         self.title = "Type family in use"
 
 
+class ResourceUrnTakenError(ScrudException):
+    """A write of a resource whose URN another resource has: 409 Conflict,
+    with the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "resource_urn_taken"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/resource-urn-taken"
+        self.title = "Resource URN taken"
+
+
 class WorkflowPolicyInUseError(ScrudException):
     """A delete of a ``WorkflowPolicy`` that still has revisions
-    (``WorkflowPolicyRevision`` resources): 409 Conflict, with the reason
-    (how many) as ``detail``."""
+    (``WorkflowPolicyRevision`` resources), or of a domain-form one that
+    stored roles' grants name: 409 Conflict, with the reason (how many
+    revisions, or the roles' pks) as ``detail``."""
 
     status_code = 409
     default_detail = "Conflict"
@@ -1050,6 +1065,12 @@ class StoredPolicyReference:
         if self.revision is None:
             return None
         return self.revision.content.get("revision")
+
+    @property
+    def urn(self) -> str | None:
+        """The policy's URN (``Resource.urn``), or ``None`` (a policy stored
+        before URNs, or a resource without one)."""
+        return getattr(self.resource, "urn", None)
 
     def url(self, request=None):
         """The policy's detail URL (absolute given a `request`), on the API

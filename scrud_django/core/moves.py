@@ -30,6 +30,24 @@ A type with hooks (``checks`` or ``object_checks``) caps every answer at
 depends, a superuser's included: its ``checks`` narrow the transition by
 the body (``narrow``) and check the saved resource, neither of which is
 known here. Its hooks may also refuse (no).
+
+**Flows** (#70). The user's flows in each named context of the content
+(``scrud_django.core.flows.requester_flows`` for ``http.PUT``, as the write
+check finds a PUT's; a superuser of the asking request has none) add their
+states after the type-bound ones and their moves after the type-bound
+moves, each `Move` naming its flow by URN (`Move.policy`). Every move is
+answered as the write check decides the PUT making it: in each context, the
+grants are evaluated with the type-bound transition there and each flow's
+transition there (``scrud_django.core.authz.checking_flows``). Under a
+policy (a context's type-bound one or a flow) defining its states as the
+one the move is under does, the transition is known; under one defining
+them otherwise the body decides it: a flow's grants are then asked first
+as allowing nothing (yes only if allowed so), then with each transition the
+flow allows from the content's state (depends if any is allowed). The
+flows are read only where the user's merged policy may name one
+(``scrud_django.core.flows.may_name_flows``). A context where no
+type-bound policy applies and the user has flows answers as
+``authorize_without_policy`` decides there with those flows.
 """
 
 import copy
@@ -47,6 +65,7 @@ from scrud_django.core.authz import (
     _checking_write,
     answering_undetermined,
     asking_workflow,
+    checking_flows,
     condition_resource,
     content_of,
     decision_in_contexts,
@@ -54,6 +73,7 @@ from scrud_django.core.authz import (
 )
 from scrud_django.core.decisions import normalized_contexts_after
 from scrud_django.core.facts import asking_move
+from scrud_django.core.flows import Flow, may_name_flows, requester_flows
 from scrud_django.core.requirements import is_hook, requirement_leaves
 from scrud_django.core.resources import stored_write_decision
 from scrud_django.core.types import requirement_for
@@ -89,12 +109,17 @@ class Answer(enum.Enum):
 @dataclass(frozen=True)
 class Move:
     """A move out of the content's state: the transition `name` of the
-    policy, from `from_state` to `to_state`, and its `answer`."""
+    policy, from `from_state` to `to_state`, and its `answer`. `policy` is
+    the URN of the flow the move is under (#70: a domain-form
+    ``WorkflowPolicy`` a grant of the user's names), ``None`` for a move
+    under the type-bound policy or the settings default: two flows may each
+    offer a move of one name, to states of their own."""
 
     name: str
     from_state: str
     to_state: str
     answer: Answer
+    policy: str | None = None
 
 
 @dataclass(frozen=True)
@@ -102,14 +127,16 @@ class Moves:
     """The moves a user may make on a resource's content.
 
     `states` are the states the content is in, in each of its contexts in
-    turn (several where states overlap); `exits` the moves from them to
-    another state, in each policy's order (``allowed_transitions``), each
-    once; `in_place` the answer for an edit that stays in the state,
-    ``None`` when a policy refuses it for every body and the user does not
-    override it (a ``restrict_update`` state without an in-place
-    transition, content in several states or in none). A type with no
-    workflow policy where the content is has no states, no exits and no
-    in-place edit."""
+    turn (several where states overlap), then its states under the user's
+    flows there (#70), each once; `exits` the moves from them to another
+    state, in each policy's order (``allowed_transitions``), each once, the
+    type-bound ones first, then each flow's (`Move.policy`); `in_place` the
+    answer for an edit that stays in the state, ``None`` when a policy
+    refuses it for every body and the user does not override it (a
+    ``restrict_update`` state without an in-place transition, content in
+    several states or in none). A type with no workflow policy where the
+    content is, and no flow of the user's there, has no states, no exits
+    and no in-place edit."""
 
     states: tuple[str, ...]
     exits: tuple[Move, ...]
@@ -261,6 +288,12 @@ def may_act(
     to. ``LookupError`` when a policy applies and no `ResourceType` of
     `type_iri` is stored.
 
+    The user's flows in each context (#70) are asked as the module
+    describes: their moves follow the type-bound ones, each naming its flow
+    (`Move.policy`), and every answer, the in-place edit's included (where
+    no type-bound policy applies, as under the first flow), reads the
+    grants naming a flow with the move's transition under that flow.
+
     Yes means allowed for every body whose content is in exactly the target
     state and keeps its contexts (a body that moves the content into other
     contexts is checked in the new ones, which are not asked here); a body
@@ -287,7 +320,8 @@ def _may_act_with(
     )
     in_contexts = normalized_contexts_after(contexts, contexts)
     policies = _workflow_policies(asking, type_iri, in_contexts)
-    if all(policy is None for _, policy in policies):
+    flowing = _flows_of(asking, type_iri, in_contexts, content)
+    if all(policy is None for _, policy in policies) and not flowing:
         return Moves((), (), None)
 
     ruled = [
@@ -300,14 +334,33 @@ def _may_act_with(
         if policy is not None
     ]
     unruled = [context for context, policy in policies if policy is None]
-    states = tuple(dict.fromkeys(s for _, _, in_states in ruled for s in in_states))
-    # Each move, with the policy it was first found under.
+    states = tuple(
+        dict.fromkeys(
+            [
+                *(s for _, _, in_states in ruled for s in in_states),
+                *(
+                    s
+                    for in_context_flows in flowing.values()
+                    for _, in_states in in_context_flows
+                    for s in in_states
+                ),
+            ]
+        )
+    )
+    # Each move, ``(from, to, name, flow URN or None)``, with the policy it
+    # was first found under: the type-bound ones, then the flows'.
     moves = {}
     for _, policy, in_states in ruled:
         for state in in_states:
             for to, name in policy.allowed_transitions.get(state, {}).items():
                 if to != state:
-                    moves.setdefault((state, to, name), policy)
+                    moves.setdefault((state, to, name, None), policy)
+    for in_context_flows in flowing.values():
+        for flow, in_states in in_context_flows:
+            for state in in_states:
+                for to, name in flow.policy.allowed_transitions.get(state, {}).items():
+                    if to != state:
+                        moves.setdefault((state, to, name, flow.urn), flow.policy)
 
     resource_type = _resource_type(asking, type_iri)
     superuser = is_workflow_superuser(asking)
@@ -320,9 +373,10 @@ def _may_act_with(
     )
     cap = Answer.DEPENDS if hooked else Answer.YES
 
-    def in_context(context, possible: _Possible) -> Answer:
+    def in_context(context, possible: _Possible, flows) -> Answer:
         """The answer in `context` (with a policy) of a PUT whose
-        transition there may be any of `possible`."""
+        transition there may be any of `possible`, and under each of the
+        user's flows there as `flows` (`_Question.transition`)."""
         if context is None:
             return question.without_contexts()
         transitions = possible.transitions
@@ -332,62 +386,72 @@ def _may_act_with(
             # Where the policy refuses the write, a superuser's overrides it.
             transitions = (*transitions, OVERRIDE)
         if possible.known:
-            return question.transition(context, transitions[0])
+            return question.transition(context, transitions[0], flows)
         if not superuser:
             # The body tells which transition it makes, if any: no only if
             # each is refused, never yes.
             for transition in transitions:
-                if question.transition(context, transition) is not Answer.NO:
+                if question.transition(context, transition, flows) is not Answer.NO:
                     return Answer.DEPENDS
             return Answer.NO
-        answers = {question.transition(context, t) for t in transitions}
+        answers = {question.transition(context, t, flows) for t in transitions}
         return answers.pop() if len(answers) == 1 else Answer.DEPENDS
 
-    def answer(possibilities) -> Answer | None:
-        """The answer of the PUT whose transitions in the contexts with a
-        policy are `possibilities` (a `_Possible` each), or ``None`` when a
-        policy refuses it for every body and the user does not override
-        it."""
+    def answer(possible_under) -> Answer | None:
+        """The answer of the PUT whose transition under a policy (the
+        type-bound one of a context, or a flow) whose content is in
+        `in_states` is ``possible_under(policy, in_states)`` (a
+        `_Possible`), or ``None`` when a type-bound policy refuses it for
+        every body and the user does not override it."""
+        possibilities = [
+            possible_under(policy, in_states) for _, policy, in_states in ruled
+        ]
         if not superuser and any(not p.transitions for p in possibilities):
             return None
         if object_check is Answer.NO:
             return Answer.NO
+
+        def flows_in(context):
+            return tuple(
+                (flow.pk, possible_under(flow.policy, in_states))
+                for flow, in_states in flowing.get(context, ())
+            )
+
         answers = [object_check, cap]
         for (context, _, _), possible in zip(ruled, possibilities, strict=True):
-            answers.append(in_context(context, possible))
+            answers.append(in_context(context, possible, flows_in(context)))
             if answers[-1] is Answer.NO:
                 return Answer.NO
         for context in unruled:
-            answers.append(question.without_policy(context))
+            answers.append(question.without_policy(context, flows_in(context)))
             if answers[-1] is Answer.NO:
                 return Answer.NO
         return _worst(*answers)
 
     def exit_answer(state, to, origin) -> Answer:
-        found = answer(
-            [
-                _Possible.of(_exit_transition(policy, in_states, state, to))
-                if _same_states(policy, origin)
-                else _Possible.any_of(policy, in_states)
-                for _, policy, in_states in ruled
-            ]
-        )
+        def possible_under(policy, in_states) -> _Possible:
+            if _same_states(policy, origin):
+                return _Possible.of(_exit_transition(policy, in_states, state, to))
+            return _Possible.any_of(policy, in_states)
+
+        found = answer(possible_under)
         return Answer.NO if found is None else found
 
     exits = tuple(
-        Move(name, state, to, exit_answer(state, to, origin))
-        for (state, to, name), origin in moves.items()
+        Move(name, state, to, exit_answer(state, to, origin), urn)
+        for (state, to, name, urn), origin in moves.items()
     )
-    origin = ruled[0][1]
-    in_place = answer(
-        [
-            _Possible.of(_in_place_transition(policy, in_states))
-            if _same_states(policy, origin)
-            else _Possible.any_of(policy, in_states)
-            for _, policy, in_states in ruled
-        ]
-    )
-    return Moves(states, exits, in_place)
+    if ruled:
+        origin = ruled[0][1]
+    else:
+        origin = next(iter(flowing.values()))[0][0].policy
+
+    def in_place_under(policy, in_states) -> _Possible:
+        if _same_states(policy, origin):
+            return _Possible.of(_in_place_transition(policy, in_states))
+        return _Possible.any_of(policy, in_states)
+
+    return Moves(states, exits, answer(in_place_under))
 
 
 def may_act_on(user, resource: Resource, *, grants_only: bool = False, like=None):
@@ -560,16 +624,47 @@ class _Question:
             stored_contexts=self.contexts,
         )
 
-    def transition(self, context, name) -> Answer:
-        """The policy's answer in `context` for the transition `name`."""
-        return self._evaluated(context, name, lambda: _checking_transition(name))
+    def transition(self, context, name, flows=()) -> Answer:
+        """The policy's answer in `context` for the transition `name`, with
+        the user's flows there (#70) as `flows`: ``(policy pk,
+        _Possible)`` each, the write's transition under that flow, as the
+        write check sets them (``authz.checking_flows``). A flow whose
+        transition is known is asked with it (``None``: none is valid under
+        it, so its grants allow nothing). One whose transition the body
+        decides is asked first as allowing nothing, which is yes only if
+        every body is allowed whatever it makes there; then with each of
+        its transitions in turn: depends if any is not refused."""
+        known = {
+            pk: possible.transitions[0]
+            if possible.known and possible.transitions
+            else None
+            for pk, possible in flows
+        }
 
-    def without_policy(self, context) -> Answer:
+        def checking():
+            return _checking_transition(name)
+
+        found = self._evaluated(context, name, checking, known)
+        if found is Answer.YES:
+            return found
+        for pk, possible in flows:
+            if possible.known:
+                continue
+            for transition in possible.transitions:
+                alternative = self._evaluated(
+                    context, name, checking, {**known, pk: transition}
+                )
+                if alternative is not Answer.NO:
+                    return Answer.DEPENDS
+        return found
+
+    def without_policy(self, context, flows=()) -> Answer:
         """The answer in `context`, where no policy applies, as
         ``authorize_without_policy`` and the request check decide: `asked`
-        with no transition (``None``) and as the write's other checks ask
+        with no transition (``None``; the user's flows there as `flows`,
+        `transition`) and as the write's other checks ask
         (``scrud_workflow`` allowing)."""
-        with_none = self._evaluated(context, None, lambda: _checking_transition(None))
+        with_none = self.transition(context, None, flows)
         if with_none is Answer.YES:
             return Answer.YES
         others = self._evaluated(context, _WRITE_CHECKS, _checking_write)
@@ -586,14 +681,19 @@ class _Question:
         superuser of the asking request, else no."""
         return _answer(decision_in_contexts(self.asking, self.permission, {}, []))
 
-    def _evaluated(self, context, key, checking) -> Answer:
+    def _evaluated(self, context, key, checking, flows=None) -> Answer:
         """The policy's answer in `context` under the mark `checking()`
-        gives (the transition asked), evaluated once for each `key`."""
-        found = self._answers.get((context, key))
+        gives (the transition asked), with the flows' transitions `flows`
+        (policy pk -> transition name or ``None``, ``authz.checking_flows``;
+        none by default), evaluated once for each `key` and `flows`."""
+        flows = {} if flows is None else flows
+        cache_key = (context, key, tuple(sorted(flows.items())))
+        found = self._answers.get(cache_key)
         if found is not None:
             return found
         with (
             checking(),
+            checking_flows(flows),
             self.asking_the_move(),
             asking_workflow(self.asking, self.permission, context),
             answering_undetermined(),
@@ -605,7 +705,7 @@ class _Question:
                     condition_resource({}, context, every=True),
                 )
             )
-        self._answers[(context, key)] = found
+        self._answers[cache_key] = found
         return found
 
 
@@ -628,6 +728,38 @@ def _resource_type(asking: _AskingRequest, type_iri: str) -> ResourceType:
             raise LookupError(f"No resource type {type_iri!r} is stored.")
         asking.resource_types[type_iri] = row
     return row
+
+
+def _flows_of(
+    asking: HttpRequest, type_iri: str, contexts: tuple, content: Mapping
+) -> dict[str, tuple[tuple[Flow, tuple[str, ...]], ...]]:
+    """The user's flows (#70, `requester_flows` for ``http.PUT``, as the
+    write check finds a PUT's) in each named one of `contexts` that has
+    any, in context order, each with the states `content` is in under it:
+    ``{context: ((Flow, states), ...)}``. None for a superuser of the
+    asking request, whom every flow leaves out; where the user's policy
+    names no flow on the type there (`may_name_flows`), none, without
+    reading their grants again."""
+    named = [c for c in contexts if isinstance(c, str)]
+    action = access.action_iri_for(asking.method)
+    if not named or not may_name_flows(asking, type_iri, named, action=action):
+        return {}
+    found = requester_flows(asking, type_iri, named, action=action)
+    states = {}
+    flowing = {}
+    for context in named:
+        in_context_flows = []
+        for grant_set in found.get(context, ()):
+            flow = grant_set.flow
+            if flow.pk not in states:
+                policy = flow.policy
+                states[flow.pk] = tuple(
+                    policy.matching_states(content, policy.state_expressions)
+                )
+            in_context_flows.append((flow, states[flow.pk]))
+        if in_context_flows:
+            flowing[context] = tuple(in_context_flows)
+    return flowing
 
 
 def _workflow_policies(asking: _AskingRequest, type_iri: str, contexts: tuple) -> list:

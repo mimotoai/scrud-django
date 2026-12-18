@@ -282,6 +282,7 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
         WORKFLOW_POLICY_REVISION_TYPE_URI,
         WORKFLOW_POLICY_TYPE_URI,
         WorkflowPolicy,
+        is_domain_form,
         is_revisioned,
         state_fields_of,
     )
@@ -336,6 +337,23 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
         listed = []
         for policy in stored:
             content = policy.content if isinstance(policy.content, dict) else {}
+            if is_domain_form(content):
+                # A domain policy (#70) has a domain, no resource_type, and
+                # no uniqueness by type and context: only the checks that
+                # need neither apply (E021 and W001).
+                if policy.pk in missing_adopted:
+                    found.append(
+                        checks.Error(
+                            f"WorkflowPolicy pk {policy.pk} (a domain policy) "
+                            f"adopts revision {content.get('adopted')!r}, "
+                            "which it does not have.",
+                            hint=("PUT it adopting one of its revisions (or null)."),
+                            id="scrud_django.E021",
+                        )
+                    )
+                if isinstance(content.get("rbac_context"), (list, tuple)):
+                    listed.append(policy)
+                continue
             type_uri = content.get("resource_type")
             if not isinstance(type_uri, str):
                 found.append(
@@ -2119,4 +2137,146 @@ def check_reserved_fact_names(app_configs, **kwargs):
                     id="scrud_django.W013",
                 )
             )
+    return found
+
+
+def check_role_workflow_references(app_configs, databases=None, **kwargs):
+    """A database check (``manage.py check --database <alias>``, and
+    ``migrate``): a Warning (``scrud_django.W023``) for each
+    ``scrud_workflow`` grant of a stored role whose ``policy``
+    (`scrud_django.core.flows.reference_problem`) is not a workflow URN nor
+    a relative URI (``null`` included), names no ``WorkflowPolicy``, names one not in the
+    domain form, or one whose domain does not cover the grant's type: the
+    grant allows nothing. Role writes are scoped-rbac's, which cannot
+    refuse them, so this reports them. Run on the database ``Resource`` is
+    written to (``router.db_for_write``), if it is among `databases`,
+    migrated and holds the tables (`not_checked`); the roles are read where
+    scoped-rbac reads them. A role whose definition fails scoped-rbac's
+    check grants nothing and is not reported. A database error is reported
+    (`could_not_run`, ``scrud_django.W007``)."""
+    from django.db import router
+    from scoped_rbac.definitions import checked_policy
+    from scoped_rbac.models import Role
+
+    from scrud_django.core.flows import (
+        WORKFLOW_OPERATOR,
+        grant_references,
+        reference_problem,
+    )
+    from scrud_django.models import Resource
+
+    alias = router.db_for_write(Resource)
+    if alias not in (databases or ()) or not_checked(alias):
+        return []
+    found = []
+    try:
+        roles = list(
+            Role.objects.filter(definition__icontains=WORKFLOW_OPERATOR).order_by("pk")
+        )
+        for role in roles:
+            try:
+                node = checked_policy(role.definition)
+            except Exception:  # noqa: BLE001 (scoped-rbac's configuration to report)
+                continue
+            if node is None:
+                continue
+            for action, type_key, reference in grant_references(node):
+                problem = reference_problem(reference, type_key, alias)
+                if problem is None:
+                    continue
+                where = " ".join(
+                    repr(key) for key in (action, type_key) if key is not None
+                )
+                found.append(
+                    checks.Warning(
+                        f"Role {role.pk} has a scrud_workflow grant"
+                        f"{' on ' + where if where else ''} whose policy "
+                        f"{reference!r} {problem}: the grant allows nothing.",
+                        hint=(
+                            "Name a domain-form WorkflowPolicy whose domain covers "
+                            "the type, by its URN or a relative URI of its route, "
+                            "or remove the grant."
+                        ),
+                        obj=f"rbac.Role {role.pk}",
+                        id="scrud_django.W023",
+                    )
+                )
+    except DatabaseError as error:
+        return [could_not_run("scrud_django.W023", alias, error_text(error))]
+    return found
+
+
+def check_domain_policy_properties(app_configs, databases=None, **kwargs):
+    """A database check (``manage.py check --database <alias>``, and
+    ``migrate``): a Warning (``scrud_django.W022``) for each state condition
+    of the adopted revision of a stored domain-form ``WorkflowPolicy`` (#70)
+    that reads a top-level property which the JSON Schema of a type in the
+    policy's domain now (``scrud_django.core.adoption.domain_types``) does
+    not define (`scrud_django.core.adoption.missing_properties`; as
+    ``scrud_django.W005`` judges a settings default's, ``rbac_context``
+    always allowed): content of that type never meets the condition. A
+    domain names the types whose properties its states read, so this is a
+    warning, never a refusal. Nothing is said for a policy adopting nothing
+    or a revision it lacks (``scrud_django.E021``), a revision whose states
+    do not compile (``scrud_django.E005``), nor for a type whose schema is
+    not stored or may allow other properties (`schema_properties`). Run on
+    the database ``Resource`` is written to (``router.db_for_write``), if
+    it is among `databases`, migrated and holds the tables (`not_checked`).
+    A database error is reported (`could_not_run`, ``scrud_django.W007``)."""
+    from collections.abc import Mapping
+
+    from django.db import router
+
+    from scrud_django.core.adoption import domain_types, missing_properties
+    from scrud_django.core.policy_revisions import adopted_revision
+    from scrud_django.models import Resource
+    from scrud_django.workflow import (
+        WORKFLOW_POLICY_TYPE_URI,
+        is_domain_form,
+        state_fields_of,
+    )
+
+    alias = router.db_for_write(Resource)
+    if alias not in (databases or ()) or not_checked(alias):
+        return []
+    found = []
+    try:
+        policies = (
+            Resource.objects.using(alias)
+            .filter(resource_type__type_uri=WORKFLOW_POLICY_TYPE_URI)
+            .filter(content__has_key="domain")
+            .order_by("pk")
+        )
+        for policy in policies:
+            content = policy.content
+            if not is_domain_form(content) or content.get("adopted") is None:
+                continue
+            revision = adopted_revision(policy.pk, content, alias)
+            if revision is None or not isinstance(revision.content, Mapping):
+                continue
+            number = revision.content.get("revision")
+            urn = policy.urn or content.get("urn")
+            states = state_fields_of(revision.content)
+            types = domain_types(content, alias)
+            for type_uri, state, name in missing_properties(states, types, alias):
+                found.append(
+                    checks.Warning(
+                        f"The condition of state {state!r} of revision {number} "
+                        f"of the workflow policy {urn} (WorkflowPolicy "
+                        f"{policy.pk}) reads {name!r}, which the JSON Schema of "
+                        f"{type_uri!r}, a type in the policy's domain, does not "
+                        "define: content of that type never meets the condition.",
+                        hint=(
+                            "Fix the condition (a misspelled property?), define "
+                            "the property in the type's schema, or take the type "
+                            "out of the policy's domain; a schema that expects "
+                            'other properties says so with "additionalProperties": '
+                            "true."
+                        ),
+                        obj=type_uri,
+                        id="scrud_django.W022",
+                    )
+                )
+    except DatabaseError as error:
+        return [could_not_run("scrud_django.W022", alias, error_text(error))]
     return found

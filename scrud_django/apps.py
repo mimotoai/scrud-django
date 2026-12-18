@@ -40,6 +40,7 @@ class ScrudConfig(AppConfig):
             check_context_drift,
             check_default_policy_conditions,
             check_default_workflow_policies,
+            check_domain_policy_properties,
             check_drf_registrations_routed,
             check_drf_settings_on_ninja,
             check_governed_versions,
@@ -51,6 +52,7 @@ class ScrudConfig(AppConfig):
             check_rbac_context_versions,
             check_request_fields_hook,
             check_reserved_fact_names,
+            check_role_workflow_references,
             check_stored_type_versions,
             check_stored_workflow_policies,
             check_version_routes,
@@ -92,5 +94,7 @@ class ScrudConfig(AppConfig):
         checks.register(check_code_claims_under_families, checks.Tags.database)
         checks.register(check_request_fields_hook, checks.Tags.security)
         checks.register(check_reserved_fact_names, checks.Tags.database)
+        checks.register(check_role_workflow_references, checks.Tags.database)
+        checks.register(check_domain_policy_properties, checks.Tags.database)
 
         self.processor = ScrudSignalProcessor()

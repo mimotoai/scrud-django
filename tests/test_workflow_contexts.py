@@ -850,7 +850,8 @@ def test_a_policy_may_be_updated_in_its_own_context(front_end):
     Given.http.force_login(policy_writer())
     put_policy(front_end, stored, updated)
     Then.http.status_code_is(status.HTTP_200_OK)
-    assert workflow_policy_for(TODO, "p").policy == updated
+    # The PUT omits the URN, so the policy keeps its generated one.
+    assert workflow_policy_for(TODO, "p").policy == dict(updated, urn=stored.urn)
 
 
 @pytest.mark.django_db

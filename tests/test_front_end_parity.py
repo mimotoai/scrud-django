@@ -4491,7 +4491,7 @@ def test_my_work_answers_alike(case, status, my_work_family):
             "http://testserver{mount}" + MY_WORK_SLUG + "/{item}/"
         ], items
         assert items[0]["exits"] == [
-            {"name": "submit", "to": "awaiting", "answer": "yes"}
+            {"name": "submit", "to": "awaiting", "answer": "yes", "policy": None}
         ], items
 
 

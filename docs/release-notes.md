@@ -30,6 +30,28 @@ write's transaction and sent through the outbox. Additive: projects without
 `scrud_django.outbox` see nothing new; with it, run `migrate` (the outbox
 app's `0003_actionrun_actiondelivery`).
 
+Workflow flows shared through roles (#70): a `WorkflowPolicy` in the new
+domain form, identified by a URN, governs any number of types in any number
+of contexts through the `scrud_workflow` grants that name it. Every stored
+policy, settings default and grant without `policy` behaves as before. Run
+`migrate`: `scrud_django.0011_resource_urn` adds the `Resource.urn` column
+and gives every stored `WorkflowPolicy` a generated URN, and, where the
+outbox app is installed, `scrud_django_outbox.0004_outboxevent_flow_transitions`
+adds `OutboxEvent.flow_transitions`. See the README, "Workflow flows shared
+through roles", and "Breaking changes" for `ContextDecision.policy`.
+Before running it:
+
+* it gives every stored `WorkflowPolicy` a new `etag` and `modified_at`
+  (it writes the URN into each policy's content), so a client's cached
+  `If-Match` for a policy gets a 412 after the upgrade: read the policy
+  again before writing it;
+* it adds the column with a `UNIQUE` constraint to the resource table,
+  every resource's: on PostgreSQL the `ALTER TABLE` builds the unique
+  index under an `ACCESS EXCLUSIVE` lock on the table (and a second,
+  `varchar_pattern_ops` index after it, under a lock that blocks writes);
+  on MySQL and MariaDB the `ADD COLUMN ... UNIQUE` may rebuild the table.
+  On a large resource table, plan a maintenance window.
+
 ### Added
 
 * **Revisioned workflow policies.** A `WorkflowPolicy` without
@@ -114,6 +136,58 @@ app's `0003_actionrun_actiondelivery`).
   `BASE_URL` is unset).
 * **`scrud_django.core.urls.type_routed`**: whether `type_reverse` would find
   a type's route, asked without logging at ERROR.
+* **The domain form of `WorkflowPolicy`** (#70): a `domain` (type IRIs,
+  including an app's own model's governed IRI, and type family prefixes; a
+  family entry covers types added to it later) in place of
+  `resource_type`, its states in revisions drafted and adopted as the
+  revisioned form's. Any number of them may share a type and a context; the
+  type-bound lookup never finds one. Its `rbac_context` is where it is
+  administered, not where it applies.
+* **Workflow policy URNs.** Every `WorkflowPolicy` has a `urn`,
+  `urn:scrud:workflow:<authority>:<name>` (the authority rule is
+  provisional, follow-up `workflow-urn-authority`), supplied on POST or
+  generated (`urn:scrud:workflow:uuid:<uuid4>`), kept by a PUT that leaves
+  it out, and mirrored into the unique column `Resource.urn`. A malformed
+  URN, or a PUT changing it, is a 400; one another resource has is a 409,
+  `resource-urn-taken` (`scrud_django.exceptions.ResourceUrnTakenError`).
+  `StoredPolicyReference.urn` gives a policy reference's URN.
+* **Grants naming a flow.** A `scrud_workflow` condition's optional
+  `policy` (a URN, or a relative URI of a `workflow-policies` detail route
+  on any API or version) draws the grant's transitions from that flow's
+  adopted revision, its `when` reading `prior_states` and `transition`
+  under the flow; with `policy`, `"authorized_transitions": ["*"]` lists
+  every transition of the flow. A reference that does not resolve to a
+  domain-form policy covering the type with an adopted revision allows
+  nothing. A write's flows are the writer's (their role assignments and
+  the settings defaults); superusers have none. A context's type-bound
+  policy still refuses an invalid write, and a plain grant is restricted
+  by no flow. A refusal's `reasons` name the flows tried, to a writer who
+  may read them.
+* **Flows in decisions, events, actions and moves.**
+  `ContextDecision.flows` (`scrud_django.core.decisions.FlowTransition`:
+  `urn`, `revision`, `transition`, `entered`), recorded for each of the
+  writer's flows under which the write is valid, and `flows_only` entries
+  for contexts no type-bound policy decides; `OutboxEvent.flow_transitions`;
+  action rules fire for a flow's transitions and states (one run per
+  source), their `trigger` naming `workflow` and `revision`, and a flow's
+  run is judged at send time under that flow; `Move.policy` and the
+  `my-work` exits' `policy` (the flow's URN, `None` under the type-bound
+  policy).
+* **Adopting a flow's revision** is checked for stranded instances in every
+  context a role naming it is assigned in (every context when a settings
+  default, or a role assigned in `"*"`, names it), for every type in its
+  domain at the time; the 409's `stranded` entries also name their `type`
+  and `context`. Role writes are not checked (follow-up
+  `flow-role-write-tooling`). Deleting a flow a stored role names is a 409,
+  `workflow-policy-in-use`, naming the roles.
+* **`scrud_django.W022`**, a database Warning: a state condition of a flow's
+  adopted revision reads a top-level property the JSON Schema of a type in
+  its domain does not define (also logged at WARNING on
+  `scrud_django.workflow` when an adoption, or a PUT changing the domain,
+  causes it). **`scrud_django.W023`**, a database Warning: a stored role's
+  `scrud_workflow` grant whose `policy` is malformed (`null` included: it
+  allows nothing), names no policy, a type-bound one, or one whose domain
+  does not cover the grant's type.
 
 ### Breaking changes
 
@@ -123,6 +197,15 @@ app's `0003_actionrun_actiondelivery`).
   `WorkflowPolicyRevision` writes as well as `WorkflowPolicy` ones: accept
   it and pass it on (`super().serialized_policy_save(save, db, prior=prior)`),
   or the write fails with a `TypeError`.
+* **`ContextDecision.policy` may be `None`** (#70): in deployments using
+  workflow flows, a decision has an entry for a context no type-bound policy
+  decides when the writer's flows record a transition there
+  (`ContextDecision.flows_only`), with `policy`, `transition` and `error`
+  all `None`. A `scrud_post_save` receiver or `on_save` action that reads
+  `entry.policy` (or assumes an entry has a transition or an error) for
+  every entry of `decision.contexts` must skip those entries.
+  `WorkflowDecision.transitions`, `transition_data` and `transition_error`
+  read the type-bound entries only, as before.
 * **A `serialize` callable passed to `scrud_django.core.writes.save_checked`**
   is likewise called with `prior=` (the content `instance` had before the
   save), and for `WorkflowPolicyRevision` saves as well as `WorkflowPolicy`
@@ -145,6 +228,18 @@ app's `0003_actionrun_actiondelivery`).
   `DELIVER` does it send action runs alone, needing neither.
 * **`scrud_django.W010`** says that no write *events* are recorded, and that
   action policies run regardless.
+* **Every `WorkflowPolicy` carries a `urn`** (#70): one created without it
+  gets a generated one, so a policy's representation, and its content as
+  receivers and the outbox see it, has a `urn` key it did not have.
+* **The `WorkflowPolicy` JSON Schema** requires `resource_type` or `domain`
+  (it required `resource_type`), and describes `domain` and `urn`.
+* **`scrud_django.W018`** is no longer said for a context where a role
+  assigned there (or in `"*"`), or a settings default, names a flow
+  covering the action policy's type, and its message says so.
+* **`Move`** has a fifth field, `policy` (default `None`): `Move(name,
+  from_state, to_state, answer)` still builds the same move, and moves
+  under the type-bound policy compare equal as before. `my-work` exits
+  have a `policy` key.
 * **Where the outbox app is installed, every API serves `action-policies`**
   (unless `api(..., action_policies=False)`): its services catalog, and any
   list of the types it serves, include it.

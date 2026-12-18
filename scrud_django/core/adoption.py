@@ -32,7 +32,18 @@ instance committing between the scan and the adoption's commit is not seen
 
 A refusal names every stranded instance, up to `STRANDED_CAP` of them, and
 how many there are, whatever the adopter may read: an adoption is
-administrative, as a ``TypeDefinition``'s schema check is."""
+administrative, as a ``TypeDefinition``'s schema check is.
+
+A domain-form policy (a flow, #70, spec
+``2026-12-16-workflow-policies-by-role-design`` §5) has no type or context
+of its own to scan: its adoption checks the types in its domain now
+(`domain_types`) in every context it is used in
+(``scrud_django.core.flows.contexts_using``: the contexts the roles naming
+it are assigned in, or every context holding such an instance when a
+settings default or a role assigned in ``"*"`` names it), each instance
+named with its ``type`` and ``context`` (`_check_domain_adoption`). It
+also logs the properties its states read that a domain type's schema
+lacks (`missing_properties`, ``scrud_django.W022``)."""
 
 import logging
 from collections.abc import Iterator, Mapping
@@ -45,8 +56,13 @@ from django.db.models import Exists, OuterRef, Q
 from django.urls import NoReverseMatch
 from scoped_rbac.rbac_contexts import DEFAULT_CONTEXT
 
+from scrud_django.core.flows import ALL_CONTEXTS, PREFIX_ENDINGS, contexts_using
 from scrud_django.core.policy_revisions import adopted_revision
-from scrud_django.core.transitions import contexts_of, governed_models
+from scrud_django.core.transitions import (
+    contexts_of,
+    governed_iris,
+    governed_models,
+)
 from scrud_django.exceptions import (
     WorkflowPolicyInvalidError,
     WorkflowRevisionStrandsError,
@@ -57,8 +73,11 @@ from scrud_django.models.resource import locking_by_key
 from scrud_django.workflow import (
     WorkflowPolicy,
     default_workflow_policy_for,
+    domain_entries,
+    is_domain_form,
     is_revisioned,
     state_fields_of,
+    undeclared_properties,
 )
 
 # The workflow's logger (`scrud_django.core.transitions`').
@@ -113,6 +132,9 @@ def check_adoption(
     states do not pass the policy checks (stored past the API,
     ``scrud_django.E005``), naming it."""
     content = saved.content
+    if is_domain_form(content):
+        _check_domain_adoption(saved, prior, using, request=request)
+        return
     if not adopts(prior, content):
         return
     type_uri = content.get("resource_type")
@@ -123,26 +145,51 @@ def check_adoption(
             return
         adopting = f"The settings default for {type_uri}"
     else:
-        revision = adopted_revision(saved.pk, content, using)
-        if revision is None:
-            raise WorkflowPolicyInvalidError(
-                "A WorkflowPolicy's adopted must be the number of one of its "
-                f"revisions, or null; not {number!r}."
-            )
         adopting = f"Revision {number} of workflow policy {content.get('name')!r}"
-        try:
-            policy = WorkflowPolicy(
-                state_fields_of(revision.content), resource=saved, revision=revision
-            )
-        except ImproperlyConfigured as e:
-            raise WorkflowPolicyInvalidError(
-                f"{adopting} (WorkflowPolicyRevision pk {revision.pk}) is invalid: {e}"
-            ) from e
+        policy = _adopted_policy(saved, number, adopting, using)
     contexts = rbac_contexts_of(content)
     scans = [
         stranded_resources(type_uri, context, policy, using, request=request)
         for context in contexts
     ] + [stranded_rows(type_uri, context, policy) for context in contexts]
+    stranded, count = _collect(scans, row_databases(type_uri), using)
+    if not count:
+        return
+    raise WorkflowRevisionStrandsError(
+        revision=number,
+        count=count,
+        stranded=stranded,
+        detail=_detail(adopting, type_uri, contexts, count, stranded),
+    )
+
+
+def _adopted_policy(saved: Resource, number, adopting: str, using: str):
+    """The revision `number` of the stored policy `saved`, compiled
+    (`WorkflowPolicy`): refused (`WorkflowPolicyInvalidError`) when the
+    policy has no such revision on `using` now, or when its states do not
+    pass the policy checks, naming it (`adopting`)."""
+    revision = adopted_revision(saved.pk, saved.content, using)
+    if revision is None:
+        raise WorkflowPolicyInvalidError(
+            "A WorkflowPolicy's adopted must be the number of one of its "
+            f"revisions, or null; not {number!r}."
+        )
+    try:
+        return WorkflowPolicy(
+            state_fields_of(revision.content), resource=saved, revision=revision
+        )
+    except ImproperlyConfigured as e:
+        raise WorkflowPolicyInvalidError(
+            f"{adopting} (WorkflowPolicyRevision pk {revision.pk}) is invalid: {e}"
+        ) from e
+
+
+def _collect(scans, databases: set[str], using: str) -> tuple[list[dict], int]:
+    """``(stranded, count)`` of the chained `scans`: each instance once (as
+    its model, none for a resource, and key), the first `STRANDED_CAP`
+    named, all counted. The governed rows' `databases` other than `using`
+    the save did not enclose in a transaction are scanned in one of the
+    scan's own."""
     stranded, count = [], 0
     with ExitStack() as unenclosed:
         # The save encloses the write in a transaction on each database of
@@ -150,7 +197,7 @@ def check_adoption(
         # it did not enclose (its type changed under the lock, a caller
         # saving past it) is scanned in a transaction of its own, which
         # holds the rows' locks until the scan ends only.
-        for alias in row_databases(type_uri) - {using}:
+        for alias in databases - {using}:
             if not transaction.get_connection(alias).in_atomic_block:
                 unenclosed.enter_context(transaction.atomic(using=alias))
         # An instance in several of the policy's contexts (a list
@@ -165,14 +212,211 @@ def check_adoption(
             count += 1
             if len(stranded) < STRANDED_CAP:
                 stranded.append(found)
-    if not count:
+    return stranded, count
+
+
+def domain_types(content: Mapping, using: str) -> list[str]:
+    """The types in the domain of the domain-form ``WorkflowPolicy``
+    content `content` now (#70), on database `using`: its entries in order,
+    each family prefix (an entry ending in ``/`` or ``#``) expanded to the
+    type IRIs under it, sorted, that a ``ResourceType`` row on `using` has,
+    code claims, or an app's own model is governed under
+    (``scrud_django.core.transitions.govern``); each IRI once. An entry
+    that is a type IRI is kept as it is. A type added to a family later is
+    in the domain from then on (`scrud_django.core.flows.covers`)."""
+    from scrud_django.registration import claimed_iris
+
+    entries = domain_entries(content)
+    if any(entry.endswith(PREFIX_ENDINGS) for entry in entries):
+        known = {
+            *ResourceType.objects.using(using).values_list("type_uri", flat=True),
+            *claimed_iris(),
+            *governed_iris(),
+        }
+    else:
+        known = set()
+    found: dict[str, None] = {}
+    for entry in entries:
+        if not entry.endswith(PREFIX_ENDINGS):
+            found[entry] = None
+            continue
+        if entry in known:
+            found[entry] = None
+        # As `scrud_django.core.flows.covers` reads a family entry.
+        for type_iri in sorted(iri for iri in known if iri.startswith(entry)):
+            found[type_iri] = None
+    return list(found)
+
+
+def domain_row_databases(content: Mapping, using: str) -> set[str]:
+    """`row_databases` of each type in the domain of the domain-form
+    content `content` (`domain_types`, on `using`)."""
+    found: set[str] = set()
+    for type_uri in domain_types(content, using):
+        found |= row_databases(type_uri)
+    return found
+
+
+def _check_domain_adoption(saved: Resource, prior, using: str, *, request) -> None:
+    """`check_adoption` of the domain-form ``WorkflowPolicy`` `saved` (#70,
+    spec §5). An adoption of a revision (`adopts`; adopting none puts
+    nothing in effect, so nothing is checked) is refused
+    (`WorkflowRevisionStrandsError`) when an instance of a type in its
+    domain now (`domain_types`) is in no state, or in several, of the
+    revision, in a context the policy is used in (`contexts_using`: those
+    the roles naming it are assigned in; every context holding an instance
+    of a domain type when a settings default, or a role assigned in
+    ``"*"``, names it, `_every_context`). The instances are scanned, locked
+    and counted as a type-bound adoption's are, each named once, with its
+    ``type`` and the first ``context`` it was found stranded in. Then, an
+    adoption or a write changing the domain of a policy adopting a revision
+    logs each property a state condition of it reads that a domain type's
+    schema lacks (`missing_properties`, ``scrud_django.W022``)."""
+    content = saved.content
+    number = content.get("adopted")
+    adopting_now = adopts(prior, content)
+    domain_changed = not isinstance(prior, Mapping) or domain_entries(
+        prior
+    ) != domain_entries(content)
+    if number is None or not (adopting_now or domain_changed):
         return
-    raise WorkflowRevisionStrandsError(
-        revision=number,
-        count=count,
-        stranded=stranded,
-        detail=_detail(adopting, type_uri, contexts, count, stranded),
+    urn = saved.urn or content.get("urn")
+    adopting = f"Revision {number} of workflow policy {content.get('name')!r} ({urn})"
+    policy = _adopted_policy(saved, number, adopting, using)
+    types = domain_types(content, using)
+    if adopting_now:
+        used = contexts_using(saved)
+        if used is ALL_CONTEXTS:
+            contexts = _every_context(types, using)
+        else:
+            contexts = sorted(used)
+        scans = [
+            _tagged(
+                stranded_resources(type_uri, context, policy, using, request=request),
+                type_uri,
+                context,
+            )
+            for type_uri in types
+            for context in contexts
+        ] + [
+            _tagged(stranded_rows(type_uri, context, policy), type_uri, context)
+            for type_uri in types
+            for context in contexts
+        ]
+        stranded, count = _collect(scans, domain_row_databases(content, using), using)
+        if count:
+            raise WorkflowRevisionStrandsError(
+                revision=number,
+                count=count,
+                stranded=stranded,
+                detail=_domain_detail(
+                    adopting,
+                    used if used is ALL_CONTEXTS else contexts,
+                    count,
+                    stranded,
+                ),
+            )
+    for type_uri, state, name in missing_properties(policy.policy, types, using):
+        logger.warning(
+            "Revision %s of workflow policy %s (WorkflowPolicy pk %s): the "
+            "condition of state %r reads %r, which the JSON Schema of %s, a "
+            "type in its domain, does not define: content of that type never "
+            "meets it (scrud_django.W022).",
+            number,
+            urn,
+            saved.pk,
+            state,
+            name,
+            type_uri,
+        )
+
+
+def _tagged(scan: Iterator[dict], type_uri: str, context: str) -> Iterator[dict]:
+    """Each instance `scan` finds, naming its `type_uri` and `context`."""
+    for found in scan:
+        yield {"type": type_uri, "context": context, **found}
+
+
+def _every_context(types: list[str], using: str) -> list[str]:
+    """The contexts, sorted, holding an instance of one of `types`: the
+    contexts of their resources' ``ResourceContext`` rows on `using`, those
+    a resource with no row names in its content, and those of the rows of
+    the app's own models governed under them (their ``contexts_for``; one
+    that raises adds none, and is found in whichever context is scanned,
+    `stranded_rows`, the default context if none is)."""
+    type_pks = [
+        row.pk
+        for row in ResourceType.objects.using(using).filter(type_uri__in=types)
+        if row.type_uri in types
+    ]
+    contexts = set(
+        ResourceContext.objects.using(using)
+        .filter(resource__resource_type__in=type_pks)
+        .values_list("rbac_context", flat=True)
+        .distinct()
     )
+    rows = ResourceContext.objects.filter(resource=OuterRef("pk"))
+    for content in (
+        Resource._base_manager.using(using)
+        .filter(~Exists(rows), resource_type__in=type_pks)
+        .values_list("content", flat=True)
+    ):
+        contexts.update(rbac_contexts_of(content))
+    raised = False
+    for type_uri in types:
+        for model, governed in governed_models(type_uri):
+            rows_of = model._default_manager.using(router.db_for_write(model))
+            for row in rows_of.iterator(chunk_size=LOCK_BATCH_SIZE):
+                try:
+                    contexts.update(contexts_of(governed.contexts_for, row))
+                except DatabaseError:
+                    raise
+                except Exception:
+                    raised = True
+    if raised and not contexts:
+        contexts.add(DEFAULT_CONTEXT)
+    return sorted(contexts)
+
+
+def missing_properties(
+    states: Mapping, types: list[str], using: str
+) -> list[tuple[str, str, str]]:
+    """``(type IRI, state, property)`` for each top-level property a state
+    condition of `states` (a revision's state fields) reads
+    (``scrud_django.workflow.undeclared_properties``: CEL selections on the
+    content's top-level fields; what cannot be told is skipped) that the
+    JSON Schema of a type of `types`, as stored on `using`, does not define
+    (``rbac_context`` always allowed): types in order, then states
+    (``initial_states``, then ``states``). A type whose schema is not
+    stored there, or may allow other properties
+    (``scrud_django.checks.schema_properties``), is not judged."""
+    from scrud_django.checks import schema_properties
+
+    schemas: dict[str, object] = {}
+    for type_uri, schema in (
+        ResourceType.objects.using(using)
+        .filter(type_uri__in=types, schema__isnull=False)
+        .order_by("pk")
+        .values_list("type_uri", "schema__content")
+    ):
+        schemas.setdefault(type_uri, schema)
+    conditions = [
+        (state, condition)
+        for key in ("initial_states", "states")
+        if isinstance(states.get(key), Mapping)
+        for state, condition in states[key].items()
+        if isinstance(condition, str)
+    ]
+    found = []
+    for type_uri in types:
+        properties = schema_properties(schemas.get(type_uri))
+        if properties is None:
+            continue
+        properties.add("rbac_context")
+        for state, condition in conditions:
+            for name in undeclared_properties(condition, properties):
+                found.append((type_uri, state, name))
+    return found
 
 
 def stranded_resources(
@@ -371,3 +615,28 @@ def _name(found: Mapping) -> str:
     when it names one (an app's own model's row)."""
     model = found.get("model")
     return found["key"] if model is None else f"{model} {found['key']}"
+
+
+def _domain_detail(adopting, contexts, count, stranded) -> str:
+    """A domain-form adoption's refusal ``detail``: what `adopting` leaves
+    stranded in `contexts` (or `ALL_CONTEXTS`), `count` instances, naming
+    those of `stranded` with their type and context."""
+    instances = "resource" if count == 1 else "resources"
+    if contexts is ALL_CONTEXTS:
+        where = (
+            "every context (a settings default, or a role assigned in '*', "
+            "names the policy)"
+        )
+    else:
+        where = "context" if len(contexts) == 1 else "contexts"
+        where += " " + ", ".join(map(repr, contexts))
+    named = ", ".join(
+        f"{_name(found)} ({found['type']} in {found['context']!r})"
+        for found in stranded
+    )
+    if count > len(stranded):
+        named += f", and {count - len(stranded)} more"
+    return (
+        f"{adopting} leaves {count} {instances} of its domain in {where} in no "
+        f"state or in several: {named}."
+    )

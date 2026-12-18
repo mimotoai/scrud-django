@@ -18,7 +18,9 @@ resource in no context is checked under the settings default, and only a
 superuser may make its transition, as scoped-rbac's object checks allow. In
 a context where no policy applies that the write keeps or moves the resource
 into, a grant conditioned on ``scrud_workflow`` allows nothing
-(`NoWorkflowPolicyDenied`); one it leaves is not asked (#4). Operators and
+(`NoWorkflowPolicyDenied`); one it leaves is not asked (#4), unless the
+writer's flows apply there (#70): then it is asked as one kept, the
+flows' transitions being the leaving ones. Operators and
 the `narrow` checks read the body as sent, a ``dict``; a CEL condition reads
 it with the context checked as its ``rbac_context`` (`condition_resource`).
 
@@ -35,6 +37,21 @@ superuser's is its own transition, not an override.
 An error under a stored policy the requester may not read, or about a stored
 resource they may not read, names neither the policy nor its states
 (`HiddenWorkflowTransitionError`).
+
+**Flows** (#70). A ``scrud_workflow`` grant naming a ``policy`` draws its
+transitions from that flow (`scrud_django.core.flows`): in each named
+context the check computes the write's transition under each of the
+writer's flows there (`requester_flows`; a superuser has none), ``None``
+where it is invalid under one (which refuses nothing by itself), and asks
+every grant with them in force (`authz.checking_flows`). A context's
+type-bound policy still refuses an invalid write as above; where none
+applies, a grant naming a flow under which the write's transition is one it
+grants allows it. The decision records, in each context, the writer's flows
+under which the write is a valid transition (`ContextDecision.flows`),
+whichever grant allowed it; a context without a type-bound policy has a
+decision only when it has such flows (`ContextDecision.flows_only`). A
+refusal's reasons name the flows tried, each only for a requester who may
+read its policy and adopted revision (`flows_tried_reasons`).
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -54,6 +71,7 @@ from scrud_django.core.authz import (
     _reading_every_context,
     _workflow_authorized,
     asking_workflow,
+    checking_flows,
     condition_resource,
     content_of,
     is_workflow_superuser,
@@ -64,6 +82,7 @@ from scrud_django.core.decisions import (
     NULL_CONTENT,
     WORKFLOW_ERRORS,
     ContextDecision,
+    FlowTransition,
     NullContent,
     WorkflowDecision,
     context_transition,
@@ -71,16 +90,21 @@ from scrud_django.core.decisions import (
     normalized_contexts_after,
     override_transition,
     snapshot_prior,
+    states_entered_by,
 )
 from scrud_django.core.facts import the_writes_checks
+from scrud_django.core.flows import may_name_flows, requester_flows
 from scrud_django.core.policy_revisions import (
     check_last_revision,
     check_type_and_context_kept,
+    validate_domain_policy,
     validate_revisioned_policy,
 )
+from scrud_django.core.urns import check_policy_urn, is_workflow_urn
 from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
+    ResourceUrnTakenError,
     WorkflowPolicyInvalidError,
     WorkflowTransitionError,
 )
@@ -93,6 +117,7 @@ from scrud_django.workflow import (
     WORKFLOW_POLICY_TYPE_URI,
     WorkflowPolicy,
     default_workflow_policy_for,
+    is_domain_form,
     is_revisioned,
     stored_policies_in,
     workflow_policies_for,
@@ -156,6 +181,9 @@ def check_policy_is_unique(content, pk=None):
     `lock_workflow_policy_type`
     (`scrud_django.core.writes.serialized_policy_save`), so that
     of two concurrent writes the second is refused."""
+    if is_domain_form(content):
+        # Any number of domain policies share a type and context (#70).
+        return
     resource_type = content.get("resource_type")
     contexts = rbac_contexts_of(content)
     stored = stored_policies_in(resource_type, contexts)
@@ -168,6 +196,19 @@ def check_policy_is_unique(content, pk=None):
             )
 
 
+def check_urn_free(body: Mapping, stored_pk: int | None) -> None:
+    """Refuse (`ResourceUrnTakenError`, 409) a ``WorkflowPolicy`` write
+    `body` whose ``urn`` a resource other than `stored_pk` has."""
+    urn = body.get("urn")
+    if is_workflow_urn(urn) and (
+        Resource.objects.using(write_db())
+        .filter(urn=urn)
+        .exclude(pk=stored_pk)
+        .exists()
+    ):
+        raise ResourceUrnTakenError(f"The URN {urn!r} is taken.")
+
+
 def validate_policy_write(
     body: Mapping, stored_pk: int | None, stored: Mapping | None
 ) -> None:
@@ -177,7 +218,9 @@ def validate_policy_write(
     create; `stored` is required, so that no caller leaves it out of a PUT
     and gets a create's checks, and a stored policy whose content is not an
     object is read as one with no field) whose ``rbac_context`` is present
-    but not a string (a policy is in exactly one context), that sets the
+    but not a string (a policy is in exactly one context), whose ``urn`` is
+    malformed or, on a replacement, changes the policy's (one that omits
+    it keeps the stored one; `scrud_django.core.urns.check_policy_urn`), that sets the
     server's ``last_revision``
     (`scrud_django.core.policy_revisions.check_last_revision`), that
     changes the ``resource_type`` or ``rbac_context`` of a policy that is
@@ -195,7 +238,9 @@ def validate_policy_write(
       `scrud_django.core.policy_revisions.validate_revisioned_policy` (its
       revisions read on `write_db`).
 
-    It never changes `body`."""
+    It never changes `body`. A ``urn`` another resource has is refused
+    too (`ResourceUrnTakenError`, 409; the save refuses it again, for a
+    race)."""
     if "rbac_context" in body and not isinstance(body["rbac_context"], str):
         raise WorkflowPolicyInvalidError(
             "A WorkflowPolicy's rbac_context must be a string (one context), "
@@ -207,9 +252,13 @@ def validate_policy_write(
         # Stored past the API as no object (null included): it has none of
         # the fields, the legacy form (`is_revisioned`).
         stored = {}
+    check_policy_urn(body, stored if stored_pk is not None else None)
+    check_urn_free(body, stored_pk)
     check_last_revision(body, stored)
     check_type_and_context_kept(body, stored_pk, stored, write_db())
-    if is_revisioned(body):
+    if is_domain_form(body):
+        validate_domain_policy(body, stored_pk, stored, write_db())
+    elif is_revisioned(body):
         validate_revisioned_policy(body, stored_pk, stored, write_db())
     else:
         _validate_legacy_policy(body, stored)
@@ -449,6 +498,19 @@ def workflow_check(
         return _decision(type_iri, write, stored_pk, None, prior, contexts_after, ())
     transitions = []
     superuser = is_workflow_superuser(request)
+    flows_by_context = _flows_by_context(
+        request,
+        type_iri,
+        contexts,
+        prior=prior,
+        proposed=proposed,
+        contexts_before=contexts_before,
+        contexts_after=contexts_after,
+    )
+
+    def flows_in(context) -> _FlowsIn:
+        return flows_by_context.get(context, _NO_FLOWS)
+
     for c, policy in policies:
         if policy is None:
             continue
@@ -478,11 +540,15 @@ def workflow_check(
                     entering=entering,
                     leaving=leaving,
                     overridden=overridden,
+                    flows=flows_in(c).valid(),
                 ),
             )
         )
     for policy, entry in transitions:
-        with errors_hidden_unless_readable(policy, request, prior, readable):
+        with (
+            errors_hidden_unless_readable(policy, request, prior, readable),
+            checking_flows(flows_in(entry.context).names()),
+        ):
             authorize(
                 request,
                 type_iri,
@@ -491,14 +557,36 @@ def workflow_check(
                 entry.context,
                 proposed,
                 narrow,
+                tried=flows_in(entry.context).pairs,
             )
     # Without a policy only the contexts the write keeps or puts the resource
     # in are asked: leaving one asks nothing there (#4), as a writer with no
     # grant there may leave it, so a grant conditioned on scrud_workflow
-    # there must not refuse the move.
+    # there must not refuse the move. Unless the writer's flows apply there
+    # (#70): leaving is then a transition under them (`_flows_by_context`),
+    # asked as any other, so a plain grant there allows it, and a flow
+    # grant only if it lists the leaving transition.
     for c, policy in policies:
-        if policy is None and c in contexts_after:
-            authorize_without_policy(request, type_iri, c, proposed, narrow)
+        if policy is None and (c in contexts_after or flows_in(c).pairs):
+            with checking_flows(flows_in(c).names()):
+                authorize_without_policy(
+                    request, type_iri, c, proposed, narrow, tried=flows_in(c).pairs
+                )
+    # A context no type-bound policy applies in records the writer's flows
+    # there, when the write is a valid transition under one of them.
+    flows_only = [
+        ContextDecision(
+            context=c,
+            policy=None,
+            transition=None,
+            error=None,
+            entering=flows_in(c).entering,
+            leaving=c in contexts_before and c not in contexts_after,
+            flows=flows_in(c).valid(),
+        )
+        for c, policy in policies
+        if policy is None and flows_in(c).valid()
+    ]
     decision = _decision(
         type_iri,
         write,
@@ -506,7 +594,7 @@ def workflow_check(
         request_actor(request),
         prior,
         contexts_after,
-        [entry for _, entry in transitions],
+        [entry for _, entry in transitions] + flows_only,
     )
     # The post-save check lets a grant conditioned on scrud_workflow allow
     # only the one write authorized here: of this resource, of this type.
@@ -519,6 +607,78 @@ def workflow_check(
             decision=decision,
         )
     return decision
+
+
+@dataclass(frozen=True)
+class _FlowsIn:
+    """The writer's flows (#70) in one context of a write: each
+    ``(Flow, TransitionData or None)``, the write's transition under it
+    (``None``: no valid transition there), and whether the write is
+    `entering` the context."""
+
+    pairs: tuple = ()
+    entering: bool = False
+
+    def names(self) -> dict[int, str | None]:
+        """Policy pk -> the transition's name (`authz.checking_flows`)."""
+        return {
+            flow.pk: None if data is None else data.transition
+            for flow, data in self.pairs
+        }
+
+    def valid(self) -> tuple[FlowTransition, ...]:
+        """The `FlowTransition` of each flow the write is a valid transition
+        under, ordered by URN."""
+        found = [
+            FlowTransition(
+                urn=flow.urn,
+                revision=flow.revision,
+                transition=data,
+                entered=states_entered_by(data, self.entering),
+            )
+            for flow, data in self.pairs
+            if data is not None
+        ]
+        return tuple(sorted(found, key=lambda flow: flow.urn))
+
+
+_NO_FLOWS = _FlowsIn()
+
+
+def _flows_by_context(
+    request, type_iri, contexts, *, prior, proposed, contexts_before, contexts_after
+) -> dict[str | None, _FlowsIn]:
+    """The writer's flows (`requester_flows`, for the request's action) in
+    each named context of a write, with the write's transition under each
+    (`context_transition`; ``None`` for a workflow error), entering and
+    leaving the context as the type-bound transition there does. A
+    superuser has none; nor has a writer whose policy names no flow on the
+    type there (`may_name_flows`, told from the merged policy the write's
+    other checks build), whose grants are then not read again."""
+    named = [c for c in contexts if isinstance(c, str)]
+    action = access.action_iri_for(request.method)
+    if not named or not may_name_flows(request, type_iri, named, action=action):
+        return {}
+    found = requester_flows(request, type_iri, named, action=action)
+    by_context = {}
+    for c in named:
+        entering = is_entering(c, prior=prior, contexts_before=contexts_before)
+        leaving = c in contexts_before and c not in contexts_after
+        pairs = []
+        for grant_set in found.get(c, ()):
+            try:
+                data = context_transition(
+                    grant_set.flow.policy,
+                    prior,
+                    proposed,
+                    entering=entering,
+                    leaving=leaving,
+                )
+            except WORKFLOW_ERRORS:
+                data = None
+            pairs.append((grant_set.flow, data))
+        by_context[c] = _FlowsIn(tuple(pairs), entering)
+    return by_context
 
 
 def _transition_or_override(policy, prior, proposed, *, entering, leaving, superuser):
@@ -594,11 +754,56 @@ def errors_hidden_unless_readable(workflow_policy, request, prior=None, readable
         raise
 
 
+def flows_tried_reasons(request, tried) -> tuple[str, ...]:
+    """The refusal's reasons naming the flows tried (#70): for each
+    ``(Flow, TransitionData or None)`` of `tried`, its URN, adopted revision
+    and the transition the write is under it, only when the requester may
+    read (``http.GET``) both the stored policy and that revision in one of
+    their contexts, as #62's hidden-errors rule
+    (`errors_hidden_unless_readable`); a flow they may not read is left
+    out."""
+    reasons = []
+    for flow, data in tried:
+        stored = (flow.policy.resource, getattr(flow.policy, "revision", None))
+        if any(
+            resource is None
+            or not may_read_in_context(
+                request, type_uri, content_of(resource), resource.rbac_contexts
+            )
+            for type_uri, resource in zip(
+                (WORKFLOW_POLICY_TYPE_URI, WORKFLOW_POLICY_REVISION_TYPE_URI),
+                stored,
+                strict=True,
+            )
+        ):
+            continue
+        seen = (
+            "no valid transition"
+            if data is None
+            else f"the transition {data.transition!r}"
+        )
+        reasons.append(
+            f"The workflow {flow.urn} (revision {flow.revision}) saw {seen}."
+        )
+    return tuple(reasons)
+
+
 def authorize(
-    request, type_iri, workflow_policy, transition_data, rbac_context, data, narrow=()
+    request,
+    type_iri,
+    workflow_policy,
+    transition_data,
+    rbac_context,
+    data,
+    narrow=(),
+    *,
+    tried=(),
 ):
     """Raise unless the user may make `transition_data`'s transition in
-    `rbac_context` (``None``: the resource is in no context)."""
+    `rbac_context` (``None``: the resource is in no context), under the
+    type-bound `workflow_policy` or, through a grant naming one, under one
+    of the writer's flows (`authz.checking_flows` in force). The refusal's
+    reasons name the flows `tried` (`flows_tried_reasons`)."""
     if not allowed(
         request, type_iri, rbac_context, transition_data.transition, data, narrow
     ):
@@ -609,16 +814,22 @@ def authorize(
             message="The user isn't authorized to perform this state transition on this resource.",
             reasons=refusal_reasons(
                 request, type_iri, rbac_context, transition_data.transition, data
-            ),
+            )
+            + flows_tried_reasons(request, tried),
         )
 
 
-def authorize_without_policy(request, type_iri, rbac_context, data, narrow=()):
+def authorize_without_policy(
+    request, type_iri, rbac_context, data, narrow=(), *, tried=()
+):
     """Where no workflow policy applies there is no transition: a grant
     conditioned on ``scrud_workflow`` allows nothing there (it is asked
-    with no transition, ``None``), and the write is refused
+    with no transition, ``None``), unless it names one of the writer's
+    flows (#70, `authz.checking_flows` in force), under which the write's
+    transition is one it grants; and the write is refused
     (`NoWorkflowPolicyDenied`, 403) when such a grant is the reason it would
-    otherwise be allowed. Where the user holds no grant at all, or an
+    otherwise be allowed, its reasons naming the flows `tried`
+    (`flows_tried_reasons`). Where the user holds no grant at all, or an
     unconditional or CEL one, the object and post-save checks decide."""
     if allowed(request, type_iri, rbac_context, None, data, narrow):
         return
@@ -633,6 +844,7 @@ def authorize_without_policy(request, type_iri, rbac_context, data, narrow=()):
         return
     raise NoWorkflowPolicyDenied(
         reasons=refusal_reasons(request, type_iri, rbac_context, None, data)
+        + flows_tried_reasons(request, tried)
     )
 
 

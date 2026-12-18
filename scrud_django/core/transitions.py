@@ -513,6 +513,11 @@ def governing(
     return governed
 
 
+def governed_iris() -> frozenset[str]:
+    """The type IRIs an app's own model is governed under (`govern`)."""
+    return frozenset(governed.iri for governed in list(_GOVERNED.values()))
+
+
 def governed_models(iri: str) -> list[tuple[type[Model], Governed]]:
     """Each model governed under the type `iri` (`govern`), with the
     registration whose state and contexts decide its checked writes: for a
