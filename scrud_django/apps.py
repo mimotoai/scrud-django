@@ -43,6 +43,8 @@ class ScrudConfig(AppConfig):
             check_drf_registrations_routed,
             check_drf_settings_on_ninja,
             check_governed_versions,
+            check_haystack_adapter,
+            check_haystack_index,
             check_isolation_level,
             check_list_filters,
             check_overlong_contexts,
@@ -69,6 +71,8 @@ class ScrudConfig(AppConfig):
         checks.register(check_overlong_contexts, checks.Tags.database)
         checks.register(check_context_drift, checks.Tags.database)
         checks.register(check_write_routing)
+        checks.register(check_haystack_adapter)
+        checks.register(check_haystack_index)
         checks.register(check_isolation_level, checks.Tags.database)
         checks.register(check_list_filters, checks.Tags.urls)
         checks.register(check_api_namespaces, checks.Tags.urls)

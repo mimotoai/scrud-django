@@ -43,6 +43,8 @@ BUILT_IN_CACHES = [
     "INDEXING_POLICY_REGISTRATION_",
     "WORKFLOW_POLICY_RESOURCE_TYPE_",
     "WORKFLOW_POLICY_REGISTRATION_",
+    "WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_",
+    "WORKFLOW_POLICY_REVISION_REGISTRATION_",
 ]
 
 
@@ -168,6 +170,7 @@ def test_built_in_specs_name_document_media_types():
         "json-ld": "application/ld+json",
         "indexing-policies": None,
         "workflow-policies": None,
+        "workflow-policy-revisions": None,
     }
 
 

@@ -13,6 +13,7 @@ from .fixtures import *  # noqa
 from .fixtures import (
     RESOURCE_ENDPOINT_DETAIL_NAME,
     RESOURCE_ENDPOINT_LIST_NAME,
+    ignoring_search_deprecation,
     last_modified_for,
 )
 from .front_ends import api_url, hsr_url
@@ -407,4 +408,6 @@ def test_last_modified_agrees_with_envelope_when_use_tz_is_false(
         }
         assert envelopes[href]["last_modified"] == header
         assert last_modified_for(resource) == header
-        assert ResourceIndex().prepare(resource)["modified_at"] == header
+        with ignoring_search_deprecation():
+            index = ResourceIndex()
+        assert index.prepare(resource)["modified_at"] == header

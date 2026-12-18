@@ -32,6 +32,46 @@ CEL_ENVIRONMENT = new_environment({})
 logger = logging.getLogger("scrud_django.workflow")
 
 WORKFLOW_POLICY_TYPE_URI = "http://api.openteams.com/json-ld/WorkflowPolicy"
+# The built-in type of a policy's revisions: the state fields of a policy,
+# kept under a (policy, revision) pair.
+WORKFLOW_POLICY_REVISION_TYPE_URI = (
+    "http://api.openteams.com/json-ld/WorkflowPolicyRevision"
+)
+WORKFLOW_POLICY_REVISION_SLUG = "workflow-policy-revisions"
+# The fields of a policy a revision holds.
+STATE_FIELDS = ("initial_states", "states", "transitions", "restrict_update")
+# The state fields a policy in the legacy form has, all three (`is_revisioned`).
+LEGACY_STATE_FIELDS = ("initial_states", "states", "transitions")
+# The fields of a policy in the revisioned form only, one of which it has
+# (`is_revisioned`).
+REVISIONED_FIELDS = ("name", "adopted", "last_revision")
+
+
+def is_revisioned(content) -> bool:
+    """Whether the ``WorkflowPolicy`` content `content` is in the revisioned
+    form (#62): an object with none of ``initial_states``, ``states`` and
+    ``transitions`` (`LEGACY_STATE_FIELDS`), its states being kept in its
+    revisions, ``WorkflowPolicyRevision`` resources, and ``adopted`` naming
+    the one in effect, and with at least one of ``name``, ``adopted`` and
+    ``last_revision`` (`REVISIONED_FIELDS`). Any other content is in the
+    legacy form, whose states are its own and take effect as they are
+    written: one with state fields, and one stored past the API with
+    neither form's fields (``{}``, or content that is not an object), an
+    empty policy in which no content is a state, refusing every write it
+    governs, as it was before revisions."""
+    return (
+        isinstance(content, Mapping)
+        and not any(field in content for field in LEGACY_STATE_FIELDS)
+        and any(field in content for field in REVISIONED_FIELDS)
+    )
+
+
+def state_fields_of(content: Mapping) -> dict:
+    """The state fields (`STATE_FIELDS`) of the ``WorkflowPolicyRevision``
+    content `content` that it has: the policy content a revision is
+    compiled as."""
+    return {field: content[field] for field in STATE_FIELDS if field in content}
+
 
 # The transitions scrud-django names itself. A policy may not define a
 # transition with their prefix, `RESERVED_TRANSITION_PREFIX`.
@@ -131,11 +171,14 @@ class WorkflowPolicy:
     under the policy succeeds.
     """
 
-    def __init__(self, policy, resource=None, default_for=None):
+    def __init__(self, policy, resource=None, default_for=None, revision=None):
         """`policy` is the policy's content; `resource` the stored
         ``WorkflowPolicy`` resource it comes from, or ``None`` for a policy from
         settings, whose type URI is `default_for` (``None``: the content's
-        ``resource_type``)."""
+        ``resource_type``). For a revisioned policy (`is_revisioned`),
+        `revision` is the ``WorkflowPolicyRevision`` resource it adopts and
+        `policy` that revision's state fields (`state_fields_of`);
+        `resource` is still the policy."""
         if not isinstance(policy, Mapping):
             raise ImproperlyConfigured(
                 f"Invalid workflow policy: it must be an object, not {policy!r}."
@@ -143,6 +186,7 @@ class WorkflowPolicy:
         self.policy = policy
         self.resource = resource
         self.default_for = default_for
+        self.revision = revision
         self.initial_state_expressions = {}
         self.state_expressions = {}
         # from state -> to state -> transition name
@@ -158,11 +202,12 @@ class WorkflowPolicy:
     def reference(self):
         """What a workflow error names as its policy, never its content: a
         stored policy by its URL (`StoredPolicyReference`, which RBAC
-        protects; the writer may not be allowed to read it), a policy from
-        settings by the type it is the default for (`DefaultPolicyReference`).
+        protects; the writer may not be allowed to read it), with the
+        revision it adopts, if any; a policy from settings by the type it is
+        the default for (`DefaultPolicyReference`).
         """
         if self.resource is not None:
-            return StoredPolicyReference(self.resource)
+            return StoredPolicyReference(self.resource, self.revision)
         type_uri = self.default_for
         if type_uri is None and isinstance(self.policy, Mapping):
             type_uri = self.policy.get("resource_type")
@@ -580,11 +625,13 @@ class CompiledPolicyCache:
     conditions are compiled once per version rather than for every context of
     every write: a bounded LRU cache of at most `maxsize` policies, keyed by
     the stored resource's pk, ETag and ``modified_at`` (every write through
-    ``ResourceRegistration`` or the API gives it a new ETag). A hit whose
-    content differs from the resource's (a save that kept the ETag) is
-    compiled again. Safe to share between threads: the entries are read and
-    changed under a lock, and a compiled policy is not changed after it is
-    built (settings defaults are shared the same way). A policy that does not
+    ``ResourceRegistration`` or the API gives it a new ETag), and, for a
+    revisioned policy, its adopted revision's too (so adopting another
+    revision compiles that one). A hit whose content differs from the
+    resource's (a save that kept the ETag) is compiled again. Safe to share
+    between threads: the entries are read and changed under a lock, and a
+    compiled policy is not changed after it is built (settings defaults are
+    shared the same way). A policy that does not
     compile is not cached: each lookup raises ``ImproperlyConfigured``."""
 
     def __init__(self, maxsize=STORED_POLICY_CACHE_SIZE):
@@ -600,24 +647,36 @@ class CompiledPolicyCache:
         with self._lock:
             self._entries.clear()
 
-    def get(self, resource):
-        """The `WorkflowPolicy` of the stored ``WorkflowPolicy`` `resource`:
-        a copy of the cached compiled policy that names `resource` (its
-        ``resource`` and ``policy`` are this lookup's)."""
+    def get(self, resource, revision=None):
+        """The `WorkflowPolicy` of the stored ``WorkflowPolicy`` `resource`
+        (with `revision`, the ``WorkflowPolicyRevision`` it adopts, compiled
+        from that revision's state fields, `state_fields_of`): a copy of the
+        cached compiled policy that names `resource` and `revision` (its
+        ``resource``, ``revision`` and ``policy`` are this lookup's)."""
         key = (resource.pk, resource.etag, resource.modified_at)
+        if revision is None:
+            content = resource.content
+        else:
+            key += (revision.pk, revision.etag, revision.modified_at)
+            content = state_fields_of(revision.content)
         with self._lock:
             compiled = self._entries.get(key)
-            if compiled is not None and compiled.policy == resource.content:
+            if compiled is not None and compiled.policy == content:
                 self._entries.move_to_end(key)
             else:
                 compiled = None
         if compiled is None:
-            content = copy.deepcopy(resource.content)
             try:
-                compiled = WorkflowPolicy(content)
+                compiled = WorkflowPolicy(copy.deepcopy(content))
             except ImproperlyConfigured as e:
+                if revision is None:
+                    raise ImproperlyConfigured(
+                        f"Stored WorkflowPolicy pk {resource.pk} is invalid "
+                        f"(scrud_django.E005): {e}"
+                    ) from e
                 raise ImproperlyConfigured(
-                    f"Stored WorkflowPolicy pk {resource.pk} is invalid "
+                    f"Stored WorkflowPolicyRevision pk {revision.pk}, adopted "
+                    f"by the WorkflowPolicy pk {resource.pk}, is invalid "
                     f"(scrud_django.E005): {e}"
                 ) from e
             with self._lock:
@@ -626,8 +685,9 @@ class CompiledPolicyCache:
                 while len(self._entries) > self.maxsize:
                     self._entries.popitem(last=False)
         policy = copy.copy(compiled)
-        policy.policy = resource.content
+        policy.policy = content
         policy.resource = resource
+        policy.revision = revision
         return policy
 
 
@@ -640,12 +700,23 @@ STORED_POLICY_CACHE = CompiledPolicyCache()
 WORKFLOW_POLICY_TYPE_HELD = "_scrud_workflow_policy_type_held"
 
 
+def takes_policy_lock(type_uri):
+    """Whether a write of a resource of the type `type_uri` takes
+    `lock_workflow_policy_type`: a ``WorkflowPolicy``'s does, and a
+    ``WorkflowPolicyRevision``'s, so that a revision's numbering (and, with
+    it, a policy's adoption and deletion) is serialized with the policy
+    writes."""
+    return type_uri in (WORKFLOW_POLICY_TYPE_URI, WORKFLOW_POLICY_REVISION_TYPE_URI)
+
+
 def lock_workflow_policy_type(using):
     """Lock the ``WorkflowPolicy`` resource type's rows (``select_for_update``)
     on database `using`, inside the caller's transaction: ``WorkflowPolicy``
-    writes take it before they re-check uniqueness, so they run one at a
-    time. Where the database has it (PostgreSQL), the lock is ``FOR NO KEY
-    UPDATE``: it still excludes the next policy writer, but not the foreign
+    writes take it before they re-check uniqueness, and
+    ``WorkflowPolicyRevision`` writes before they re-check their number
+    (`takes_policy_lock`), so they run one at a time. Where the database
+    has it (PostgreSQL), the lock is ``FOR NO KEY UPDATE``: it still
+    excludes the next policy writer, but not the foreign
     key check (``FOR KEY SHARE``) of a ``ResourceRemoval`` row a concurrent
     delete of a policy inserts, which ``FOR UPDATE`` blocked into a
     deadlock. (SQLite ignores the lock: one writer holds the whole database.
@@ -675,8 +746,15 @@ def workflow_policy_for(resource_type, context):
 
     It is the one stored ``WorkflowPolicy`` resource for the type in
     `context` (`stored_policies_for`); a ``WorkflowPolicy`` write that would
-    make a second one is refused. Without one, it is the settings default for
-    the type (`default_workflow_policy_for`). A policy stored in one context
+    make a second one is refused. A revisioned one (`is_revisioned`) is in
+    effect as the revision it adopts
+    (``scrud_django.core.policy_revisions.adopted_revision``), compiled from
+    that revision's state fields, its ``resource`` still the policy and its
+    ``revision`` that revision; one adopting none is not in effect. A
+    policy with neither form's fields (stored past the API) is in the
+    legacy form, an empty policy refusing every write it governs. Without
+    one, it is the settings default for the type
+    (`default_workflow_policy_for`). A policy stored in one context
     never applies in another. Several stored policies for the type in
     `context` (stored before policies were unique, or past the API) raise
     ``ImproperlyConfigured``: none of them is picked, so the writes they
@@ -686,6 +764,10 @@ def workflow_policy_for(resource_type, context):
     ``ResourceMixin.get_workflow_policy`` both use it, through
     `workflow_policies_for`. A stored policy is compiled once per version
     (`STORED_POLICY_CACHE`); the stored resources are read on every call.
+    An adopted revision is read on the write database, as the policies are,
+    one query per revisioned policy; an ``adopted`` naming none of the
+    policy's revisions in its context (stored past the API) raises
+    ``ImproperlyConfigured``, as several policies do.
     """
     return next(workflow_policies_for(resource_type, [context]))[1]
 
@@ -698,6 +780,9 @@ def workflow_policies_for(resource_type, contexts):
     caller that stops at an earlier context does not see it."""
     contexts = list(contexts)
     stored = stored_policies_in(resource_type, contexts)
+    # The adopted revision of each revisioned policy, read once (a policy
+    # in several contexts is asked for in each).
+    adopted = {}
     for context in contexts:
         policies = stored[context]
         if len(policies) > 1:
@@ -707,7 +792,36 @@ def workflow_policies_for(resource_type, contexts):
                 f"{_type_uri(resource_type)!r} in context {context!r}; there must "
                 "be at most one."
             )
-        if policies:
-            yield context, STORED_POLICY_CACHE.get(policies[0])
-        else:
+        if not policies:
             yield context, default_workflow_policy_for(resource_type)
+            continue
+        (policy,) = policies
+        if not is_revisioned(policy.content):
+            yield context, STORED_POLICY_CACHE.get(policy)
+        elif policy.content.get("adopted") is None:
+            # Nothing adopted: not in effect.
+            yield context, default_workflow_policy_for(resource_type)
+        else:
+            if policy.pk not in adopted:
+                adopted[policy.pk] = _adopted_revision(policy)
+            revision = adopted[policy.pk]
+            if revision is None:
+                raise ImproperlyConfigured(
+                    f"The WorkflowPolicy pk {policy.pk}, for "
+                    f"{_type_uri(resource_type)!r} in context {context!r}, adopts "
+                    f"{policy.content.get('adopted')!r}, which is the number of "
+                    "none of its revisions in its context."
+                )
+            yield context, STORED_POLICY_CACHE.get(policy, revision)
+
+
+def _adopted_revision(policy):
+    """The revision the stored revisioned ``WorkflowPolicy`` `policy`
+    adopts (``core.policy_revisions.adopted_revision``), read on the write
+    database as the policies are (`stored_policies_in`), or ``None``."""
+    from django.db import router
+
+    from scrud_django.core.policy_revisions import adopted_revision
+    from scrud_django.models import Resource
+
+    return adopted_revision(policy.pk, policy.content, router.db_for_write(Resource))

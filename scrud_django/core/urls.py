@@ -412,11 +412,11 @@ def versioned_namespace(
         raise NoReverseMatch(str(exc)) from exc
 
 
-def _reverse_in_version(version, full, names, *, args, kwargs, request):
+def _reverse_in_version(version, full, names, *, args, kwargs, request, probe=False):
     """The URL of the first of `names` the API version `version` routes
     (within its full namespace `full` only); ``NoReverseMatch`` (logged at
-    ERROR) when it routes none: a link of a version never points into
-    another, nor at a global name."""
+    ERROR, unless `probe`) when it routes none: a link of a version never
+    points into another, nor at a global name."""
     error = None
     for name in names:
         qualified = name if ":" in name else f"{full}:{name}"
@@ -424,6 +424,8 @@ def _reverse_in_version(version, full, names, *, args, kwargs, request):
             return reverse(qualified, args=args or None, kwargs=kwargs, request=request)
         except NoReverseMatch as exc:
             error = exc
+    if probe:
+        raise error
     logger.error(
         "The API version %r (namespace %r) routes no %s: a link of a version "
         "is reversed within it alone, never another version's or a global "
@@ -472,17 +474,35 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
     `name` is reversed within the version's full namespace only, with no
     fallback: ``NoReverseMatch``, logged at ERROR, when the version does not
     route it."""
+    return _absolute_reverse(
+        name, args=args, kwargs=kwargs, request=request, namespace=namespace
+    )
+
+
+def _absolute_reverse(name, *, args, kwargs, request, namespace, probe=False):
+    """`absolute_reverse`; with `probe`, only whether `name` reverses: the
+    path is reversed (`request` is read for where it was resolved, never
+    for its host) and a version routing no `name` is not logged at ERROR."""
     versioned = versioned_namespace(request, namespace)
+    link_request = None if probe else request
     if versioned is not None:
         return _reverse_in_version(
-            *versioned, (name,), args=args, kwargs=kwargs, request=request
+            *versioned,
+            (name,),
+            args=args,
+            kwargs=kwargs,
+            request=link_request,
+            probe=probe,
         )
     match = getattr(request, "resolver_match", None)
     namespace = getattr(match, "namespace", "") or namespace
     if namespace and ":" not in name:
         try:
             return reverse(
-                f"{namespace}:{name}", args=args or None, kwargs=kwargs, request=request
+                f"{namespace}:{name}",
+                args=args or None,
+                kwargs=kwargs,
+                request=link_request,
             )
         except NoReverseMatch:
             logger.debug(
@@ -491,7 +511,7 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
                 namespace,
             )
     try:
-        return reverse(name, args=args or None, kwargs=kwargs, request=request)
+        return reverse(name, args=args or None, kwargs=kwargs, request=link_request)
     except NoReverseMatch as error:
         namespaces = api_namespaces()
         if (
@@ -508,7 +528,7 @@ def absolute_reverse(name, *, args=(), kwargs=None, request=None, namespace=None
                     f"{api_namespace}:{name}",
                     args=args or None,
                     kwargs=kwargs,
-                    request=request,
+                    request=link_request,
                 )
             except NoReverseMatch:
                 pass
@@ -601,26 +621,16 @@ def type_reverse(
     other view of the project is named; ``NoReverseMatch`` (logged at ERROR
     on ``scrud_django.urls``) when that API routes none. ``ValueError`` for
     another `kind`."""
-    from scrud_django.core.types import route_name
-
-    if kind not in ROUTE_KINDS:
-        raise ValueError(f"type_reverse: {kind!r} is not one of {ROUTE_KINDS}.")
-    if _code_declared(resource_type) or not _family_type(resource_type, request):
-        # Its own route, exactly as before families.
-        return absolute_reverse(
-            route_name(resource_type, kind, families=False),
-            args=[key] if kind == "detail" else [],
-            request=request,
-            namespace=namespace,
-        )
-    kwargs = {"type_slug": resource_type.slug}
-    if kind == "detail":
-        kwargs["slug"] = key
+    name, args, kwargs, family = _type_route(
+        resource_type, kind, key=key, request=request, caller="type_reverse"
+    )
     try:
         return absolute_reverse(
-            FAMILY_ROUTES[kind], kwargs=kwargs, request=request, namespace=namespace
+            name, args=args, kwargs=kwargs, request=request, namespace=namespace
         )
     except NoReverseMatch:
+        if not family:
+            raise
         logger.error(
             "The type %r (slug %r) has no route of its own and the API "
             "serving the request routes no %r: its link cannot be reversed.",
@@ -629,6 +639,57 @@ def type_reverse(
             FAMILY_ROUTES[kind],
         )
         raise
+
+
+def type_routed(
+    resource_type,
+    kind: Literal["list", "detail"],
+    *,
+    key=None,
+    request=None,
+    namespace=None,
+) -> bool:
+    """Whether `type_reverse` finds `resource_type`'s route of `kind` (of
+    its item `key`, for ``"detail"``), asked as it would be asked, but
+    reversing the path only (`request` is read for where it was resolved,
+    never for its host) and logging nothing at ERROR when there is none
+    (``NoReverseMatch``, or ``LookupError`` for a type the serving version
+    does not serve): a caller that links where it can decides first.
+    ``ValueError`` for another `kind`."""
+    try:
+        name, args, kwargs, _ = _type_route(
+            resource_type, kind, key=key, request=request, caller="type_routed"
+        )
+        _absolute_reverse(
+            name,
+            args=args,
+            kwargs=kwargs,
+            request=request,
+            namespace=namespace,
+            probe=True,
+        )
+    except (NoReverseMatch, LookupError):
+        return False
+    return True
+
+
+def _type_route(resource_type, kind, *, key, request, caller):
+    """``(name, args, kwargs, family)``: the route `type_reverse` reverses
+    for `resource_type`'s `kind` (its own, by the slug the serving version
+    serves it under, ``LookupError`` when none; else, for a type a family
+    serves, the family router's, `family` true)."""
+    from scrud_django.core.types import route_name
+
+    if kind not in ROUTE_KINDS:
+        raise ValueError(f"{caller}: {kind!r} is not one of {ROUTE_KINDS}.")
+    if _code_declared(resource_type) or not _family_type(resource_type, request):
+        # Its own route, exactly as before families.
+        name = route_name(resource_type, kind, families=False)
+        return name, [key] if kind == "detail" else [], None, False
+    kwargs = {"type_slug": resource_type.slug}
+    if kind == "detail":
+        kwargs["slug"] = key
+    return FAMILY_ROUTES[kind], [], kwargs, True
 
 
 def _code_declared(resource_type) -> bool:

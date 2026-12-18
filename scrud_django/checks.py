@@ -4,6 +4,7 @@ import contextlib
 import re
 from urllib.parse import unquote
 
+from django.apps import apps
 from django.core import checks
 from django.db import (
     DEFAULT_DB_ALIAS,
@@ -197,8 +198,8 @@ def not_checked(alias):
 
 def could_not_run(checked, alias, problem, hint=None):
     """A Warning (``scrud_django.W007``) that the database check reporting
-    `checked` (its IDs; several, ``"scrud_django.E002, E003, E005 and
-    W001"``, are named as checks) failed on database `alias`, which is
+    `checked` (its IDs; several, ``"scrud_django.E002, E003, E005, E021,
+    W001 and W015"``, are named as checks) failed on database `alias`, which is
     migrated, with `problem` (an error, as text). On a database that is not migrated,
     or holds none of scrud_django's tables, the database checks report
     nothing (`not_checked`), so that ``migrate`` can run; on a migrated one
@@ -248,20 +249,53 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
       server-side may not, or that cannot be checked at all (any other error
       compiling it is reported, never raised): every write of its type in
       its contexts fails with ``ImproperlyConfigured`` (a 500) until it is
-      fixed or deleted;
+      fixed or deleted. A revisioned policy (``is_revisioned``) has no state
+      fields to check; E005 covers each stored ``WorkflowPolicyRevision``
+      whose state fields fail the same checks instead;
+    - ``scrud_django.E021`` for each revisioned policy whose ``adopted``
+      (when not absent or ``null``) names none of its own revisions in its
+      context (`adopted_revision`, the rule the policy lookup applies): its
+      type's writes there fail with ``ImproperlyConfigured`` until it adopts
+      one of them or ``null``;
     - ``scrud_django.W001`` for each policy stored with a list ``rbac_context``
       (before 0.12.0, or server-side). It applies in each of those contexts, and
-      updating or deleting it needs rights in all of them.
+      updating or deleting it needs rights in all of them;
+    - ``scrud_django.W015`` for each policy in the legacy form
+      (``is_revisioned``: one with state fields, or one stored past the API
+      with neither form's fields) that passes E005 but lacks some of
+      ``initial_states``, ``states`` and ``transitions``, which a write
+      through the API needs. It fails closed: it is in effect as stored, a
+      missing field read as empty (none of them: no content is in a state,
+      and every write of its type in its contexts is refused), as it was
+      before revisions (#62), when nothing reported it.
 
     A database error reading a migrated database is reported
     (`could_not_run`, ``scrud_django.W007``).
     """
     from django.core.exceptions import ImproperlyConfigured
-    from django.db.utils import OperationalError, ProgrammingError
 
+    from scrud_django.core.policy_revisions import adopted_revision
     from scrud_django.mixins.resource_mixin import rbac_contexts_of
     from scrud_django.models import Resource
-    from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI, WorkflowPolicy
+    from scrud_django.workflow import (
+        LEGACY_STATE_FIELDS,
+        WORKFLOW_POLICY_REVISION_TYPE_URI,
+        WORKFLOW_POLICY_TYPE_URI,
+        WorkflowPolicy,
+        is_revisioned,
+        state_fields_of,
+    )
+
+    def problem_with(fields):
+        """Why `fields` fail WorkflowPolicy's checks, or None."""
+        try:
+            WorkflowPolicy(fields)
+        except ImproperlyConfigured as error:
+            return f"does not pass WorkflowPolicy's checks: {error}"
+        except Exception as error:  # noqa: BLE001
+            # Never fail `check --database` or `migrate` on one policy.
+            return f"could not be checked: {type(error).__name__}: {error}"
+        return None
 
     found = []
     for alias in databases or ():
@@ -273,10 +307,26 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                 .filter(resource_type__type_uri=WORKFLOW_POLICY_TYPE_URI)
                 .order_by("pk")
             )
-        except (OperationalError, ProgrammingError) as error:
+            revisions = list(
+                Resource.objects.using(alias)
+                .filter(resource_type__type_uri=WORKFLOW_POLICY_REVISION_TYPE_URI)
+                .order_by("pk")
+            )
+            # The revisioned policies whose adopted (not absent or null)
+            # names none of their revisions (E021), read here, where a
+            # database error is reported (W007) rather than raised.
+            missing_adopted = {
+                policy.pk
+                for policy in stored
+                if isinstance(policy.content, dict)
+                and is_revisioned(policy.content)
+                and policy.content.get("adopted") is not None
+                and adopted_revision(policy.pk, policy.content, alias) is None
+            }
+        except DatabaseError as error:
             found.append(
                 could_not_run(
-                    "scrud_django.E002, E003, E005 and W001",
+                    "scrud_django.E002, E003, E005, E021, W001 and W015",
                     alias,
                     error_text(error),
                 )
@@ -309,13 +359,8 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                 else f"in contexts {contexts!r}"
             )
             problem = None
-            try:
-                WorkflowPolicy(content)
-            except ImproperlyConfigured as error:
-                problem = f"does not pass WorkflowPolicy's checks: {error}"
-            except Exception as error:  # noqa: BLE001
-                # Never fail `check --database` or `migrate` on one policy.
-                problem = f"could not be checked: {type(error).__name__}: {error}"
+            if not is_revisioned(content):
+                problem = problem_with(content)
             if problem is not None:
                 found.append(
                     checks.Error(
@@ -331,8 +376,67 @@ def check_stored_workflow_policies(app_configs, databases=None, **kwargs):
                         id="scrud_django.E005",
                     )
                 )
+            elif not is_revisioned(content) and (
+                missing := [f for f in LEGACY_STATE_FIELDS if f not in content]
+            ):
+                found.append(
+                    checks.Warning(
+                        f"WorkflowPolicy pk {policy.pk} for {type_uri!r} {where} "
+                        f"lacks {', '.join(missing)}: a policy with state fields "
+                        "of its own (the legacy form) needs all of "
+                        "initial_states, states and transitions.",
+                        hint=(
+                            "PUT it with all three (or in the revisioned form, "
+                            "with a name), or delete it (through the API or "
+                            "ResourceRegistration.delete) on this migrated "
+                            "database. Until then it is in effect as stored and "
+                            "fails closed: a missing field is read as empty "
+                            "(none of the three: no content is in a state, and "
+                            "every write of its type in its contexts is "
+                            "refused)."
+                        ),
+                        id="scrud_django.W015",
+                    )
+                )
+            adopted = content.get("adopted")
+            if policy.pk in missing_adopted:
+                found.append(
+                    checks.Error(
+                        f"WorkflowPolicy pk {policy.pk} for {type_uri!r} {where} "
+                        f"adopts revision {adopted!r}, which it does not have.",
+                        hint=(
+                            "PUT it adopting one of its revisions (or null); "
+                            "until then its type's writes there fail with "
+                            "ImproperlyConfigured."
+                        ),
+                        id="scrud_django.E021",
+                    )
+                )
             if isinstance(content.get("rbac_context"), (list, tuple)):
                 listed.append(policy)
+        for revision in revisions:
+            content = revision.content if isinstance(revision.content, dict) else {}
+            problem = problem_with(state_fields_of(content))
+            if problem is not None:
+                found.append(
+                    checks.Error(
+                        f"WorkflowPolicyRevision pk {revision.pk} (revision "
+                        f"{content.get('revision')} of policy "
+                        f"{content.get('policy')}) {problem}",
+                        hint=(
+                            "Revisions cannot be changed: draft a valid "
+                            "revision and adopt it (or PUT the policy with "
+                            "adopted: null), then delete this one (through "
+                            "the API or ResourceRegistration.delete); a "
+                            "revision its policy does not adopt can be "
+                            "deleted directly. Until then, if its policy "
+                            "adopts it, every write of the policy's type in "
+                            "its contexts fails with ImproperlyConfigured "
+                            "(a 500)."
+                        ),
+                        id="scrud_django.E005",
+                    )
+                )
         for (type_uri, context), pks in by_type_and_context.items():
             if len(pks) > 1:
                 found.append(
@@ -519,6 +623,74 @@ def check_write_routing(app_configs, **kwargs):
                 "and migrate all four there."
             ),
             id="scrud_django.E004",
+        )
+    ]
+
+
+def check_haystack_adapter(app_configs, **kwargs):
+    """A Warning (``scrud_django.W020``) while ``HAYSTACK_SIGNAL_PROCESSOR``
+    names the deprecated ``scrud_django.search.OnCommitSignalProcessor``: its
+    ``DeprecationWarning`` is hidden by Python's default filters unless
+    attributed to ``__main__``, so outside a test run (pytest and
+    ``manage.py test`` show it) most adopters would never see it. Imports no
+    haystack."""
+    from django.conf import settings
+
+    from scrud_django.search_deprecation import PROCESSOR_PATH, deprecation_message
+
+    if getattr(settings, "HAYSTACK_SIGNAL_PROCESSOR", None) != PROCESSOR_PATH:
+        return []
+    return [
+        checks.Warning(
+            deprecation_message(PROCESSOR_PATH),
+            hint=(
+                "Remove HAYSTACK_SIGNAL_PROCESSOR, or point it at haystack's "
+                "RealtimeSignalProcessor (or your own) if your own models need "
+                "signal indexing; if you query resources through haystack, copy "
+                "the adapter first. Or silence this check with "
+                'SILENCED_SYSTEM_CHECKS = ["scrud_django.W020"] until you do. '
+                'See the README section "Search (deprecated)".'
+            ),
+            id="scrud_django.W020",
+        )
+    ]
+
+
+def check_haystack_index(app_configs, **kwargs):
+    """A Warning (``scrud_django.W021``) when haystack is installed and a
+    ``HAYSTACK_CONNECTIONS`` entry does not exclude the deprecated
+    ``scrud_django.search_indexes.ResourceIndex`` (``EXCLUDED_INDEXES``):
+    haystack builds it whenever it loads its indexes (``update_index``,
+    ``rebuild_index``, a query, a signal processor handling a save), whatever
+    the processor. Independent of ``scrud_django.W020``. Imports no haystack."""
+    from django.conf import settings
+
+    from scrud_django.search_deprecation import INDEX_PATH, deprecation_message
+
+    if not apps.is_installed("haystack"):
+        return []
+    connections = getattr(settings, "HAYSTACK_CONNECTIONS", None) or {}
+    aliases = [
+        alias
+        for alias, connection in connections.items()
+        if INDEX_PATH not in (connection.get("EXCLUDED_INDEXES") or ())
+    ]
+    if not aliases:
+        return []
+    named = ", ".join(repr(alias) for alias in aliases)
+    return [
+        checks.Warning(
+            deprecation_message(INDEX_PATH),
+            hint=(
+                f"HAYSTACK_CONNECTIONS entries that do not exclude it: {named}. "
+                "If you query resources through haystack, copy the adapter into "
+                "your project first; otherwise "
+                f'add "EXCLUDED_INDEXES": ["{INDEX_PATH}"] to each (or remove '
+                "haystack if nothing else uses it), or silence this check with "
+                'SILENCED_SYSTEM_CHECKS = ["scrud_django.W021"] '
+                'until you do. See the README section "Search (deprecated)".'
+            ),
+            id="scrud_django.W021",
         )
     ]
 

@@ -1,5 +1,201 @@
 # Change Log
 
+## 0.22.0
+
+Workflow policies with names, revisions and explicit adoption (#62). A
+policy stored today is in effect as before, and edits of it that pass
+today's checks are accepted as before, with these exceptions:
+
+* a legacy policy that has revisions cannot change its `resource_type` or
+  `rbac_context` (400);
+* a legacy body missing some of `initial_states`, `states` and
+  `transitions` (none of them included, when it has no `name`, `adopted`
+  or `last_revision` either) is refused with a 400
+  `workflow-policy-invalid` naming the missing fields, where the JSON
+  Schema refused it before (a 400 `json-invalid`): the schema now requires
+  only `resource_type`;
+* a policy stored past the API before #62 with a `name` and no state
+  fields, an empty policy refusing every write of its type in its context
+  until now, is read as revisioned with nothing adopted (the type's
+  settings default applies there, or no workflow); it cannot be told apart
+  from a revisioned policy, so no check reports it: draft a revision
+  holding its states and adopt it (a revisioned policy cannot be PUT back
+  into the legacy form);
+* see "Breaking changes" for `serialized_policy_save`, `save_checked`'s
+  `serialize` and `validate_policy_write`.
+
+Action policies (#63): stored rules that email the people a workflow change
+concerns, for any type, a family's runtime types included, recorded in the
+write's transaction and sent through the outbox. Additive: projects without
+`scrud_django.outbox` see nothing new; with it, run `migrate` (the outbox
+app's `0003_actionrun_actiondelivery`).
+
+### Added
+
+* **Revisioned workflow policies.** A `WorkflowPolicy` without
+  `initial_states`, `states` and `transitions` is in the revisioned form: a
+  `name`, its states in immutable `WorkflowPolicyRevision` resources (a new
+  built-in type, `workflow-policy-revisions/`, served by ninja and DRF), and
+  `adopted`, the number of the revision in effect (none: the type's settings
+  default applies). A revision is drafted by a POST whose `revision` is the
+  policy's `last_revision + 1` (server-owned: a policy PUT sends it as
+  stored), can never be changed (a PUT is a 400), and cannot be deleted
+  while adopted (409, `workflow-policy-revision-in-use`); a policy with
+  revisions cannot be deleted (409, `workflow-policy-in-use`); a revisioned
+  policy, or one that has revisions, cannot change its `resource_type` or
+  `rbac_context`. See the README, "Policy revisions and adoption".
+* **A policy without state fields takes no draft.** A revision cannot be
+  drafted for a policy stored past the API in neither form: one missing some
+  of `initial_states`, `states` and `transitions`, or all of them with none
+  of `name`, `adopted` and `last_revision` (400 `workflow-policy-invalid`,
+  naming the missing fields). Recording its `last_revision` would make one
+  with no state fields revisioned, adopting nothing, in place of the empty
+  policy refusing every write. PUT it, in either form, first.
+* **Adoption** is a PUT of the policy changing `adopted`, or converting a
+  legacy policy into the revisioned form. It is refused (409,
+  `workflow-policy-revision-stranded`, listing up to 100 of them and
+  counting all) when a resource of the policy's type in its context, or a
+  row of an app's own model governed under it (read on the database the
+  model is written on, its rows locked until the adoption commits; the two
+  databases do not commit atomically, follow-up
+  `adoption-cross-database-commit`), would be in no state or in several of
+  what it puts in effect, superusers included. From its commit the write
+  check, `may_act`, `actionable` and `my-work` follow the adopted revision.
+  Drafting needs `http.POST` on `WorkflowPolicyRevision`, adopting
+  `http.PUT` on `WorkflowPolicy`: two grants a role may hold apart.
+* **Workflow errors under a revisioned policy name the revision** (the
+  problem's `revision`, and its message), and show the policy's states only
+  to a writer who may read both the policy and the adopted revision.
+* **`scrud_django.E021`**, an Error: a revisioned policy whose `adopted`
+  names none of its own revisions in its context (stored past the API).
+  **`scrud_django.E005`** also reports a stored revision whose state fields
+  do not pass the policy checks.
+* **`scrud_django.W015`**, a Warning: a stored legacy policy lacking some of
+  `initial_states`, `states` and `transitions` (stored past the API; one
+  with none of them and none of the revisioned form's `name`, `adopted` and
+  `last_revision` included), which a write through the API needs. Such a
+  policy is in effect as stored and fails closed, a missing field read as
+  empty, as before (none of them: an empty policy refusing every write of
+  its type in its context); nothing reported it before. A Warning, it does
+  not fail `manage.py check` or `migrate`.
+* **Action policies** (#63). Where the outbox app is installed, an
+  `ActionPolicy` resource (a new type,
+  `http://api.openteams.com/json-ld/ActionPolicy`, `action-policies/`,
+  served by every ninja `api()` unless `api(..., action_policies=False)`,
+  and by `scrud_django.drf.urls`) names one type in one context and rules
+  triggered by a transition or by entering a state (or any state) under
+  the workflow policy that decided the write. Each triggered rule is stored
+  as an `ActionRun` in the write's transaction; `send_actions` and
+  `manage.py scrud_outbox_send` send it later under a lease, deciding the
+  recipients then from the instance as it is (a run for a state the
+  instance has left is skipped), to recipients who may GET it (and, with
+  `only_if_may_act`, may move it on), each shown the instance as their GET
+  returns it (the type's `read_view`), at least once per recipient
+  (`ActionDelivery`); an attempt is counted when a run's work starts (not
+  when it is claimed), so a run whose sender crashes or hangs while working
+  it fails after `ACTION_MAX_ATTEMPTS`, and a run claimed and never worked
+  keeps its attempts. A malformed policy is
+  a 400, `action-policy-invalid`. The `email` kind renders `subject` and
+  `body` Django templates (no loaders, no autoescape; `{% debug %}`,
+  `{% include %}` and `{% extends %}` refused) and mails the user's
+  address from `DEFAULT_FROM_EMAIL` (set `EMAIL_TIMEOUT`). Writes of `ActionPolicy` are
+  administrative grants. See the README, "Action policies".
+* **`SCRUD_OUTBOX` keys** `BASE_URL` (the sender's links and hooks),
+  `API_VERSION` (the API whose GET checks and links the sender uses),
+  `ACTION_KINDS` (default `{"email": "scrud_django.outbox.kinds.EmailKind"}`),
+  `ACTION_MAX_ATTEMPTS` (default 5) and `ACTION_LEASE` (seconds, default 300).
+* **`scrud_outbox_send --actions-only` and `--events-only`.**
+* **`scrud_django.E022`** (a malformed `ACTION_KINDS`, `ACTION_MAX_ATTEMPTS`,
+  `ACTION_LEASE` or `BASE_URL`) and **`E023`** (an `API_VERSION` naming no
+  routed version), Errors; database Warnings **`W016`** (a stored policy's
+  rule names a kind `ACTION_KINDS` lacks), **`W017`** (its `resource_type` is
+  not registered), **`W018`** (no workflow policy is in effect for its type in
+  its context: it never fires) and **`W019`** (policies are stored and
+  `BASE_URL` is unset).
+* **`scrud_django.core.urls.type_routed`**: whether `type_reverse` would find
+  a type's route, asked without logging at ERROR.
+
+### Breaking changes
+
+* **A DRF view overriding `serialized_policy_save`** (of
+  `scrud_django.drf.mixins.ResourceViewMixin`) is now called with the
+  keyword argument `prior=` (the content the write replaces), and for
+  `WorkflowPolicyRevision` writes as well as `WorkflowPolicy` ones: accept
+  it and pass it on (`super().serialized_policy_save(save, db, prior=prior)`),
+  or the write fails with a `TypeError`.
+* **A `serialize` callable passed to `scrud_django.core.writes.save_checked`**
+  is likewise called with `prior=` (the content `instance` had before the
+  save), and for `WorkflowPolicyRevision` saves as well as `WorkflowPolicy`
+  ones.
+* **`scrud_django.core.workflow.validate_policy_write(body, stored_pk,
+  stored)`** takes the stored content as a required third argument (`None`
+  with `stored_pk` `None` for a create): a two-argument call is a
+  `TypeError`, rather than checking a PUT as a create.
+
+### Changed
+
+* **The `scrud_django.W007` warning of the stored-policy checks** names
+  them as "scrud_django.E002, E003, E005, E021, W001 and W015".
+* **`manage.py scrud_outbox_send`** sends action runs first, then events,
+  printing a count for each. Settings keep working unchanged: a set
+  `SCRUD_OUTBOX["DELIVER"]` still sends the stored events whatever `TYPES`
+  records, and a missing or unimportable `DELIVER` is still a
+  `CommandError` before anything is sent while `TYPES` records something
+  (and now with `--events-only` too). Only with no `TYPES` and no
+  `DELIVER` does it send action runs alone, needing neither.
+* **`scrud_django.W010`** says that no write *events* are recorded, and that
+  action policies run regardless.
+* **Where the outbox app is installed, every API serves `action-policies`**
+  (unless `api(..., action_policies=False)`): its services catalog, and any
+  list of the types it serves, include it.
+
+### Deprecated
+
+* **The haystack adapter** (`scrud_django.search`,
+  `scrud_django.search_indexes`, the `search` extra) is deprecated in 0.22.0
+  and will be removed in 0.23.0. scrud never queries its index. Using it warns:
+  a `DeprecationWarning` once a process for each of the processor and
+  `ResourceIndex` (Python's default filters hide it unless it is attributed to
+  `__main__`), the system check `scrud_django.W020` while
+  `HAYSTACK_SIGNAL_PROCESSOR` names scrud's processor, and `scrud_django.W021`
+  while haystack is installed and a `HAYSTACK_CONNECTIONS` entry does not list
+  `ResourceIndex` in `EXCLUDED_INDEXES`. If you do not query resources through
+  haystack: if `HAYSTACK_SIGNAL_PROCESSOR` names
+  `scrud_django.search.OnCommitSignalProcessor`, remove it, which stops all
+  signal-driven indexing, your own models' too; if they need it, set haystack's
+  `RealtimeSignalProcessor` (indexes inside the write) or your own processor (a
+  project already on another processor keeps it; one that subclasses
+  `scrud_django.search.OnCommitSignalProcessor` is still scrud's adapter, which
+  no check detects and 0.23.0 will fail to import: base it on haystack's
+  `BaseSignalProcessor` or `RealtimeSignalProcessor`, or on a copy). If you
+  keep haystack for your own models, also add `"EXCLUDED_INDEXES":
+  ["scrud_django.search_indexes.ResourceIndex"]` to each `HAYSTACK_CONNECTIONS`
+  entry, as `update_index` and `rebuild_index` still index resources through
+  `ResourceIndex` otherwise (haystack builds it whenever it loads its indexes).
+  If nothing else uses haystack, also remove `haystack` from `INSTALLED_APPS`,
+  `HAYSTACK_CONNECTIONS` and the `search` extra, as an `INSTALLED_APPS` naming
+  haystack fails at startup once 0.23.0 drops the extra, unless django-haystack
+  is installed some other way. If you query the index, copy the adapter first
+  (the exclusion or removal alone silently stops resource search): depend on
+  django-haystack directly, put the copy in a `search_indexes.py` of one of
+  your installed apps, point `HAYSTACK_SIGNAL_PROCESSOR` at its processor,
+  remove its `warn_deprecated(...)` calls, its `warn_deprecated` function and
+  `_WARNED`, its `warnings` import, and its imports of `scrud_django.search`
+  and `scrud_django.search_deprecation` (the copied `ResourceIndex.__init__`
+  that then only calls `super().__init__()` can go too), make its `.models`
+  and `.utils` imports absolute (`scrud_django.models`, `scrud_django.utils`),
+  and, until you upgrade, add the `EXCLUDED_INDEXES` entry to each
+  `HAYSTACK_CONNECTIONS` entry. Without it haystack raises `ImproperlyConfigured` ("has more than one
+  'SearchIndex" handling the model) when it first loads its indexes: Django
+  starts and `manage.py check` passes, but a save while a signal processor is
+  connected fails, as do `update_index` and a query, and `migrate` on any
+  database with a migration to apply (recording it is a save; the database can
+  be left partly migrated). Indexing policies (`indexing-policies/`,
+  `indexing_policy_func`) are read only by the adapter (or your copy of it) and
+  have no effect once it is removed. A database-backed `SearchDocument` is
+  planned (#67), not in this release. scrud's own test run no longer writes a
+  search index (#71).
+
 ## 0.21.0
 
 Requires django-scoped-rbac 0.14.0.

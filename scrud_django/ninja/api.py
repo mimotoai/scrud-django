@@ -41,6 +41,7 @@ from scrud_django.ninja.versions import (
     note_built,
     serve_version,
 )
+from scrud_django.outbox.policies import outbox_type_specs
 from scrud_django.registration import TypeSpec, built_in_type_specs
 
 #: The prefix of the URL names of scoped-rbac's routes
@@ -244,6 +245,7 @@ def api(
     deprecation_link: str | None = None,
     sunset_link: str | None = None,
     families: bool | None = None,
+    action_policies: bool | None = None,
     **ninja_kwargs,
 ) -> ScrudNinjaAPI:
     """A ``NinjaAPI`` serving scrud's resource types: the built-in ones (JSON
@@ -383,6 +385,11 @@ def api(
     is built afresh for this version. The API is a `ScrudNinjaAPI`, whose
     ``scrud_declaration`` a later version is based on.
 
+    With `action_policies` (the default; None inherits `based_on`'s), the API
+    serves the ``ActionPolicy`` type (``action-policies/``,
+    `scrud_django.outbox.policies.outbox_type_specs`) when the
+    ``scrud_django.outbox`` app is installed; ``False`` serves none.
+
     With `families` (the default), the API serves type families
     (`scrud_django.core.families`): the built-in ``TypeFamily`` and
     ``TypeDefinition`` types (`scrud_django.families.family_type_specs`),
@@ -433,6 +440,8 @@ def api(
     if families is None:
         # Carried forward from the base, as its declaration is.
         families = True if based_on is None else based_on.scrud_families
+    if action_policies is None:
+        action_policies = True if based_on is None else based_on.scrud_action_policies
     if urls_namespace is None:
         urls_namespace = (
             DEFAULT_NAMESPACE if label is None else f"{DEFAULT_NAMESPACE}-{label}"
@@ -458,6 +467,7 @@ def api(
         *built_in_type_specs(),
         *((*family_type_specs(), my_work_type_spec()) if families else ()),
         *(ui_specs() if ui_types else ()),
+        *(outbox_type_specs() if action_policies else ()),
         *declaration.types,
     ]
     # Before any side effect: nothing is registered, nor any API built.
@@ -483,6 +493,7 @@ def api(
                 ninja_kwargs=ninja_kwargs,
                 claimed=claimed,
                 families=families,
+                action_policies=action_policies,
             )
         except BaseException:
             registration._withdraw_claims(claimed)
@@ -517,6 +528,7 @@ def api(
                 specs=specs,
                 ninja_kwargs=ninja_kwargs,
                 families=families,
+                action_policies=action_policies,
             )
         except BaseException:
             if declared is None:
@@ -546,6 +558,7 @@ def _build(
     ninja_kwargs,
     claimed=None,
     families=True,
+    action_policies=True,
 ) -> ScrudNinjaAPI:
     """`api`'s API, once its specs are checked (and a version's
     declaration): its types registered, its routers built and mounted (with
@@ -562,6 +575,7 @@ def _build(
     scrud_api.scrud_declaration = declaration
     scrud_api.scrud_specs = tuple(specs)
     scrud_api.scrud_families = families
+    scrud_api.scrud_action_policies = action_policies
     # The routers mounted, by prefix.
     mounted = {}
     type_routes = []

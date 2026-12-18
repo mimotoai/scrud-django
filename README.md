@@ -22,7 +22,9 @@ uv add "scrud-django[drf]"
 (The `ninja` extra of 0.16 stays as an empty alias, so existing requirement
 files keep working.)
 
-For haystack search support, install the `search` extra:
+The `search` extra (haystack) is deprecated in 0.22.0 and will be removed in
+0.23.0 (see [Search (deprecated)](#search-deprecated)). To use it until then,
+install it:
 
 ```bash
 uv add "scrud-django[search]"
@@ -81,9 +83,9 @@ urlpatterns = [
   `registration.json_resource_type_spec(...)` and
   `registration.computed_resource_type_spec(...)`; it serves them and always
   the built-in types (`json-schema/`, `json-ld/`, `indexing-policies/`,
-  `workflow-policies/`: every type's Links name its schema and context
-  resources there), with the service catalog (`services/`), scoped-rbac's
-  role routes and the collection documents. With `ui_types` (the default)
+  `workflow-policies/`, `workflow-policy-revisions/`: every type's Links
+  name its schema and context resources there), with the service catalog
+  (`services/`), scoped-rbac's role routes and the collection documents. With `ui_types` (the default)
   it also serves the UI app's types when `scrud_django.ui` is installed
   (`ui-components/`, `ui-stylesheets/`, `ui-css/`, `ui-js/`, `ui-branches/`,
   `ui-branch-versions/`, `ui-pushes/`, with their write and read behaviour)
@@ -751,8 +753,9 @@ def destroy_article(request, pk: str, obj):
   defer the same, to their object check on the row as locked.
 * The policies for a model are `WorkflowPolicy` resources whose `resource_type`
   is the model's IRI, or `SCRUD_WORKFLOW["DEFAULT_WORKFLOW_POLICIES"]`, as for
-  a scrud type (see Workflow policies). The system checks E002, E003, E005 and
-  W001 cover them, and W006 accepts a governed model's IRI.
+  a scrud type (see Workflow policies; a revisioned policy's adoption checks
+  the model's rows too). The system checks E002, E003, E005, E021, W001
+  and W015 cover them, and W006 accepts a governed model's IRI.
 * A save of a governed model outside `save_checked` (the admin, the shell, a
   management command, an endpoint that forgot the check) is not refused: each
   context where it is invalid is logged as a warning on the
@@ -796,7 +799,8 @@ no code. Two built-in types do it: a `TypeFamily` resource (type
 (`http://api.openteams.com/json-ld/TypeDefinition`, slug `type-definitions`)
 defines one type: its `type_uri`, `slug`, `schema` (JSON Schema) and `context`
 (JSON-LD), and optionally `served` and `rbac_context`. Both are ordinary
-resources (grants, conditional requests, search, the UI and the outbox apply),
+resources (grants, conditional requests, the deprecated haystack search
+adapter if configured, the UI and the outbox apply),
 and every ninja `api()` serves them, as it serves `WorkflowPolicy`.
 `api(..., families=False)` leaves out the two built-in types and the family
 router, and that API serves, lists and looks up no family type: its services
@@ -1857,9 +1861,9 @@ Run the database at READ COMMITTED, the supported transaction isolation level
 unless `OPTIONS["isolation_level"]` says otherwise). `manage.py check --database
 <alias>`, with the alias your router gives for `Resource` writes (and
 `migrate` of it), warns about another (`scrud_django.W002`). The database
-checks (`W003`-`W006`, and `E002`, `E003`, `E005` and `W001` for stored
-workflow policies) report nothing on a database whose scrud_django
-migrations are not all applied, so that `migrate` can run, nor on one where
+checks (`W003`-`W006`, and `E002`, `E003`, `E005`, `E021`, `W001` and
+`W015` for stored workflow policies and their revisions) report nothing on a database
+whose scrud_django migrations are not all applied, so that `migrate` can run, nor on one where
 your routers' `allow_migrate` keeps scrud_django's tables out (an analytics
 database); one that fails reading a migrated database (a missing grant, a
 schema out of step with the migrations) warns `scrud_django.W007`, naming
@@ -1884,9 +1888,10 @@ MySQL and MariaDB:
 ### Registering resource types
 
 Both front ends serve the built-in types (JSON Schemas, JSON-LD contexts,
-indexing and workflow policies). On ninja, a type of your own is a
-`registration.json_resource_type_spec(...)` (the same arguments as below,
-but `viewset_class` and `indexing_policy_resource`) passed to your own
+indexing and workflow policies, workflow policy revisions). On ninja, a
+type of your own is a `registration.json_resource_type_spec(...)` (the
+same arguments as below, but `viewset_class` and
+`indexing_policy_resource`) passed to your own
 `scrud_django.ninja.api(types=[...])`, which takes the place of
 `scrud_django.urls` (see [The API (django-ninja)](#the-api-django-ninja)).
 On DRF (`scrud_django.drf.urls`, the `drf` extra), register each type of
@@ -2380,8 +2385,12 @@ scrud-django writes a resource, its context rows and its removal stamps in one
 transaction there, and the `scrud_django.E004` system check reports a split.
 Routing these models by instance hint is not supported.
 
-Server code that writes a `WorkflowPolicy` resource should go through
-`ResourceRegistration`. Code that locks a policy's row itself
+Server code that writes a `WorkflowPolicy` or `WorkflowPolicyRevision`
+resource should go through `ResourceRegistration`, which skips the API's
+checks of both (the stranded-instance check of an adoption included) and
+leaves a policy's `last_revision` as it is when it registers a revision:
+set it on the policy too, or the next revision drafted through the API
+takes the same number. Code that locks a policy's row itself
 (`Resource.objects.select_for_update()`) and then saves or deletes it must
 call `scrud_django.registration.lock_if_workflow_policy` in the same
 transaction, on every database, **before** the `select_for_update()`: the
@@ -2580,8 +2589,10 @@ examined, readable or not, newest first. When the cap is reached `complete` is
 `false`: more rows than the cap exist, and the answer never tells which. It
 never raises `conditional_list_too_large`. What it costs is measured, and
 recorded in follow-up `my-work-cost`; `uv run pytest tests/test_my_work_bench.py --run-bench -s`
-reruns it. Notification and an "all work" view for superusers are later work
-(follow-up `my-work-all-work`).
+reruns it. Notifying an assignee is an action policy's work (see
+[Action policies](#action-policies), whose `only_if_may_act` asks as
+`my-work` does); an "all work" view for superusers is later work (follow-up
+`my-work-all-work`).
 
 ### Computed resource types
 
@@ -2649,10 +2660,88 @@ In place of `compute=`, it takes a `viewset_class=`: a subclass of
 the two is needed; a type registered with only a DRF `viewset_class` has no
 UI page and is served on DRF alone.
 
-### Search (optional)
+### Search (deprecated)
 
-With the `search` extra, also add `haystack` to `INSTALLED_APPS` and configure a
-connection, for example:
+The haystack adapter (`scrud_django.search`, `scrud_django.search_indexes`,
+the `search` extra) is deprecated in 0.22.0 and will be removed in 0.23.0.
+scrud never queries its index. The index is written after the commit, in the
+on-commit callback, and an index error is only logged, so it can drift from the
+database. With a file-locked store such as Whoosh the request waits on its lock
+with no timeout, and a delete that meets the lock fails, is only logged, and
+leaves the resource in the index. Indexing policies (the `indexing-policies/`
+type, `indexing_policy_func`) are read only by the adapter (or your copy of
+it), so once it is removed they have no effect; whether #67's `SearchDocument`
+uses them is decided there. Search is planned to return as a database-backed
+`SearchDocument`, written in the write's transaction
+(scrud-django issue [#67](https://gitlab.com/dcharbon/scrud-django/-/issues/67)):
+it is not in this release.
+
+What you see: a `DeprecationWarning` once a process for each of the processor
+and `ResourceIndex` (Python's default filters hide it unless it is attributed
+to `__main__`, so outside a test run, where pytest and `manage.py test` show
+it, most projects never see it), and two system checks:
+`scrud_django.W020` while `HAYSTACK_SIGNAL_PROCESSOR` names scrud's processor,
+and `scrud_django.W021` while haystack is installed and a
+`HAYSTACK_CONNECTIONS` entry does not list `ResourceIndex` in
+`EXCLUDED_INDEXES`. `SILENCED_SYSTEM_CHECKS` silences either
+(`["scrud_django.W020", "scrud_django.W021"]`).
+
+What to do depends on whether you query resources through haystack.
+
+If you do not, stop using the adapter:
+
+- If `HAYSTACK_SIGNAL_PROCESSOR` names
+  `scrud_django.search.OnCommitSignalProcessor`, remove it. That stops all
+  signal-driven indexing, your own models' too (scrud's processor indexes
+  every model with an index). If your own models need it, set haystack's
+  `RealtimeSignalProcessor` (which indexes inside the write) or your own
+  processor instead. A project already on another processor keeps it. Any
+  other signal processor, such as `RealtimeSignalProcessor`, also indexes each
+  resource on save, inside the write.
+  A processor that subclasses `scrud_django.search.OnCommitSignalProcessor`
+  is still scrud's adapter: no system check detects it, and it will fail to
+  import in 0.23.0. Base it on haystack's `BaseSignalProcessor` or
+  `RealtimeSignalProcessor`, or on a copy of the adapter.
+- If you keep haystack for your own models, add
+  `"EXCLUDED_INDEXES": ["scrud_django.search_indexes.ResourceIndex"]` to each
+  `HAYSTACK_CONNECTIONS` entry: removing the processor alone does not stop
+  `update_index` and `rebuild_index` from indexing resources through
+  `ResourceIndex`. (haystack builds `ResourceIndex` whenever it loads its
+  indexes: `update_index`, `rebuild_index`, a query, a signal processor
+  handling a save.)
+- If nothing else uses haystack, remove `haystack` from `INSTALLED_APPS`,
+  `HAYSTACK_CONNECTIONS` and the `search` extra (once 0.23.0 drops the extra,
+  an `INSTALLED_APPS` naming haystack would fail at startup, unless
+  django-haystack is installed some other way).
+
+If you do query the index, depend on django-haystack directly and copy the
+adapter into your project before 0.23.0. Following either check's message
+alone, by excluding `ResourceIndex` or removing the processor, silently stops
+resource search, so copy first:
+
+- Put the copy in a `search_indexes.py` of one of your installed apps.
+- Point `HAYSTACK_SIGNAL_PROCESSOR` at the copy's processor.
+- Remove the copy's `warn_deprecated(...)` calls, its `warn_deprecated`
+  function and `_WARNED` (the function refers to `deprecation_message`,
+  which the copy no longer imports), its `warnings` import (only that
+  function used it), and its imports of `scrud_django.search` and
+  `scrud_django.search_deprecation`. The copied `ResourceIndex.__init__`,
+  which then only calls `super().__init__()`, can go too.
+- Make its `.models` and `.utils` imports absolute (`scrud_django.models`,
+  `scrud_django.utils`).
+- Until you upgrade to 0.23.0, add the `EXCLUDED_INDEXES` entry above to each
+  `HAYSTACK_CONNECTIONS` entry, so that scrud's own `ResourceIndex` and yours
+  do not both handle `Resource`. Without it, haystack raises
+  `ImproperlyConfigured` ("has more than one 'SearchIndex" handling the model)
+  when it first loads its indexes, not at startup: Django starts and
+  `manage.py check` passes, but a save while a signal processor is connected
+  fails, as do `update_index` and a query. So does `migrate` on any database
+  with a migration to apply (fresh, or upgrading scrud): recording the
+  migration is a save, and it can leave the database partly migrated. The
+  entry also stops scrud's index warning and W021.
+
+Until 0.23.0, to keep using it: with the `search` extra, also add `haystack`
+to `INSTALLED_APPS` and configure a connection, for example:
 
 ```python
 HAYSTACK_CONNECTIONS = {
@@ -2707,7 +2796,16 @@ that context allows (its `authorized_transitions` name transitions). Treat
 `http.POST`, `http.PUT` and `http.DELETE` on
 `http://api.openteams.com/json-ld/WorkflowPolicy` as administrative grants;
 no deployment-wide workflow invariant can be enforced through the defaults
-(`docs/follow-ups.md`, `policy-defaults-are-fallbacks`).
+(`docs/follow-ups.md`, `policy-defaults-are-fallbacks`). The same holds for
+a revisioned policy (see "Policy revisions and adoption" below): adopting a
+revision is a `http.PUT` of the policy and changes, at once, what every
+`scrud_workflow` grant in the context allows, with no right on the governed
+type; and whoever may POST or DELETE a
+`http://api.openteams.com/json-ld/WorkflowPolicyRevision` in a context
+decides which states the next adoption there may put in effect. Treat those
+grants as administrative too, and so the writes of
+`http://api.openteams.com/json-ld/ActionPolicy`, which make the server send
+email to a context's users (see [Action policies](#action-policies)).
 
 A policy's state conditions must be mutually exclusive: content is in the
 one state whose condition it meets. The order of the conditions decides
@@ -2744,6 +2842,259 @@ alone, without `is_active`, while the workflow requires an active user
 `scrud_workflow` that names `__OVERRIDE__` gives anyone else nothing: only a
 superuser's write is ever an override.
 
+#### Policy revisions and adoption
+
+A `WorkflowPolicy` is in one of two forms, told apart by its content:
+
+- **Legacy** (every policy stored before revisions existed): its own
+  `initial_states`, `states` and `transitions` (all three; a body with only
+  some of them is refused) and, optionally, `restrict_update` and a `name`.
+  An edit takes effect at once, as it always has.
+- **Revisioned**: none of those three, and at least one of `name`,
+  `adopted` and `last_revision` (in practice a `name`, which it needs). Its
+  states live in immutable `WorkflowPolicyRevision` resources, and nothing
+  changes what is in effect but an explicit adoption.
+
+Content with neither form's fields (`{"resource_type": ..., "rbac_context":
+...}` alone, or stored content that is not an object) is the legacy form:
+a POST or PUT of it is refused for its missing state fields (400), and one
+stored past the API (`ResourceRegistration`, `loaddata`) is in effect as an
+empty policy in which no content is in a state, refusing every write of its
+type in its context, as it always was; `manage.py check --database default`
+warns of it (`scrud_django.W015`, as of any legacy policy lacking some of
+the three: it fails closed, so a Warning).
+
+```json
+{
+  "rbac_context": "acme",
+  "resource_type": "https://checklists.example/types/acme/mr-checklist",
+  "name": "review-approve",
+  "last_revision": 2,
+  "adopted": 2
+}
+```
+
+- `name` is required, a non-empty string. It names the policy to people;
+  the one-policy-per-type-per-context rule is unchanged.
+- `adopted` is the number of the revision in effect, or `null` (or absent)
+  for none. A revisioned policy adopting none is not in effect: its type
+  falls back to its settings default in that context (none: no workflow),
+  as if no policy were stored. It still counts as that type's policy there.
+- `last_revision` is the server's: the number of the policy's last revision
+  drafted. A POST of a policy that sends one is refused, and a PUT must send
+  it exactly as stored (left out when the policy has none): GET the policy,
+  change what you mean to, and PUT it back.
+- A body with state fields and `adopted` both is refused, as is
+  `restrict_update` in the revisioned form (its revisions hold it): 400,
+  `workflow-policy-invalid`, with the reason.
+- A revisioned policy, or one that has revisions, cannot change its
+  `resource_type` or `rbac_context` (400): its revisions were drafted for
+  them. A revisioned policy cannot be PUT back into the legacy form (400).
+
+Revisions are resources of the built-in type
+`http://api.openteams.com/json-ld/WorkflowPolicyRevision` (slug
+`workflow-policy-revisions`, served beside `workflow-policies/` by every API,
+ninja and DRF alike):
+
+```json
+{
+  "rbac_context": "acme",
+  "policy": "42",
+  "revision": 3,
+  "initial_states": {"filling": "!submitted"},
+  "states": {"awaiting_approval": "submitted && !has(review.decision)"},
+  "transitions": {"submit": {"from": "filling", "to": "awaiting_approval"}},
+  "restrict_update": ["awaiting_approval"]
+}
+```
+
+- **Drafting** is a POST. `policy` is the key of a stored `WorkflowPolicy`
+  (either form) as a canonical string (its primary key, `"42"`; not `42` or
+  `"042"`), and `rbac_context` must be that policy's (absent is the default
+  context, `""`); otherwise it is refused (400), alike for a key no policy
+  has and for a policy in another context. Its state fields pass the checks
+  a legacy policy's do (400, `workflow-policy-invalid`, with the reason). A
+  policy stored past the API in neither form takes no draft: it is missing
+  some of `initial_states`, `states` and `transitions`, or all of them with
+  none of `name`, `adopted` and `last_revision`. The POST is refused (400,
+  `workflow-policy-invalid`, naming the missing fields); PUT the policy, in
+  either form, first. `revision` is sent by the client and must be the
+  policy's `last_revision + 1` (the first is 1): a wrong or missing number
+  is refused, naming the expected one. The POST also writes the policy: it
+  records the number as the policy's `last_revision` (a new ETag for the
+  policy). It does so under the `WorkflowPolicy` type lock, so a number is
+  never reused, even once its revision is deleted, and of two drafts racing
+  for one number the second is refused. Drafting changes no other write's
+  outcome.
+- **A revision cannot be changed**: every PUT of one is refused (400,
+  `workflow-policy-invalid`, "a WorkflowPolicyRevision cannot be changed;
+  draft a new revision").
+- **Deleting** a revision is refused while its policy adopts it (409,
+  `workflow-policy-revision-in-use`), and allowed otherwise. Deleting a
+  policy that has revisions is refused (409, `workflow-policy-in-use`,
+  naming how many); revisions in any context count, so one stored past the
+  API in another context blocks the delete too. To remove a revisioned
+  policy, PUT it with `"adopted": null`, delete its revisions, then delete
+  it.
+
+**Adopting** a revision is a PUT of the policy that changes `adopted`: to
+another revision (later or earlier), or to `null`, which puts the settings
+default back in effect. An adoption is always a PUT: a revision names a
+stored policy, so none can exist for a policy being created, and a POST of a
+policy with a non-null `adopted` is refused (400). `adopted` must be the
+number of one of the policy's own revisions, in its context (400 otherwise),
+whose states pass the policy checks (a revision stored past the API that
+does not, `scrud_django.E005`, is refused with a 400
+`workflow-policy-invalid` naming it). A PUT that leaves `adopted` as stored
+(renaming the policy) is no adoption. From the adoption's commit, the write
+check, `may_act`, `may_act_on`, `actionable` and `my-work/mine/` all answer
+by the adopted revision: they read it through the one policy lookup.
+
+An adoption is refused when it would strand an instance: in the write's
+transaction, every instance of the policy's `resource_type` in its
+`rbac_context` must be in exactly one state (initial or not) of what the
+adoption puts in effect (the revision; for `null`, the settings default,
+with no check when there is none). Content in no state could not be updated
+afterwards, and content in several would be refused as ambiguous. The
+instances are the type's resources whose contexts include the policy's, and
+the rows of each of an app's own models governed under the type's IRI
+(`govern`, see
+[Your own models with workflow (ninja)](#your-own-models-with-workflow-ninja))
+whose `contexts_for` includes it, read through its `state_of`, on the
+database the model is written on (`router.db_for_write(model)`); a row in no
+context is under the settings default only and is not checked. The instances are read with their rows locked, so
+an update of one waits for the adoption and is then decided under what it
+put in effect: rows on another database than the policy's are locked in a
+transaction there that the write opens first and ends after the policy's
+has committed (the two do not commit atomically: `docs/follow-ups.md`,
+`adoption-cross-database-commit`). The refusal is a 409:
+
+```json
+{
+  "type": "https://api.openteams.com/http-problem/workflow-policy-revision-stranded",
+  "title": "Workflow revision would strand resources",
+  "status": 409,
+  "detail": "Revision 3 of workflow policy 'review-approve' leaves 3 resources of https://checklists.example/types/acme/mr-checklist in context 'acme' in no state or in several: 41, 57, checklists.Step 9.",
+  "revision": 3,
+  "count": 3,
+  "stranded": [
+    {"key": "41", "href": "https://example.com/api/acme-mr-checklist/41/", "states": []},
+    {"key": "57", "href": "https://example.com/api/acme-mr-checklist/57/", "states": ["approved", "rejected"]},
+    {"model": "checklists.Step", "key": "9", "href": null, "states": [], "error": "KeyError"}
+  ]
+}
+```
+
+- `stranded` names each instance by key, with its link (`null` when the
+  API serving the adoption has no route for its type) and the states of
+  the adopted policy it is in (`[]` for none), resources first, up to 100;
+  `count` counts them all. A row of an own model also names its `model`
+  (`app_label.Model`) and has no link (`href` `null`: scrud cannot reverse an
+  app's own routes); when its `state_of` or `contexts_for` raised, it is
+  stranded in no state with `error`, the exception's class name (it could
+  not be written either), and the exception is logged as a warning, with
+  its traceback, on the `scrud_django.workflow` logger. A database error is
+  raised, not reported.
+- The refusal names the instances whatever the adopter may read: adoption
+  is administrative, as a `TypeDefinition`'s schema check is.
+- It applies to superusers too: it is an integrity check, not workflow
+  authorization, which superusers override (#31).
+- Server-side writes (`ResourceRegistration`) skip it, as they skip a
+  policy's validation.
+- A create (or a move into the context) committing while an adoption checks
+  is not seen (`docs/follow-ups.md`, `adoption-create-race`), and a write
+  racing an un-adopt followed by a delete of the revision can fail
+  (`adopted-revision-read-race`).
+
+**Converting** a legacy policy: POST its revisions (their `policy` naming
+it, in its context), then PUT the policy in the revisioned form, with its
+`resource_type`, `rbac_context`, a `name`, `last_revision` as stored, and
+`adopted`. That PUT is an adoption and is checked as one.
+
+Workflow errors under a revisioned policy name the revision: the problem's
+`revision` is its number and its message ends "(revision N of the workflow
+policy)"; `ContextDecision.policy` (a `StoredPolicyReference`, its URL the
+policy's) carries the revision too (`revision`, `revision_number`) to
+receivers and actions. An error shows the policy and its states only to a
+writer who may GET both the policy and the adopted revision; to anyone else
+it is hidden, as it is from a writer who may not read a legacy policy, on
+ninja and DRF alike.
+
+Drafting and adopting are granted on two types, so a role may hold one
+without the other, with no conditions needed. Each grant is asked in the
+policy's `rbac_context`:
+
+| Act | Grant |
+|---|---|
+| Create a policy (either form) | `http.POST` on `WorkflowPolicy` |
+| Draft a revision | `http.POST` on `WorkflowPolicyRevision` |
+| Adopt (or un-adopt) a revision, convert a policy | `http.PUT` on `WorkflowPolicy` |
+| Remove a draft | `http.DELETE` on `WorkflowPolicyRevision` |
+| Delete a policy | `http.DELETE` on `WorkflowPolicy` |
+
+No right on the governed type is needed for any of them. Finer rules use
+what exists: grant conditions (`changed(stored, proposed, ['adopted'])` on a
+`http.PUT`), or a `WorkflowPolicy` whose `resource_type` is
+`http://api.openteams.com/json-ld/WorkflowPolicy` (or `...WorkflowPolicyRevision`)
+with `scrud_workflow` grants on its transitions. For instance, in "org":
+
+```json
+{
+  "resource_type": "http://api.openteams.com/json-ld/WorkflowPolicy",
+  "rbac_context": "org",
+  "initial_states": {"idle": "adopted == null"},
+  "states": {"live": "adopted != null"},
+  "transitions": {"go_live": {"from": "idle", "to": "live"}}
+}
+```
+
+A role granted `http.PUT` on `WorkflowPolicy` with
+`"authorized_transitions": ["go_live"]` may then adopt a first revision of
+an idle policy; one granted only `["__SAME_STATE__"]` is refused (400,
+`workflow-transition-invalid`). A condition reading a property the content
+lacks matches nothing, so a revisioned policy in that context must send
+`"adopted": null` rather than leave it out. A legacy-form policy cannot
+send `adopted` at all (a body with both is refused), so in that context
+every legacy-form policy is in no state, this one included (it governs
+itself): only a superuser can create or update one there. Use such a
+policy only in a context that holds revisioned policies alone, or write
+conditions that cover the legacy form too (an `idle` of
+`adopted == null || initial_states != null` holds for a legacy policy:
+a missing property fails its side of `||` only).
+
+Drafting a revision also writes its policy, server-side: it records the
+revision's number as the policy's `last_revision`
+(`ResourceRegistration.update_locked`, under the type lock). That write is
+authorized by the draft's own grant (`http.POST` on
+`WorkflowPolicyRevision`) alone: a policy over `WorkflowPolicy`, as above,
+does not decide it. Where the policy's new content is in no state of it, or
+the write is no transition it allows (a `restrict_update` of `["live"]`
+above, for a live policy), the write is still made and only logged, at
+WARNING on the `scrud_django.workflow` logger, as any save that skipped
+the workflow check is. And it is a policy update to everything downstream:
+the outbox (when `WorkflowPolicy` is in `SCRUD_OUTBOX["TYPES"]`) records an
+update event for it, and `scrud_post_save` is sent for it, beside the
+revision's own create.
+
+Adopting a revision re-points everything that names a transition, as
+editing a legacy policy does: every `scrud_workflow` grant in the context
+(a grant naming a transition the revision lacks, renamed or dropped, then
+allows nothing), and every `on_transition` action (see "Workflow actions";
+one keyed by a name the revision renames stops firing for it). Adoption
+does not scan roles for such grants (`docs/follow-ups.md`,
+`adoption-grant-scan`): check them before adopting.
+
+`manage.py check --database <alias>` reports a stored revision whose state
+fields fail the policy checks (`scrud_django.E005`, naming the revision and
+its policy) and a revisioned policy whose `adopted` names none of its own
+revisions in its context, as one stored past the API can
+(`scrud_django.E021`): until it is fixed, every write of its type in that
+context fails with `ImproperlyConfigured` (a 500), as with two policies
+there. A policy applies to one type: one flow for several types, or for a
+type family, is not supported yet (scrud-django's GitLab issue #70,
+https://gitlab.com/dcharbon/scrud-django/-/work_items/70), nor are several
+policies for one type in one context (#40).
+
 ### Workflow actions
 
 `SCRUD_WORKFLOW_ACTIONS` is a list (or tuple) of dotted paths to mappings of
@@ -2756,6 +3107,11 @@ receiver whose work leaves the database should wrap it in
 `transaction.on_commit(..., using=using)`. Their `using` is the database the
 write went to (the router's `db_for_write`), even for an instance read from a
 replica.
+
+The setting is keyed by type URI, so it cannot name a type created at
+runtime (a family's), and its actions run at most once. For those, store an
+action policy, whose rules are recorded in the write's transaction and sent
+through the outbox at least once (see [Action policies](#action-policies)).
 
 Actions and receivers are called as `action(sender, **kwargs)`, with the
 keyword arguments Django gives a receiver: `signal` (the signal sent),
@@ -2887,7 +3243,11 @@ more: `transition`, the name, and `contexts`, a tuple of the contexts where
 that transition was taken. The reserved names `__INITIALIZE__`,
 `__SAME_STATE__` and `__OVERRIDE__` may be keys. A transition a write leaves a
 context by fires like any other (`decision.get(context).leaving` is true
-there). A `scrud_post_save` sent without a `decision` (third-party code)
+there). Actions are keyed by name, looked up in whichever policy decided
+the write: when an edit of a legacy policy, or the adoption of a revision
+(see "Policy revisions and adoption"), renames or drops a transition, its
+action stops firing for it in that context, and one keyed by the new name
+fires instead. A `scrud_post_save` sent without a `decision` (third-party code)
 runs no `on_transition` action. As for the other actions, one that raises is
 logged (as `on_transition[<name>]`) and never fails the write.
 
@@ -2959,7 +3319,8 @@ SCRUD_OUTBOX = {
 ```
 
 `TYPES` lists the type URIs (own models' IRIs too) whose writes are
-recorded, or is `"__all__"`; unset or empty records nothing (`W010`), and a
+recorded, or is `"__all__"`; unset or empty records no events (`W010`;
+[action policies](#action-policies) run regardless), and a
 malformed value (`SCRUD_OUTBOX` not a mapping, or `TYPES` neither `"__all__"`
 nor a list or tuple of strings) is `E013` and records nothing. `DELIVER` is
 the dotted path of `deliver(event)`, which `manage.py scrud_outbox_send` calls.
@@ -2983,7 +3344,8 @@ checked, taken before the save: its primary key is `null` in `content`, so
 read the object's pk from `resource_pk`.
 
 Deliver the events with `manage.py scrud_outbox_send [--batch N]` (default
-100; run it again, from cron or a loop, to send more) or
+100; run it again, from cron or a loop, to send more; it sends action
+policies' runs first, see [Action policies](#action-policies)) or
 `scrud_django.outbox.send_events(deliver, batch=100)`, which returns the
 number sent:
 
@@ -3014,6 +3376,341 @@ as those of every scrud front end, of `ResourceRegistration` and of
 committed by the time the event is stored, so wrap the save or delete in
 `transaction.atomic(using=...)` to have them commit or fail together (follow-up
 `outbox-autocommit-saves` in `docs/follow-ups.md`).
+
+#### Action policies
+
+`SCRUD_WORKFLOW_ACTIONS` and `SCRUD_OUTBOX["TYPES"]` are settings keyed by
+type URI, so they cannot name a type created at runtime (a family's, see
+[Types defined through the API](#types-defined-through-the-api)), and a
+workflow action runs at most once. An action policy is the stored
+alternative: an `ActionPolicy` resource (type
+`http://api.openteams.com/json-ld/ActionPolicy`, slug `action-policies`)
+for one type in one context, whose rules act (send an email) when a write of
+an instance of that type in that context enters a state or takes a
+transition. It takes effect with no restart and no settings change, for any
+registered type, a family's included. A rule a write triggers is recorded in
+the write's transaction and sent later by the outbox's sender, at least once
+per recipient. The type exists only where the outbox app is installed (see
+[The transactional outbox](#the-transactional-outbox); `TYPES` need not list
+anything): every ninja `api()` then serves it, unless
+`api(..., action_policies=False)` (which `based_on` carries), and so does
+`scrud_django.drf.urls`. `SCRUD_WORKFLOW_ACTIONS`, `TYPES` and `DELIVER`
+work as before beside it.
+
+A checklist app that keeps each state's assignee in the instance's content
+(`"assignees": {"<state>": "<user IRI>", "*": "<user IRI>"}`) emails the
+assignee of each state a checklist enters, unless they made the write:
+
+```json
+{
+  "rbac_context": "acme",
+  "resource_type": "https://checklists.example/types/acme/mr-checklist",
+  "name": "notify assignees",
+  "rules": [
+    {
+      "on": {"enter": "*"},
+      "to": "[trigger.state in content.assignees ? content.assignees[trigger.state] : content.assignees['*']].filter(r, r != trigger.actor)",
+      "only_if_may_act": true,
+      "kind": "email",
+      "config": {
+        "subject": "{{ resource.title }} is waiting for you",
+        "body": "It is now in {{ trigger.state }}: {{ href }}"
+      }
+    }
+  ]
+}
+```
+
+When a filler submits a checklist titled "Q4 release" into `awaiting`, its
+assignee there gets "Q4 release is waiting for you", with the body "It is
+now in awaiting: https://example.com/api/acme-mr-checklist/41/" (the link
+under `SCRUD_OUTBOX["BASE_URL"]`); the filler's own create, entering
+`filling`, emails nobody when they are its assignee.
+
+- `rbac_context`: the one context the policy applies in, a string; absent
+  is the default context, `""`. A list is refused.
+- `resource_type`: the IRI of a registered resource type (declared in code
+  or stored), not an app's own model (`govern`). It cannot change once
+  stored (a PUT that changes it is refused): runs already recorded name it.
+- `name`: optional, a non-empty string, for people.
+- `rules`: a non-empty list. Each rule has these keys, and no other (a
+  misspelt key, such as `only_if_may_acts`, is refused rather than
+  ignored):
+  - `on`: exactly one of `{"transition": "<name>"}` (a transition's name;
+    of the reserved names, `__INITIALIZE__`, `__SAME_STATE__` and
+    `__OVERRIDE__`; not `"*"`), `{"enter": "<state>"}`, or `{"enter": "*"}`
+    (any state entered). Names are not checked against the type's workflow policy:
+    which flow applies is the context's choice, and changes by adoption. A
+    rule naming a state no policy has never fires.
+  - `to`: a CEL expression giving the recipients, over two variables:
+    `content`, the instance's content when the run is sent, and `trigger`
+    (below). It is compiled when the policy is written, without type
+    checking, as state conditions are. A string is one user IRI and a list
+    of strings several (duplicates collapse); anything else (`null`, a
+    number, a list holding a non-string) or an evaluation error (a missing
+    key, `in` on a null) gives no recipient and is logged at WARNING, naming
+    the run. (CEL reports an evaluation error as its result; an exception
+    raised while evaluating is a failed attempt instead.) The example's `filter` leaves out the writer; its fallback to
+    `"*"` errors, and so names nobody, where the content has neither key.
+  - `only_if_may_act`: optional, default `false`: send only to a recipient
+    who may make a move out of the state (sending, step 5).
+  - `kind`: the name of an action kind in `SCRUD_OUTBOX["ACTION_KINDS"]`
+    (`email` by default).
+  - `config`: the kind's configuration, which the kind validates.
+
+A policy that breaks one of these is refused, naming the field, on ninja
+and DRF alike:
+
+```json
+{
+  "type": "https://api.openteams.com/http-problem/action-policy-invalid",
+  "title": "Invalid action policy",
+  "detail": "rules[0].kind: 'sms' is not a configured action kind.",
+  "status": 400
+}
+```
+
+Several policies may cover one type in one context: their actions add up.
+A policy has no revisions and no adoption: an edit, or a delete, takes
+effect for writes committed after it, and a run already recorded keeps the
+rule as it was (`ActionRun.rule` is a copy). Nothing on a type or an
+instance names its action policy.
+
+**Triggers.** A rule is matched against the write's workflow decision (the
+`decision` of `scrud_post_save`, see [Workflow actions](#workflow-actions))
+in the policy's context, under the policy or revision that decided the
+write, so an adoption that renames a transition or a state changes which
+rules fire, as it does for `on_transition`:
+
+- `{"transition": name}` fires when the write takes that transition in the
+  context, the transition a write leaves the context by included.
+- A write **enters** its transition's `proposed_state` in a context when it
+  does not leave the context and either enters it (a create, a move in) or
+  changes state there (`prior_state != proposed_state`); an `__OVERRIDE__`
+  enters its `proposed_state` when it has one. `__SAME_STATE__` and a
+  write leaving the context enter nothing, and a context where an unchecked
+  save was invalid (no transition) triggers nothing. `{"enter": "*"}` fires once for each state entered and
+  `{"enter": "x"}` when `x` is one of them (one state per context today,
+  several once states may overlap, #40).
+- **No workflow, no triggers.** A decision has an entry only for a context
+  where a workflow policy applies, so in a context with no stored policy and
+  no settings default (or a revisioned policy adopting nothing, with no
+  default) an action policy never fires, not even on `__INITIALIZE__`
+  (`scrud_django.W018` warns of it). A save sent without a decision, every
+  delete, and an app's own model's write trigger nothing.
+- Checked and unchecked saves (the API, the UI, `ResourceRegistration`, the
+  admin, server code) trigger alike.
+
+`trigger`, the CEL variable (and the `trigger` a kind receives), is
+`{"context", "state", "transition", "prior_state", "leaving", "actor"}`:
+`state` is the state entered (for a transition rule, the one its write
+entered there, `null` when none or several), `transition` the transition taken in
+that context, `leaving` whether the write left the context, and `actor` the
+IRI of the user who made the write (scoped-rbac's `USER_IRI` hook, asked in
+the write; `null` for none, or when the hook fails, logged at WARNING).
+scrud never leaves the actor out by itself: a policy that should not email
+the writer says so in `to` (`... != trigger.actor`, or a list `filter` as
+above).
+
+**Recording.** A receiver of `scrud_post_save`, connected by the outbox
+app, looks up the stored action policies of the written type in the
+decision's contexts and stores one `scrud_django.outbox.models.ActionRun`
+per rule and trigger, on the write's database, in the write's transaction:
+a write rolled back records nothing, and one committed has its runs (the
+caveat of a bare save in autocommit is the outbox's, above). It reads
+nothing for an own model's write, a save without a decision, or a write
+whose decision has no context (a type no workflow policy applies to, where
+no rule can fire); for a `Resource` write decided in a context (a type
+under a workflow) it queries the policies, whether or not any exist
+(`docs/follow-ups.md`, `action-policy-lookup-cost`). A stored rule that is
+malformed (stored past the API) is skipped, logged at WARNING, and never
+fails the write; a key a rule does not have (stored before it was refused)
+is copied with the rule and ignored, the rule recorded. A database error
+reading the policies or writing a run propagates, so the write rolls back.
+A run holds `type_uri`, `resource_pk`, `context`,
+`policy_pk`, `rule`, `trigger`, `user_id` (the actor's pk as text),
+`api_label` (for audit only, as an event's), `status` (`pending`,
+`sending`, `done`, `skipped` or `failed`), `attempts`, `last_error`,
+`reason`, `created_at` and `finished_at`. `TYPES` is not consulted: runs are
+recorded for any type with an action policy. Run `migrate` for the outbox
+app's migration `0003_actionrun_actiondelivery`.
+
+**Sending.** `manage.py scrud_outbox_send` sends due action runs, then
+events, or `scrud_django.outbox.send_actions(batch=100)` sends runs alone
+and returns how many it finished (done, skipped or failed). It reads and
+writes `router.db_for_write(ActionRun)`, oldest run first. A short
+transaction claims up to `batch` runs, those `pending` and those `sending`
+whose lease expired (a crashed sender's), locked with `select_for_update`
+(`skip_locked` where the database supports it; SQLite locks nothing, so run
+one sender there), sets each `sending` with a lease of
+`SCRUD_OUTBOX["ACTION_LEASE"]` seconds (each update asks again that the run
+may be claimed), and commits. A run whose lease expired with its `attempts`
+already at `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]` (its sender crashed or
+hung on its last attempt) is `failed` there instead, logged at ERROR, and
+not sent. Each claimed run is then worked on its own, outside that
+transaction, as the run's actor (`acting_as`). Its work starts by renewing
+its lease and counting the attempt (`attempts` one more), so a run claimed
+by a sender that stopped before reaching it keeps its attempts; every
+change of its status checks that the lease is still this sender's, and a
+finished run keeps no claim:
+
+1. The instance is read again: gone, the run is `skipped` (`reason`
+   `"deleted"`).
+2. For a state rule, the instance must still be in the run's context
+   (`"context left"`) and still in the state entered there, under the
+   workflow policy in effect there now, adopted revision included (`"state
+   left"`; content in several states counts when the state is one of
+   them); no policy in effect there now is `"no workflow"`. A transition
+   rule is not checked: the transition happened.
+3. `to` is evaluated over the content now and the run's `trigger`. Each
+   IRI becomes a user through scoped-rbac's `USER_FROM_IRI` hook; an IRI
+   naming no user, and an inactive user, is dropped. Each recipient is
+   decided on its own (this step to step 5): one whose deciding raises (the
+   hook failing for their IRI) is logged at WARNING and is that recipient's
+   failure (step 7), the others still decided and delivered; a
+   configuration error (`ImproperlyConfigured`) fails the whole attempt.
+4. A recipient who may not GET the instance (its detail route's
+   requirement, the grants and the type's hooks, in the API version below;
+   a type whose `methods` leave out GET serves nobody) is dropped. A kept
+   one is given the instance as their GET returns it: the type's
+   `read_view` for them, else the content stored. **An email shows the
+   instance only to someone who may read it, and only as they read it.**
+5. With `only_if_may_act`, a recipient is kept only when, on their own
+   grants (`may_act_on(..., grants_only=True)`, as `my-work` asks, so a
+   superuser is notified exactly when `my-work` lists the item for them),
+   a move out of the state entered (for a transition rule, out of a state
+   the instance is in there now) is answered yes or depends. A move names
+   no context, so an exit from a state of the same name under another
+   context's policy counts too (`docs/follow-ups.md`,
+   `action-shared-state-names`).
+6. Each remaining recipient is delivered in a transaction of its own: an
+   `ActionDelivery` row (unique per run and user) is inserted, the kind is
+   called, and the row commits. A recipient whose row exists already is not
+   sent to again (an insert refused when no row is there is that
+   recipient's failure); a kind that raises rolls back that recipient's row
+   only.
+7. Every recipient delivered or dropped: `done` (when nobody was sent to,
+   one WARNING names the run). A kind that raised, a recipient whose
+   deciding raised, a kind name `ACTION_KINDS` lacks, or a lookup that
+   failed (two policies for a
+   type in a context, a hook failing for want of `BASE_URL`) is a failed
+   attempt: the run is `pending` again with `last_error` (its work
+   counted the attempt), and `failed` once `attempts` reaches
+   `SCRUD_OUTBOX["ACTION_MAX_ATTEMPTS"]`. A failing run never holds up the
+   others.
+
+Recipients are decided again on every attempt, from the instance as it is
+then: a reassignment between the write and the send emails the new
+assignee, and a state entered and left before the send emails nobody. Each
+run is sent on its own, so a write whose runs name one user several times
+(two policies, two matching rules) emails them several times
+(`docs/follow-ups.md`, `action-notification-digest`).
+Delivery is **at least once per recipient**: a crash after the kind sent
+and before its delivery row committed sends to that recipient again, and
+nothing else does. Dropped recipients and recipients without an address are
+logged at INFO, failed attempts and a run done having sent to nobody at
+WARNING, and a run that failed for good at ERROR, all on the `scrud_django.workflow_actions` logger. Runs are never
+pruned: delete old ones yourself (their deliveries go with them).
+
+The sender serves one API version, `SCRUD_OUTBOX["API_VERSION"]` (unset:
+the unversioned API), as the UI binds to `SCRUD_UI["API_VERSION"]`: the GET
+of step 4 and the link a kind is given are both of that API, so a recipient
+is sent a link they may GET by the rules of the API it is on. The version
+that carried the write decides nothing (its `api_label` is for audit), and a
+label naming no version routed fails every run (`scrud_django.E023`) rather
+than falling back to another API. No live request exists when the sender
+runs, so it builds one from `SCRUD_OUTBOX["BASE_URL"]` (an absolute http(s)
+URL, such as `"https://example.com"`), its scheme and host taken as they
+are, without consulting `ALLOWED_HOSTS`; the `USER_IRI` and `USER_FROM_IRI`
+hooks, `may_act`, and the link read it. Without `BASE_URL`, `href` is
+`None` and a hook that needs a host fails the run (`scrud_django.W019`
+warns). `href` is also `None` when that API has no detail route for the
+type.
+
+**Kinds.** `SCRUD_OUTBOX["ACTION_KINDS"]` maps a kind's name to the dotted
+path of a class, instantiated with no arguments; the default is
+`{"email": "scrud_django.outbox.kinds.EmailKind"}`, and a setting replaces
+it (list `email` too to keep it). A kind has `validate(config)`, returning a
+list of the reasons `config` is invalid (empty when valid), called when a
+policy is written, and `deliver(action)`, which sends to one recipient and
+raises when it fails (raise `scrud_django.outbox.kinds.NoAddress` to drop a
+recipient with nothing to send to). `action` (a
+`scrud_django.outbox.kinds.Action`) carries `recipient` (the user),
+`recipient_iri`, `resource` (the content as the recipient GETs it: the
+type's `read_view` for them, else the content now), `href`, `type_uri`,
+`resource_pk`, `trigger`, `config` and `run` (the `ActionRun`); `resource`
+and `trigger` are copies of the recipient's own.
+
+The **email kind**'s `config` is exactly `subject` and `body`, two Django
+templates, compiled when the policy is written (a syntax error is refused,
+as is any other key, and `{% debug %}`, `{% include %}` or `{% extends %}`
+anywhere in either). Their engine lacks the built-ins whose output an
+argument alone makes unbounded, the tag `{% lorem %}` and the filters
+`ljust`, `rjust`, `center`, `stringformat` and `floatformat` (refused
+likewise), and loads no library (`{% load %}` finds none). They are rendered with an engine that has no loaders
+and autoescaping off (plain text), with plain data only: `resource` (the
+content as the recipient GETs it), `href`,
+`trigger`, `type_uri` and `recipient` (`{"iri", "name"}`, the name the
+user's `get_full_name()` where the model has one, else their username); the subject is collapsed to
+one line. A policy names neither recipient addresses nor the sender: the
+mail goes to the user's address, the field their model's `EMAIL_FIELD`
+names (`email` by default; a user without one is dropped) from
+`DEFAULT_FROM_EMAIL`, through `django.core.mail.send_mail`, so
+`EMAIL_BACKEND` decides how (the console backend in development). Set
+Django's `EMAIL_TIMEOUT` (seconds) for the sender, well under
+`ACTION_LEASE`: without it an SMTP server that stops answering holds a run
+until its lease expires, and that attempt then counts as failed.
+
+**Settings.** `SCRUD_OUTBOX` takes, beside `TYPES` and `DELIVER`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `BASE_URL` | unset | The absolute http(s) URL the sender's request (links, hooks) is built from. |
+| `API_VERSION` | unset (the unversioned API) | The API version label the sender's GET checks and links use. |
+| `ACTION_KINDS` | `{"email": "scrud_django.outbox.kinds.EmailKind"}` | Kind name to the dotted path of its class. |
+| `ACTION_MAX_ATTEMPTS` | `5` | Attempts before a run is `failed`. |
+| `ACTION_LEASE` | `300` | Seconds a claimed run is held, renewed when its work starts. |
+
+**The command.** `manage.py scrud_outbox_send [--batch N] [--actions-only |
+--events-only]` sends up to `N` action runs and then up to `N` events (so a
+failing event never holds up an email), printing how many of each it sent;
+`--actions-only` (for a project with its own `send_events` worker) and
+`--events-only` send one of them. Events are sent whenever `DELIVER` is
+set, as before action policies (events stored while `TYPES` named
+something still drain once it names nothing), and whenever `TYPES` records
+something or `--events-only` is given: a missing or unimportable `DELIVER`
+then stops the command before anything is sent. With no `TYPES`, no
+`DELIVER` and no `--events-only` it sends action runs alone.
+
+**Checks.** `scrud_django.E022`, an Error: `ACTION_KINDS` (not a mapping of
+names to dotted paths), `ACTION_MAX_ATTEMPTS` or `ACTION_LEASE` (not a
+positive integer) or `BASE_URL` (not an absolute http(s) URL) is malformed,
+one Error each. `scrud_django.E023`, an Error (tagged `urls`):
+`API_VERSION` is not a string, or names no API version routed. Database
+checks (`manage.py check --database <alias>`), Warnings, each naming the
+policy by pk: `scrud_django.W016`, a rule names a kind `ACTION_KINDS` lacks
+(its runs fail); `W017`, the policy's `resource_type` is not registered on
+that database (it never applies); `W018`, no workflow policy is in effect
+for the type in the policy's context (its rules never fire; asked of the
+database writes go to, `router.db_for_write(Resource)`, only, and not said
+where the workflow policy lookup is broken, which `E005` and `E021`
+report); and `W019`, action policies are stored and `BASE_URL` is not set
+(one per database). A database error is `W007`. `W010` says that no write
+*events* are recorded while `TYPES` is unset or empty: action policies run
+regardless.
+
+Writing an `ActionPolicy` is authorized by grants on the `ActionPolicy`
+type in the policy's `rbac_context` alone, as for any resource: no right on
+the governed type is needed. Whoever may POST or PUT one in a context makes
+the server send email, with a subject and body of their choosing, to any
+user its `to` names who may GET the instance, and whoever may DELETE one
+silences it.
+Treat `http.POST`, `http.PUT` and `http.DELETE` on
+`http://api.openteams.com/json-ld/ActionPolicy` as administrative grants. A
+`WorkflowPolicy` over `ActionPolicy` works as for any type. The writer of a
+`to` expression need not be able to read what it reads: the email goes only
+to recipients who may GET the instance, so it reveals nothing to anyone
+else.
 
 ### Migrating to 0.17.0: the switch to django-ninja
 

@@ -7,7 +7,7 @@ the check would otherwise hide."""
 
 import pytest
 from django.core import checks
-from django.db import ProgrammingError, connections
+from django.db import DataError, ProgrammingError, connections
 from django.test import override_settings
 from django.urls import reverse
 
@@ -52,7 +52,7 @@ DATABASE_CHECKS = pytest.mark.parametrize(
         (scrud_checks.check_workflow_action_types, "scrud_django.W006"),
         (
             scrud_checks.check_stored_workflow_policies,
-            "scrud_django.E002, E003, E005 and W001",
+            "scrud_django.E002, E003, E005, E021, W001 and W015",
         ),
         (scrud_checks.check_overlong_contexts, "scrud_django.W003"),
         (scrud_checks.check_context_drift, "scrud_django.W004"),
@@ -72,9 +72,10 @@ def test_a_database_check_that_cannot_read_a_migrated_database_warns(check, chec
     assert found == [could_not_run(checked, DENIED)]
     # Several IDs (the stored-policy checks') are named as checks.
     (warning,) = found
-    if checked == "scrud_django.E002, E003, E005 and W001":
+    if checked == "scrud_django.E002, E003, E005, E021, W001 and W015":
         assert warning.msg.startswith(
-            "The scrud_django.E002, E003, E005 and W001 database checks could "
+            "The scrud_django.E002, E003, E005, E021, W001 and W015 database checks "
+            "could "
             "not run on database 'default'"
         ), warning.msg
         assert warning.msg.endswith(": they report nothing there."), warning.msg
@@ -155,3 +156,42 @@ def test_a_database_check_skips_a_database_without_scrud_djangos_tables(check, c
         with connections["default"].execute_wrapper(scrud_tables_denied):
             found = check(None, databases=["default", "other"])
     assert found == [could_not_run(checked, DENIED)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "error",
+    [ProgrammingError("permission denied for table"), DataError("bad data")],
+    ids=["ProgrammingError", "DataError"],
+)
+def test_the_adopted_revision_read_of_e021_warns_when_it_fails(monkeypatch, error):
+    # E021 reads each revisioned policy's adopted revision after the
+    # policies themselves; a database error there is W007 too, not a failed
+    # manage.py check.
+    from scrud_django.core import policy_revisions
+    from scrud_django.registration import ResourceRegistration
+
+    reverse("todos-list")
+    ResourceRegistration.register(
+        {"resource_type": "tests://ToDo", "name": "Review", "adopted": 1},
+        "workflow-policies",
+    )
+    check = scrud_checks.check_stored_workflow_policies
+    # Adopting a revision it does not have: E021, when it can be read.
+    assert [error.id for error in check(None, databases=["default"])] == [
+        "scrud_django.E021"
+    ]
+
+    def denied(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(policy_revisions, "adopted_revision", denied)
+    found = check(None, databases=["default"])
+
+    # Any database error (a DatabaseError), as the docstring says.
+    assert found == [
+        could_not_run(
+            "scrud_django.E002, E003, E005, E021, W001 and W015",
+            f"{type(error).__name__}: {error}",
+        )
+    ]

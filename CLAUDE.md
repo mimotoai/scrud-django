@@ -95,7 +95,8 @@ preconditions), each answering a `WriteAnswer`; JSON is written as DRF's
 renderer writes it, without DRF, by `core/json.py`.
 The optional app `scrud_django/outbox/` (label `scrud_django_outbox`, opt-in
 through `INSTALLED_APPS`) records the types listed in `SCRUD_OUTBOX["TYPES"]`
-as `OutboxEvent` rows in the write's transaction.
+as `OutboxEvent` rows in the write's transaction (action policies, below,
+also live there).
 Put new domain logic in `core`, not in a view; per-type hooks are
 `core.types.TypeOptions`.
 
@@ -227,7 +228,17 @@ checked decision to the save, `applying` and `take_pending`; `Resource.save` and
 and the receivers logging unchecked saves of governed models) and
 `scrud_django/ninja/workflow.py` (`workflow_check` and `ModelWorkflow`, which
 composes with scoped-rbac's ninja blocks). `tests/own_models.py` is the tested
-router the README shows (`tests/test_readme_own_models.py`).
+router the README shows (`tests/test_readme_own_models.py`). A stored
+`WorkflowPolicy` is in the legacy form (states of its own) or the revisioned
+form (#62, README "Policy revisions and adoption"):
+`scrud_django/core/policy_revisions.py` holds the rules of drafting the
+immutable, numbered `WorkflowPolicyRevision`s and of the revisioned form,
+`scrud_django/core/adoption.py` the stranded-instance check (409, resources
+and governed own-model rows) of an adoption (a PUT changing `adopted`, or converting a legacy policy), run
+under the `WorkflowPolicy` type lock (`workflow.lock_workflow_policy_type`,
+taken by `core.writes.serialized_policy_save`), and
+`workflow.workflow_policies_for` stays the one lookup, answering a
+revisioned policy by its adopted revision.
 
 The operation's facts that grant conditions read (#60) live in
 `scrud_django/core/facts.py` (read its docstring): scoped-rbac's
@@ -297,6 +308,33 @@ of the computed `my-work` type (`scrud_django.families.my_work_type_spec`,
 served by every API serving families): `my-work/mine/` lists the family
 instances the requester may GET and move along on their own grants, at most
 `SCRUD_MY_WORK_MAX_ROWS` examined (follow-up `my-work-cost`).
+
+Action policies (#63, README "Action policies"; spec
+`docs/superpowers/specs/2026-12-12-action-policies-design.md`) are stored
+`ActionPolicy` resources whose rules act on a write's workflow decision,
+all in the outbox app, which imports nothing from DRF: `outbox/conf.py`
+(the `SCRUD_OUTBOX` keys `BASE_URL`, `API_VERSION`, `ACTION_KINDS`,
+`ACTION_MAX_ATTEMPTS`, `ACTION_LEASE`), `policies.py` (the type's spec,
+`outbox_type_specs()`, its `prepare_write` validation, the 400
+`ActionPolicyInvalidError`, and `recipients_of`, the raw CEL of `to`),
+`triggers.py` (the states a `ContextDecision` enters, `Trigger`),
+`recording.py` (`record_action_runs`, the second `scrud_post_save`
+receiver, own `dispatch_uid`, writing `ActionRun` rows in the write's
+transaction), `resolution.py` (at send time: still there, recipients, the
+GET and `only_if_may_act` checks, the link, under
+`SCRUD_OUTBOX["API_VERSION"]`), `sending.py` (`send_actions`: a lease
+claim, then each run worked with an `ActionDelivery` per recipient, at
+least once), `requests.py` (the sender's request from `BASE_URL`),
+`kinds.py` (`EmailKind`, `Action`, `NoAddress`), `checks.py` (`E022`,
+`E023`, `W016`-`W019`) and `scrud_outbox_send` (actions before events,
+`--actions-only`, `--events-only`). The core wiring: ninja's
+`api(action_policies=...)` serves the type (unless `False`, carried by
+`based_on`), DRF registers it in `scrud_django/drf/outbox.py`
+(`ActionPolicyViewSet`, imported by `drf/urls.py` only when the app is
+installed), and `core.urls.type_routed` asks whether `type_reverse` would
+find a route without logging at ERROR. Tests: `tests/test_action_*.py`
+(the helpers in `tests/fixtures.py`, `ACTION_PREFIX` on), end to end in
+`tests/test_action_notification.py`.
 
 ## Commands
 

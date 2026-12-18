@@ -25,6 +25,10 @@ from scrud_django import ScrudServices, collection_type_uri_for, registration
 from scrud_django.core.lists import list_etag
 from scrud_django.drf.computed import computed_etag
 from scrud_django.models import Resource, ResourceType
+from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_SLUG,
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
+)
 
 from . import front_ends
 from .front_ends import (
@@ -822,6 +826,76 @@ def _shared_policy_cases():
     ]
 
 
+def _adopted_revision_cases():
+    """A note's refused PUT under a revisioned ``WorkflowPolicy`` adopting
+    revision 2 (#62): the error names the revision (``revision``) to a
+    writer who may read the policy and the revision, and is hidden from one
+    who may read the policy alone."""
+    state_fields = {
+        field: NOTE_POLICY[field]
+        for field in ("initial_states", "states", "transitions")
+    }
+
+    def setup(*read):
+        def setup(client):
+            registration.workflow_policy_revision_resource_type()
+            policy = registration.ResourceRegistration.register(
+                {"resource_type": WORKFLOW_NOTE_TYPE_URI, "rbac_context": "a"}
+                | {"name": "notes", "adopted": 2, "last_revision": 2},
+                "workflow-policies",
+            )
+            for number in (1, 2):
+                registration.ResourceRegistration.register(
+                    {"policy": str(policy.pk), "rbac_context": "a"}
+                    | {"revision": number, **state_fields},
+                    WORKFLOW_POLICY_REVISION_SLUG,
+                )
+            note = registration.ResourceRegistration.register(
+                dict(DRAFT), "workflow-notes"
+            )
+            refusing = {
+                "http.GET": [WORKFLOW_NOTE_TYPE_URI, *read],
+                "http.PUT": {
+                    WORKFLOW_NOTE_TYPE_URI: {
+                        "condition": {
+                            "operator": "scrud_workflow",
+                            "authorized_transitions": ["retract"],
+                        }
+                    }
+                },
+            }
+            _user(client, (refusing, "a"))
+            return {"item": note.pk, "policy": policy.pk}
+
+        return setup
+
+    path = "{mount}workflow-notes/{item}/"
+    return [
+        (
+            Case(
+                "workflow-put-refused-revision-readable",
+                "PUT",
+                path,
+                setup(WORKFLOW_POLICY, WORKFLOW_POLICY_REVISION_TYPE_URI),
+                body=dict(PUBLISHED),
+                headers=_etag("item"),
+            ),
+            400,
+        ),
+        (
+            Case(
+                "workflow-put-refused-revision-unreadable",
+                "PUT",
+                path,
+                setup(WORKFLOW_POLICY),
+                body=dict(PUBLISHED),
+                headers=_etag("item"),
+            ),
+            400,
+        ),
+    ]
+
+
 ITEM_CASES = [
     *_read_cases(PROFILE),
     *_read_cases(SCHEMA),
@@ -841,6 +915,27 @@ def test_item_routes_answer_alike(case, status):
 
     assert drf.status == status, drf
     assert drf == ninja
+
+
+@pytest.mark.parametrize(
+    "case, status",
+    [
+        pytest.param(case, status, id=case.id)
+        for case, status in _adopted_revision_cases()
+    ],
+)
+def test_adopted_revision_refusals_answer_alike(case, status):
+    drf, ninja = parity(case)
+
+    assert drf.status == status, drf
+    assert drf == ninja
+    body = json.loads(drf.body)
+    if case.id == "workflow-put-refused-revision-readable":
+        assert body["revision"] == 2, body
+        assert body["prior_state"] == "draft", body
+        assert "(revision 2 of the workflow policy)" in body["message"], body
+    else:
+        assert body["policy"] is None and "revision" not in body, body
 
 
 # The anonymous user's grants (``POLICY_FOR_UNAUTHENTICATED``): reading
@@ -4398,3 +4493,310 @@ def test_my_work_answers_alike(case, status, my_work_family):
         assert items[0]["exits"] == [
             {"name": "submit", "to": "awaiting", "answer": "yes"}
         ], items
+
+
+# The built-in WorkflowPolicyRevision type (#62), served as WorkflowPolicy is.
+REVISION_PATH = "{mount}workflow-policy-revisions/"
+
+
+REVISION = {
+    "policy": "note",
+    "revision": 1,
+    "initial_states": {"draft": "true"},
+    "states": {},
+    "transitions": {},
+}
+
+
+def _stored_revision(client):
+    # Stored server-side, which skips the write's checks: "note" is no
+    # policy's key. With a key of its own, the same in both runs: a list's
+    # ETag hashes its resources' keys (`store`).
+    revision = store("workflow-policy-revisions", LIST_KEYS, dict(REVISION))
+    _user(client, superuser=True)
+    return {"item": revision.pk}
+
+
+def _admin_only(client):
+    _user(client, superuser=True)
+    return {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case("revisions-list-empty", "GET", REVISION_PATH, _admin_only),
+        Case("revisions-list", "GET", REVISION_PATH, _stored_revision),
+        Case("revisions-item", "GET", REVISION_PATH + "{item}/", _stored_revision),
+    ],
+    ids=lambda case: case.id,
+)
+def test_policy_revision_routes_answer_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 200, drf
+    assert drf == ninja
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "revisions-put-same",
+            "PUT",
+            REVISION_PATH + "{item}/",
+            _stored_revision,
+            body=REVISION,
+            headers=_etag("item"),
+        ),
+        Case(
+            "revisions-put-changed",
+            "PUT",
+            REVISION_PATH + "{item}/",
+            _stored_revision,
+            body=dict(REVISION, states={"done": "true"}),
+            headers=_etag("item"),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_policy_revision_put_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 400, drf
+    assert json.loads(drf.body)["detail"] == (
+        "a WorkflowPolicyRevision cannot be changed; draft a new revision"
+    ), drf
+    assert drf == ninja
+
+
+def _stored_policy(client):
+    policy = registration.ResourceRegistration.register(
+        {
+            "rbac_context": "acme",
+            "resource_type": "tests://ToDo",
+            "initial_states": {"any": "true"},
+            "states": {},
+            "transitions": {},
+        },
+        "workflow-policies",
+    )
+    _user(client, superuser=True)
+    return {"policy": policy.pk}
+
+
+def _draft_of(revision):
+    """The body of a draft numbered `revision` of the case's policy."""
+
+    def body(keys):
+        return dict(
+            REVISION, policy=str(keys["policy"]), rbac_context="acme", revision=revision
+        )
+
+    return body
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "revisions-post-wrong-number",
+            "POST",
+            REVISION_PATH,
+            _stored_policy,
+            body=_draft_of(2),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_policy_revision_draft_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 400, drf
+    assert json.loads(drf.body)["detail"] == (
+        "A WorkflowPolicyRevision's revision must be its policy's next revision "
+        "number, 1; not 2."
+    ), drf
+    assert drf == ninja
+
+
+def _policy_of_neither_form(client):
+    # Stored past the API with no state fields (and none of the revisioned
+    # form's), with a key of its own, the same in both runs.
+    policy = store(
+        "workflow-policies",
+        LIST_KEYS,
+        {"rbac_context": "acme", "resource_type": "tests://ToDo"},
+    )
+    _user(client, superuser=True)
+    return {"policy": policy.pk}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "revisions-post-policy-of-neither-form",
+            "POST",
+            REVISION_PATH,
+            _policy_of_neither_form,
+            body=_draft_of(1),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_draft_of_a_policy_of_neither_form_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 400, drf
+    body = json.loads(drf.body)
+    assert body["type"] == (
+        "https://api.openteams.com/http-problem/workflow-policy-invalid"
+    ), body
+    assert body["detail"] == (
+        "A WorkflowPolicyRevision's policy must be revisioned or have all of "
+        "initial_states, states and transitions; it is in neither form "
+        "(missing: initial_states, states, transitions). PUT the policy, in "
+        "either form, before drafting a revision."
+    ), body
+    assert drf == ninja
+
+
+POLICY_PATH = "{mount}workflow-policies/"
+
+
+def _policy_and_revision(adopted):
+    """A revisioned policy in "acme" (adopting revision 1 when `adopted`)
+    and its revision 1, stored server-side; a superuser logged in."""
+
+    def setup(client):
+        policy = registration.ResourceRegistration.register(
+            {
+                "rbac_context": "acme",
+                "resource_type": "tests://ToDo",
+                "name": "flow",
+                "last_revision": 1,
+                **({"adopted": 1} if adopted else {}),
+            },
+            "workflow-policies",
+        )
+        revision = registration.ResourceRegistration.register(
+            dict(REVISION, policy=str(policy.pk), rbac_context="acme"),
+            "workflow-policy-revisions",
+        )
+        _user(client, superuser=True)
+        return {"policy": policy.pk, "revision": revision.pk}
+
+    return setup
+
+
+@pytest.mark.parametrize(
+    "case, problem",
+    [
+        (
+            Case(
+                "revisions-delete-adopted",
+                "DELETE",
+                REVISION_PATH + "{revision}/",
+                _policy_and_revision(adopted=True),
+                headers=_etag("revision"),
+            ),
+            "workflow-policy-revision-in-use",
+        ),
+        (
+            Case(
+                "policies-delete-with-revisions",
+                "DELETE",
+                POLICY_PATH + "{policy}/",
+                _policy_and_revision(adopted=False),
+                headers=_etag("policy"),
+            ),
+            "workflow-policy-in-use",
+        ),
+    ],
+    ids=lambda value: value.id if isinstance(value, Case) else None,
+)
+def test_policy_and_revision_deletes_are_refused_alike(case, problem):
+    drf, ninja = parity(case)
+
+    assert drf.status == 409, drf
+    assert json.loads(drf.body)["type"] == (
+        f"https://api.openteams.com/http-problem/{problem}"
+    ), drf
+    assert drf == ninja
+
+
+def _stranding_adoption(client):
+    """A revisioned policy for notes in "a" with revision 1 drafted, not
+    adopted; a note in "a" in none of its states and one in its one state,
+    stored with keys of their own (the refusal's detail names them); a
+    superuser logged in."""
+    policy = registration.ResourceRegistration.register(
+        {
+            "rbac_context": "a",
+            "resource_type": WORKFLOW_NOTE_TYPE_URI,
+            "name": "flow",
+            "last_revision": 1,
+        },
+        "workflow-policies",
+    )
+    registration.ResourceRegistration.register(
+        {
+            "policy": str(policy.pk),
+            "rbac_context": "a",
+            "revision": 1,
+            "initial_states": {"draft": 'state == "draft"'},
+            "states": {},
+            "transitions": {},
+        },
+        "workflow-policy-revisions",
+    )
+    store("workflow-notes", LIST_KEYS, dict(DRAFT))
+    lost = store("workflow-notes", LIST_KEYS, dict(PUBLISHED))
+    _user(client, superuser=True)
+    return {"policy": policy.pk, "lost": lost.pk}
+
+
+def _adopting(keys):
+    return {
+        "rbac_context": "a",
+        "resource_type": WORKFLOW_NOTE_TYPE_URI,
+        "name": "flow",
+        "last_revision": 1,
+        "adopted": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        Case(
+            "policies-put-adoption-strands",
+            "PUT",
+            POLICY_PATH + "{policy}/",
+            _stranding_adoption,
+            body=_adopting,
+            headers=_etag("policy"),
+        ),
+    ],
+    ids=lambda case: case.id,
+)
+def test_a_stranding_adoption_is_refused_alike(case):
+    drf, ninja = parity(case)
+
+    assert drf.status == 409, drf
+    body = json.loads(drf.body)
+    assert body["type"] == (
+        "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
+    ), drf
+    assert body["count"] == 1, drf
+    # The lost note's key is the second of LIST_KEYS, the same in both runs
+    # (`parity` checks it), as the draft note took the first.
+    assert body["stranded"] == [
+        {
+            "key": str(LIST_KEYS[1]),
+            "href": "http://testserver{mount}workflow-notes/{lost}/",
+            "states": [],
+        }
+    ], drf
+    assert drf == ninja

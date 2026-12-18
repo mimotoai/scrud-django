@@ -46,18 +46,20 @@ import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 
 import fastjsonschema
 import reversion
-from django.db import transaction
+from django.db import connections, transaction
 from django.db.models import ProtectedError
 from scoped_rbac import access
 from scoped_rbac.policy import Permission
 from scrudful._django import precondition_headers
 
 from scrud_django.core import lists
+from scrud_django.core.adoption import check_adoption, row_databases
 from scrud_django.core.authz import (
     _consume_workflow_mark,
     _workflow_decision,
@@ -70,6 +72,11 @@ from scrud_django.core.bodies import check_body
 from scrud_django.core.decisions import WorkflowDecision, applying
 from scrud_django.core.errors import precondition_answer
 from scrud_django.core.facts import record_write, write_scope
+from scrud_django.core.policy_revisions import (
+    record_revision,
+    refuse_delete,
+    validate_revision_write,
+)
 from scrud_django.core.requirements import (
     Requirement,
     asks_grants_itself,
@@ -103,10 +110,12 @@ from scrud_django.exceptions import (
     ResourceInUseError,
 )
 from scrud_django.models import Resource, ResourceType
-from scrud_django.registration import ResourceRegistration, type_locked
+from scrud_django.registration import ResourceRegistration, type_locked, write_db
 from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
     lock_workflow_policy_type,
+    takes_policy_lock,
 )
 
 # The logger keeps its historical name: operators' log filters match it.
@@ -431,7 +440,10 @@ def validate_write(
     400), as DRF's serializer refuses it. Then, in the order DRF's serializer validators
     check it:
     its JSON Schema (`validate_schema`), then, for a ``WorkflowPolicy``, the
-    policy's own checks (`validate_policy_write`), then the workflow check
+    policy's own checks (`validate_policy_write`), for a
+    ``WorkflowPolicyRevision`` the revision's
+    (`scrud_django.core.policy_revisions.validate_revision_write`: every
+    update is refused), then the workflow check
     (`scrud_django.core.workflow.workflow_check`, given `stored`'s content
     as its ``prior``, `prior_of`, and `narrow` and `readable` as they are).
     Returns the workflow check's `WorkflowDecision` (the transition it
@@ -534,7 +546,13 @@ def validate_write(
         )
     validate_schema(resource_type, body)
     if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
-        validate_policy_write(body, stored.pk if stored is not None else None)
+        validate_policy_write(
+            body,
+            stored.pk if stored is not None else None,
+            stored.content if stored is not None else None,
+        )
+    elif resource_type.type_uri == WORKFLOW_POLICY_REVISION_TYPE_URI:
+        validate_revision_write(body, stored, write_db())
     write: Create | Update
     if stored is None:
         write = Create(proposed=body)
@@ -653,19 +671,29 @@ def check_every_context_of_policy(
         check(request, instance)
 
 
-def serialized_policy_save(save, using: str, *, lock=None):
-    """`save` for a ``WorkflowPolicy``: inside the write's transaction on
-    `using`, take the ``WorkflowPolicy`` type lock (`lock`, by default
-    `lock_workflow_policy_type`), save, and re-check that the saved policy
-    is the only one for its type in its contexts (`check_policy_is_unique`,
-    400 and rolled back otherwise). The validation's check ran before the
-    lock; a concurrent write of the same type and context committed since is
-    seen here."""
+def serialized_policy_save(save, using: str, *, lock=None, prior=None, request=None):
+    """`save` for a ``WorkflowPolicy`` or a ``WorkflowPolicyRevision``
+    (`takes_policy_lock`): inside the write's transaction on `using`, take
+    the ``WorkflowPolicy`` type lock (`lock`, by default
+    `lock_workflow_policy_type`), save, and re-check what the validation
+    checked before the lock, 400 and rolled back if a concurrent write
+    committed since changed it: that a saved policy is the only one for its
+    type in its contexts (`check_policy_is_unique`), that a saved revision's
+    number is its policy's next, which it then records on the policy
+    (`scrud_django.core.policy_revisions.record_revision`). A saved policy
+    replacing the content `prior` (``None`` for a create) is then checked
+    as an adoption (`scrud_django.core.adoption.check_adoption`, its links
+    on the API serving `request`): 409 and rolled back when it would strand
+    an instance of its type."""
 
     def locked_save():
         (lock or lock_workflow_policy_type)(using)
         saved = save()
-        check_policy_is_unique(saved.content, saved.pk)
+        if saved.resource_type.type_uri == WORKFLOW_POLICY_REVISION_TYPE_URI:
+            record_revision(saved, using)
+        else:
+            check_policy_is_unique(saved.content, saved.pk)
+            check_adoption(saved, prior, using, request=request)
         return saved
 
     return locked_save
@@ -723,8 +751,10 @@ def save_checked(
     saved resource as read back, through `queryset` (by default
     `resource_type`'s resources).
 
-    A ``WorkflowPolicy``'s save is serialised (`serialize`, by default
-    `serialized_policy_save`). The type's ``around_save`` hook
+    A ``WorkflowPolicy``'s or ``WorkflowPolicyRevision``'s save is serialised
+    (`serialize` ``(save, using, *, prior)``, given the content `instance`
+    had before the save, by default `serialized_policy_save` with the
+    request). The type's ``around_save`` hook
     (`write_hooks`), if any, wraps `save`, inside the transaction. Its
     ``after_write``, if any, runs in the same transaction once the saved
     resource passed its check (and the workflow check's mark is consumed),
@@ -811,12 +841,34 @@ def save_checked(
             recheck=recheck_saved,
             queryset=queryset,
         )
-        if resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI:
-            run = (serialize or serialized_policy_save)(run, using)
+        # The databases besides `using` of the governed rows an adoption
+        # scans and locks (`scrud_django.core.adoption.stranded_rows`),
+        # whose transactions there end after the write's.
+        others = set()
+        if takes_policy_lock(resource_type.type_uri):
+            # The content the write replaces, before `save` changes it: an
+            # adoption is told by it (`check_adoption`).
+            prior = None if instance is None else copy.deepcopy(instance.content)
+            if serialize is None:
+                run = serialized_policy_save(run, using, prior=prior, request=request)
+            else:
+                run = serialize(run, using, prior=prior)
+            # Only a policy's PUT can be an adoption (`adopts`), and it keeps
+            # the policy's type (`check_type_and_context_kept`).
+            if (
+                resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI
+                and isinstance(prior, Mapping)
+                and isinstance(prior.get("resource_type"), str)
+            ):
+                others = row_databases(prior["resource_type"])
         after_write = write_hooks(resource_type).after_write
         # The request's user acts for every save of the write: the one
         # checked, and those its post-save receivers and after_write make.
-        with acting_as(request_actor(request)), transaction.atomic(using=using):
+        with (
+            enclosing(others, using),
+            acting_as(request_actor(request)),
+            transaction.atomic(using=using),
+        ):
             if instance is None:
                 result = check.create(run, db=using)
             else:
@@ -1062,8 +1114,13 @@ def destroy(
     once a ``WorkflowPolicy`` is allowed in every context it applies to
     (`check_every_context_of_policy`, given `requirement`, `covered`,
     `type_iri` and `check`). One that a resource type uses (its schema,
-    context or indexing policy) is kept: `ResourceInUseError` (409). No
-    workflow check runs (follow-up ``delete-no-workflow-check``).
+    context or indexing policy) is kept: `ResourceInUseError` (409); so
+    are a ``WorkflowPolicy`` with revisions and the
+    ``WorkflowPolicyRevision`` its policy adopts (409,
+    `scrud_django.core.policy_revisions.refuse_delete`, once the delete is
+    authorized; both front ends' deletes of them hold the ``WorkflowPolicy``
+    type lock, taken before their row's). No workflow check runs (follow-up
+    ``delete-no-workflow-check``).
 
     It runs no object check: a caller loads `instance` through
     `scrud_django.core.resources.load_for_read` with ``method="DELETE"``
@@ -1096,6 +1153,9 @@ def destroy(
         type_iri=type_iri,
         check=check,
     )
+    if takes_policy_lock(resource_type.type_uri):
+        cache_resource_type(resource_type, instance)
+        refuse_delete(instance, using)
     # The request's user acts for the delete and for what its receivers and
     # after_destroy save.
     with acting_as(request_actor(request)):
@@ -1120,12 +1180,80 @@ def answered_content(
     return content_of(saved) if answered is None else answered
 
 
+@dataclass
+class _Enclosure:
+    """What `enclosing` needs of the outermost `write_transaction` open on a
+    database: the stack of the transactions it opens on other databases,
+    which end after that one; the depth of each database's atomic blocks
+    when it opened; and the databases it has opened one on."""
+
+    stack: ExitStack
+    depths: Mapping[str, int]
+    opened: set[str]
+
+
+# The enclosure of the outermost `write_transaction` open on each database.
+_ENCLOSING: ContextVar[Mapping[str, _Enclosure] | None] = ContextVar(
+    "scrud_django_enclosing", default=None
+)
+
+
 @contextmanager
 def write_transaction(using: str):
     """A write's transaction on database `using`, yielding a ``rollback()``
-    that marks it to roll back when it ends rather than commit."""
-    with transaction.atomic(using=using):
-        yield lambda: transaction.set_rollback(True, using=using)
+    that marks it to roll back when it ends rather than commit.
+
+    A transaction `enclosing` opens on another database while it is open (the
+    outermost one on `using`) ends once it has ended: rolled back when it
+    ends with an exception, else committed (only after it, so that the
+    locks taken there are held until the write on `using` has committed;
+    the two do not commit atomically, follow-up
+    ``adoption-cross-database-commit``)."""
+    enclosures = _ENCLOSING.get() or {}
+    if using in enclosures:
+        with transaction.atomic(using=using):
+            yield lambda: transaction.set_rollback(True, using=using)
+        return
+    with ExitStack() as others:
+        # A connection this thread has not used yet has no atomic block.
+        depths = {
+            connection.alias: len(connection.atomic_blocks)
+            for connection in connections.all(initialized_only=True)
+        }
+        token = _ENCLOSING.set({**enclosures, using: _Enclosure(others, depths, set())})
+        try:
+            with transaction.atomic(using=using):
+                yield lambda: transaction.set_rollback(True, using=using)
+        finally:
+            _ENCLOSING.reset(token)
+
+
+@contextmanager
+def enclosing(aliases, using: str):
+    """A block in which there is a transaction on each database of
+    `aliases` but `using`, opened before the write's transaction on `using`
+    that the block encloses, and ending after it: that of the outermost
+    `write_transaction` open on `using` (opened once per database, when
+    every transaction opened there since it opened has ended: ending one
+    opened since first would close them out of order); otherwise the
+    block's own, ending with it (so that a caller writing in a transaction
+    of its own on `using`, which outlasts the block, commits after it:
+    follow-up ``adoption-cross-database-commit``)."""
+    enclosure = (_ENCLOSING.get() or {}).get(using)
+    with ExitStack() as own:
+        for alias in sorted(set(aliases) - {using}):
+            if enclosure is not None and alias in enclosure.opened:
+                # What is opened there since is inside it.
+                continue
+            atomic = transaction.atomic(using=alias)
+            if enclosure is not None and (
+                len(connections[alias].atomic_blocks) == enclosure.depths.get(alias, 0)
+            ):
+                enclosure.stack.enter_context(atomic)
+                enclosure.opened.add(alias)
+            else:
+                own.enter_context(atomic)
+        yield
 
 
 def conditional_create_lock(resource_type, using: str):

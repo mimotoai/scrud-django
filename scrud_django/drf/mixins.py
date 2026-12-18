@@ -1214,9 +1214,10 @@ class ResourceViewMixin(
         """Forget the resource types `get_resource_type` read (a view
         instance serves one request; this keeps a reused one from serving a
         stale type), DRF's, then, inside a locked write (`dispatch`), the
-        ``WorkflowPolicy`` type lock (`lock_if_workflow_policy`) before the
-        row is read: every ``WorkflowPolicy`` write locks the type row and then
-        the policy's row, in that order, so two cannot deadlock."""
+        ``WorkflowPolicy`` type lock (`lock_if_workflow_policy`, taken for a
+        ``WorkflowPolicy`` and for a ``WorkflowPolicyRevision``) before the
+        row is read: every such write locks the type row and then its own
+        row, in that order, so two cannot deadlock."""
         self._scrud_resource_types = {}
         super().initial(request, *args, **kwargs)
         if self.locked_write_db is not None:
@@ -1505,16 +1506,24 @@ class ResourceViewMixin(
         except access.AccessError as exc:
             raise drf_error(exc, request) from exc
 
-    def serialized_policy_save(self, save, db):
-        """`save` for a ``WorkflowPolicy``: inside the write's transaction,
-        take `lock_workflow_policy_type`, save, and re-check that the saved
-        policy is the only one for its type in its contexts
-        (`check_policy_is_unique`, 400 and rolled back otherwise). The
-        validator's check ran before the lock; a concurrent write of the same
-        type and context committed since is seen here."""
+    def serialized_policy_save(self, save, db, *, prior=None):
+        """`save` for a ``WorkflowPolicy`` or a ``WorkflowPolicyRevision``:
+        inside the write's transaction, take `lock_workflow_policy_type`,
+        save, and re-check what the validator checked before the lock
+        (`scrud_django.core.writes.serialized_policy_save`: a policy the only
+        one for its type in its contexts, `check_policy_is_unique`; a
+        revision's number its policy's next, recorded on the policy), 400
+        and rolled back otherwise: a concurrent write committed since is
+        seen here. A policy replacing the content `prior` is then checked as
+        an adoption (`scrud_django.core.adoption.check_adoption`), 409 and
+        rolled back when it would strand an instance of its type."""
 
         return core_writes.serialized_policy_save(
-            save, db, lock=lock_workflow_policy_type
+            save,
+            db,
+            lock=lock_workflow_policy_type,
+            prior=prior,
+            request=self.request,
         )
 
     def recheck_saved(self, obj):

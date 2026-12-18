@@ -6,6 +6,213 @@ kept by a decision, each saying what was decided and why, and those under
 issue or deferred bug here, above `# Decided`, as a section with an anchor
 (`<a id="short-slug"></a>` then `## short-slug: title`).
 
+<a id="adopted-revision-read-race"></a>
+## adopted-revision-read-race: a write can read a policy and its adopted revision across an un-adopt and a revision delete
+
+`workflow_policies_for` (`scrud_django/workflow.py`) reads a revisioned
+`WorkflowPolicy` (`stored_policies_in`) and then, in a second query, the
+revision it adopts (`core.policy_revisions.adopted_revision`). Neither read
+takes a lock, and ordinary writes do not take the `WorkflowPolicy` type
+lock. Suppose a concurrent transaction un-adopts the revision (or adopts
+another) and then deletes the old revision, and it commits between the two
+reads. On READ COMMITTED (PostgreSQL's default) the write then sees the
+policy as it was, still adopting N, and finds no revision N. The lookup
+raises `ImproperlyConfigured` ("adopts N, which is the number of none of
+its revisions"), and an ordinary instance write answers 500.
+
+Test: on PostgreSQL, patch `scrud_django.workflow._adopted_revision` so that
+before it reads, another connection commits a PUT of the policy with
+`adopted: null` followed by a DELETE of revision N. Then PUT an instance of
+the governed type in the policy's context. It answers 500 today. It should
+be decided under the policy's state at one point in time, either under
+revision N or under the settings default.
+
+Fixes to consider: read the revision in the same query as the policies (a
+join or subquery on `content__policy` and `content__revision`); or treat a
+missing adopted revision found after the policy as a retry of the lookup.
+
+<a id="adoption-create-race"></a>
+## adoption-create-race: a create committing during an adoption's check is not seen
+
+An adoption of a `WorkflowPolicy` revision (or of none, putting the settings
+default in effect) is refused when it would strand an instance of the
+policy's type in its context (`scrud_django/core/adoption.py`,
+`check_adoption`). The check reads the instances with their rows locked
+(`select_for_update`), so an update of one waits and is then decided under
+the policy the adoption put in effect. A create takes no lock the check
+holds: an instance created under the old policy, committing between the
+check's scan and the adoption's commit, is not seen, and may be stranded
+under the new one (its next write refused as in no state, or in several).
+The same holds for a resource moved into the policy's context in that
+window: it was not a candidate when the keys were read. It holds for the
+rows of an app's own models governed under the policy's type too
+(`stranded_rows`): a row inserted, or moved into the context, after the
+scan read the model's keys is neither locked nor checked. Locking the
+governed type's row, as `registration.type_locked` does for conditional creates,
+would not close it: that lock is `FOR NO KEY UPDATE` on PostgreSQL, which
+does not block the `FOR KEY SHARE` of a create's foreign key check on the
+type row.
+
+Test: on PostgreSQL, pause a create of a governed instance after its insert
+(a patched `Resource.save` waiting on an event), in a state the new revision
+lacks; meanwhile adopt that revision on another connection, which answers
+200; then let the create commit. The instance is stranded today. It should
+either wait for the adoption and be decided under the new revision, or make
+the adoption refuse it.
+
+The same test with a governed own model (`tests.Article` under
+`tests://Article`, created through `ModelWorkflow.write` or
+`checked_save`) strands the row the same way.
+
+<a id="adoption-cross-database-commit"></a>
+## adoption-cross-database-commit: an adoption and the rows it locks on another database do not commit atomically
+
+An adoption checks the rows of an app's own models governed under the
+policy's type on the database each model is written on
+(`router.db_for_write`; `scrud_django/core/adoption.py`, `stranded_rows`),
+which may not be the policy's. The save opens a transaction on each such
+database before the policy's (`scrud_django.core.writes.enclosing`, from
+`save_checked`) and ends it after the policy's has ended, so the rows' locks
+are held until the adoption has committed and an update of one waits for
+it. There is no two-phase commit: the policy's database commits first, then
+the other. A failure between the two (the other database's commit failing,
+the process dying) leaves the adoption committed; since the other
+transaction only read and locked rows for the check, nothing is lost there,
+but anything else the request wrote on that database inside it (a receiver
+or `after_write` hook writing there) is rolled back while the policy's write
+stands. The policy's rollback does not roll the other back either: when the
+write answers an error without raising (a 409 rolled back through
+`write_transaction`'s `rollback()`), the other transaction commits what was
+written in it. And the other transaction is still open while the policy's
+database runs its `on_commit` callbacks: a callback opening a
+`transaction.atomic(using=<the other database>, durable=True)` block raises
+(`RuntimeError`, a durable block inside an atomic one).
+
+The locks are held past the policy's commit only when the outermost
+`write_transaction` on the policy's database is the write's (every API
+front end's) or `save_checked`'s own transaction is outermost. A caller
+saving a policy in a transaction of its own on that database, which
+outlasts both, commits after the other database's transaction has ended
+(the lock window this closes is open again there), as does one opening a
+transaction on the other database inside the write and keeping it open
+across the save (`enclosing` then opens the transaction in its own block).
+
+Test: with `tests.Article` routed to "other" (as
+`tests/test_policy_adoption_own_models.py`'s `ArticlesOnOther`), on
+PostgreSQL, adopt a revision through the API with "other"'s `commit`
+patched to raise once the policy's database has committed: the policy
+adopts the revision (200 or a 500 after the commit) while a write of
+`tests.Article` made by an `after_write` hook on "other" is lost; it should
+either commit with the adoption or roll the adoption back.
+
+<a id="adoption-grant-scan"></a>
+## adoption-grant-scan: adoption does not report grants naming dropped transitions
+
+Adopting a `WorkflowPolicy` revision (`scrud_django/core/adoption.py`)
+re-points every `scrud_workflow` grant in the policy's context: a grant's
+`authorized_transitions` are names, looked up in whichever policy is in
+effect, so a grant naming a transition the adopted revision lacks (dropped,
+or renamed) then allows nothing, and an `on_transition` action keyed by such
+a name stops firing. The adoption checks the instances
+(`check_adoption`), but not scoped-rbac's roles: it neither refuses nor
+reports the grants it leaves naming no transition. This was decided for
+v1 (spec `2026-12-11-workflow-policy-revisions-design`, "Calls to check" 8:
+adopting is the deliberate act, and the README warns); a scan or a warning
+is a possible follow-up.
+
+Test: a revisioned policy for the todo type (`tests://ToDo`) in "org"
+adopting a revision with transition `submit`, a role assigned in "org"
+whose `http.PUT` grant on the governed todo type (not on `WorkflowPolicy`)
+is conditioned on `scrud_workflow` with `authorized_transitions:
+["submit"]`, and a second revision renaming `submit` to `send`. Adopt the second revision. It answers
+200 today and says nothing of the grant. A fix would report the grants (in
+the response, a log record or a system check) that name a transition of
+none of the policies in effect in their contexts.
+
+<a id="server-side-revision-numbering"></a>
+## server-side-revision-numbering: a revision stored server-side does not advance its policy's last_revision
+
+A `WorkflowPolicyRevision` drafted through the API records its number as
+its policy's `last_revision` (`core.policy_revisions.record_revision`,
+under the type lock). One stored server-side
+(`ResourceRegistration.register`, `loaddata`) does not: the policy's
+`last_revision` stays where it was, so the next API draft is told to send
+the same number and is accepted, leaving two revisions of the policy with
+one number in its context. `adopted_revision` then silently picks the one
+with the lowest primary key (`revisions_of` orders by pk), for the lookup,
+the adoption check and `refuse_delete` alike, and nothing reports it.
+
+Test: draft revision 1 of a policy through the API, then
+`ResourceRegistration.register` revision 2 of it with refusing states (the
+policy's `last_revision` stays 1), then draft revision 2 through the API
+with permissive states, which answers 201. Two revisions numbered 2 exist,
+and adopting 2 applies the server-side one. A fix to consider: a Warning
+database check reporting a policy with two revisions of one number in its
+context, or with a revision numbered above its `last_revision`; or have
+`ResourceRegistration` record the number as the API does.
+
+<a id="revision-lookup-cost"></a>
+## revision-lookup-cost: every governed write loads all of a revisioned policy's revisions
+
+`workflow_policies_for` (`scrud_django/workflow.py`) answers a revisioned
+policy by its adopted revision, read through
+`core.policy_revisions.adopted_revision`, which loads every revision of the
+policy
+(`revisions_of`: full content, through a filter on the JSON
+`content__policy`, which no index covers) and picks the adopted one in
+Python. So every write of a governed type in the policy's context (and
+every `may_act`, `actionable` and `my-work` answer) scans the revision
+type's resources and reads all of the policy's revisions, a cost that grows
+with the number of revisions drafted and with every policy's revisions in
+the table.
+
+Test: draft 200 revisions of a policy, adopt the last, and count the
+queries and rows of one PUT of a governed instance
+(`CaptureQueriesContext`): the revision read returns 200 rows today. It
+should read one (filter on `content__revision` too, or index the pair, or
+keep the adopted revision's key on the policy).
+
+<a id="adoption-waits-test"></a>
+## adoption-waits-test: no test shows an instance update racing an adoption waits for it
+
+`check_adoption` (`scrud_django/core/adoption.py`) reads the instances of
+the policy's type in its context with their rows locked, so that an update
+of one committing while the adoption checks waits and is then decided under
+the revision the adoption put in effect (README, "Policy revisions and
+adoption"). The suite tests the refusal, and that an own model's rows
+are read in locking batches, but no test runs the race itself, so a change that dropped the lock (or read the
+instances without it) would go unnoticed.
+
+Test: on PostgreSQL (SQLite has one writer), with a revisioned policy
+adopting revision 1, under which a todo is in state `open`, and a revision
+2 under which an update of it from `open` is refused: start an adoption of
+2 on one connection and pause it after `stranded_resources` has locked the
+rows (a patched `check_adoption` step waiting on an event); on another
+connection PUT the todo; check that the PUT is blocked (still running after
+a short wait), let the adoption commit, and assert that the PUT then
+answers as revision 2 decides (refused), not as revision 1.
+
+<a id="my-work-policy-readability"></a>
+## my-work-policy-readability: my-work and may_act show a policy's states without asking whether the requester may read it
+
+`my-work/mine/` (`core/my_work.py`) lists, for each instance, the `states`
+it is in and its `exits` (each named by its transition and target state),
+and `may_act` / `may_act_on` / `actionable` (`core/moves.py`) answer moves
+by transition and state names. They take those names from the policy in
+effect (a legacy policy, or a revisioned policy's adopted revision) without
+asking whether the requester may GET the policy or the revision, whereas a
+workflow error shows a policy's states only to a writer who may read it
+(and, revisioned, its adopted revision). This predates revisions: it is so
+for legacy policies too.
+
+Test: a role in "acme" with `http.GET` and `http.PUT` on the todo type only
+(no grant on `WorkflowPolicy` or `WorkflowPolicyRevision`), a policy for
+the todo type in "acme" whose state names say something (`awaiting_legal`),
+and a todo of the user's in it. GET `my-work/mine/`: its row names
+`awaiting_legal` today. Decide whether names a requester may not read
+should be withheld (as workflow errors withhold them), or whether state and
+transition names are not policy content, and document the decision.
+
 <a id="family-describe-links"></a>
 ## family-describe-links: describe-mode hypermedia documents of family routes name no schema or context links
 
@@ -3476,6 +3683,177 @@ moves their grants give them, not all the work. An all-work view (what a
 superuser's write could move), with a UI for my work and for it, is later work.
 Test: a superuser with no grants asks `my-work/mine/`; the list is empty today.
 
+<a id="action-notification-digest"></a>
+## action-notification-digest: one write can email one user several times
+
+Each `ActionRun` is sent on its own (`scrud_django.outbox.sending`), so a
+write that triggers several runs naming the same user sends that user
+several emails: two action policies for one type and context, two rules of
+one policy that both match (`{"enter": "*"}` and `{"enter": "awaiting"}`),
+or, once states may overlap (#40), one `{"enter": "*"}` rule entering
+several states. Each email is right on its own; nothing batches them (spec
+`2026-12-12-action-policies-design`, non-goals: no digests). The test that
+would expose it: on the action family of `tests/fixtures.py`
+(`flow_type`, `participant`, `store`), store two `ActionPolicy` resources
+for the type in "org", each with an `email` rule `{"enter": "awaiting"}`
+whose `to` names the assignee of `awaiting`, submit a checklist into
+`awaiting`, and call `send_actions()`: `mail.outbox` holds two emails to
+the assignee today; a digest would send one.
+
+<a id="action-shared-state-names"></a>
+## action-shared-state-names: `only_if_may_act` counts an exit out of a same-named state in another context
+
+With `only_if_may_act`, the sender keeps a recipient when an exit whose
+`from_state` is the state entered is answered yes or depends
+(`scrud_django.outbox.resolution.resolve_recipients`, `_may_move_on`). The
+exits come from `may_act_on`, whose `Moves` merges the exits of every
+context the instance is in, and a `Move` names no context. So for an
+instance in "org" and "legal" whose two policies both name a state
+`awaiting`, an exit out of legal's `awaiting` counts for a run that entered
+org's (spec §4 step 5: accepted, filtering by `from_state` rather than
+adding a context to `Move`). The test that would expose it: a resource in
+"org" and "legal", each context with its own flow having a state
+`awaiting` but different transitions out of it; a user whose grants allow
+legal's exit and, in "org", only an in-place edit (so that the move is
+answered depends there rather than no); an `ActionRun` in "org" entering
+`awaiting` with `only_if_may_act` and a `to` naming that user. Today the
+user is emailed; with a context on `Move` (or exits asked per context) they
+would be dropped.
+
+<a id="action-policy-lookup-cost"></a>
+## action-policy-lookup-cost: every `Resource` write decided under a workflow reads every stored action policy while the outbox is installed
+
+`scrud_django.outbox.recording.record_action_runs` runs for every
+`scrud_post_save` of a `Resource` that carries a decision. A decision with
+no context (a type no workflow policy applies to) returns before any
+query; any other (a type under a workflow, stored policy or settings
+default) calls `stored_action_policies`, which reads the `ActionPolicy`
+type row and then every stored `ActionPolicy` resource, filtering them by
+`resource_type` and `rbac_context` in Python (JSON querying differs on each
+database). Only the query can tell whether a policy exists, so a write of
+a type under a workflow with no action policy pays two queries, and the
+rows read grow with the policies of every type. Nothing caches the lookup.
+A cache would have to be keyed so that a policy write is seen by the next
+write, in every process (a per-process cache cleared by the policy's own
+`scrud_post_save` misses other processes' writes); a column or an index for
+the policy's type would bound the rows read. The test that would expose
+it: with the outbox installed and N `ActionPolicy` resources stored for
+other types, wrap in `django_assert_num_queries` a `ResourceRegistration`
+save, in "org", of a type that a workflow policy governs there (so its
+decision has that context) and that has no action policy: it makes two
+queries more than without the outbox's receiver, and reads all N policy
+rows. (A type with no workflow makes none,
+`tests/test_action_recording.py::test_a_decision_in_no_context_makes_no_query`.)
+
+<a id="action-run-check-constraints"></a>
+## action-run-check-constraints: an `ActionRun` row's fields are not constrained together
+
+`ActionRun` (`scrud_django/outbox/models.py`) relies on the sender to keep
+its fields in step: `claim` and `claimed_until` set exactly while `status`
+is `sending`, `finished_at` set exactly when it is `done`, `skipped` or
+`failed`, `reason` one of the skip reasons and set only on a skip. No
+database `CheckConstraint` says so, and `reason` has no `choices`. A row
+written otherwise (by hand, a migration, the admin) can be stuck: a
+`sending` row with a NULL `claimed_until` is never claimable
+(`sending._claimable` asks `claimed_until < now`, which NULL never is), so
+it is neither sent nor failed, ever. The test that would expose it: create
+an `ActionRun` with `status="sending"`, `claim="x"`, `claimed_until=None`,
+and run `send_actions()` (again after `ACTION_LEASE`): it returns 0 and the
+row stays `sending`. A fix: a `CheckConstraint` (`status = 'sending'` iff
+`claimed_until IS NOT NULL`, the finished statuses iff `finished_at`) with
+its migration, `choices` on `reason`, and `_claimable` treating a `sending`
+row with no lease as expired.
+
+<a id="action-kind-protocol-check"></a>
+## action-kind-protocol-check: a configured action kind is checked late, and one bad path breaks every kind
+
+`scrud_django.E022` checks that `SCRUD_OUTBOX["ACTION_KINDS"]` maps names to
+dotted paths, not what they name. A class lacking `validate` or `deliver`
+fails only when used: writing a policy that names it raises
+`AttributeError` (a 500, not the 400 `action-policy-invalid`), and every
+run of it fails each attempt until `failed`. `kinds.action_kinds()`
+imports and instantiates every configured kind at once, so one path that
+does not import (or a constructor that raises) makes `kind_named` raise
+for every kind, `email` included: no policy can be written and no run
+sent. The test that would expose it: with `ACTION_KINDS = {"email":
+"scrud_django.outbox.kinds.EmailKind", "bad": "tests.nowhere.Kind"}`, POST
+a valid email policy: it answers 500 (`ImportError`) rather than 201; and
+with a `"half"` kind whose class has no `deliver`, `manage.py check` reports
+nothing. A fix: an Error check importing each path and asking for
+`validate` and `deliver`, and `action_kinds` building each kind on its own
+(a kind that fails to build is that kind's failure, logged, not the
+others').
+
+<a id="action-policy-stored-malformed-check"></a>
+## action-policy-stored-malformed-check: no check reports a stored action policy malformed outside the API
+
+A policy written through the API is validated by its `prepare_write` hook,
+but one stored otherwise (`ResourceRegistration`, the admin, a migration,
+a fixture, or stored before a validation rule existed, such as the refusal
+of unknown rule keys) is met only when a write triggers it: recording
+skips a malformed rule with a WARNING per write
+(`recording.record_action_runs`), ignores an unknown key, and a `to` that
+no longer compiles gives no recipient with a WARNING per run. The database
+checks say only that a rule's kind is unknown (`W016`) or its type
+unregistered (`W017`). The test that would expose it: store, with
+`ResourceRegistration.register`, an `ActionPolicy` whose `rules` is
+`["junk"]` (or whose rule's `to` is `"(("`, or which has
+`only_if_may_acts`): `manage.py check --database default` reports nothing
+for it. A fix: a database Warning running the policy's own validation
+(`prepare_action_policy_write`, without the resource-type change check)
+over each stored policy, naming it and the field.
+
+<a id="action-send-command-report"></a>
+## action-send-command-report: `scrud_outbox_send` reports only finished runs, and a lost claim is silent
+
+`manage.py scrud_outbox_send` prints `send_actions()`'s count, the runs it
+finished (done, skipped or failed). A run whose attempt failed and is
+`pending` again is not in it, so a sender failing every run prints "Sent 0
+action runs." exactly as an idle one does (the failures are logged at
+WARNING, which a cron job's output may not carry). And when a sender's
+claim was taken over (its lease expired mid-run), `sending._update` and
+the lease renewal in `_work` change no row and say nothing: the run's
+outcome is the new sender's, but nothing tells an operator that leases
+expire mid-run (`ACTION_LEASE` too short, or a hung kind). The test that
+would expose it: with the `recording` kind raising for the only recipient,
+`call_command("scrud_outbox_send", "--actions-only")` prints "Sent 0 action
+runs." with no mention of the failed attempt; and
+`test_a_lease_lost_mid_run_leaves_the_status_to_its_new_sender` logs no
+WARNING. A fix: `send_actions` returning (or the command printing) counts
+of done, skipped, failed and retried runs, and a WARNING naming the run
+when an update finds its claim gone.
+
+<a id="type-routed-lookup-error"></a>
+## type-routed-lookup-error: `type_routed` reads any `LookupError` as "no route"
+
+`scrud_django.core.urls.type_routed` returns `False` for `NoReverseMatch`
+and for any `LookupError`, meant for `_type_route`'s "the serving version
+does not serve this type". `LookupError` is also `KeyError` and
+`IndexError`, so a bug in `_type_route` or in a registry it reads (a
+`KeyError` from a missing entry) reads as "no route": the outbox's `href`
+is silently `None`, the email carries no link, and nothing is logged. The
+test that would expose it: monkeypatch `scrud_django.core.types.route_name`
+to raise `KeyError("bug")` and call `type_routed(row, "detail", key=1)`: it
+returns `False` rather than raising. A fix: a `LookupError` subclass of its
+own for "not served by this version", raised by `_type_route` and caught
+alone.
+
+<a id="action-email-template-cost"></a>
+## action-email-template-cost: an email template's loops are unbounded
+
+The email kind's engine lacks the built-ins whose output an argument
+alone makes unbounded (`{% lorem %}`, `ljust`, `rjust`, `center`,
+`stringformat`, `floatformat`; `kinds._bounded_engine`), but nested
+`{% for %}` loops still multiply: `{% for a in "xxxxxxxxxx" %}` nested
+eight deep runs 10^8 iterations from a body of a few hundred characters,
+holding the sender (and, past `ACTION_LEASE`, its lease) and building a
+large message. Whoever may write an `ActionPolicy` (an administrative
+grant) can do it. The test that would expose it: validate a body of eight
+nested loops over a ten-character literal: `EmailKind().validate` accepts
+it, and rendering it takes minutes. A fix: refuse loops over literals (or
+nesting deeper than a few levels) at validate, and cap the rendered size
+(render into a bounded buffer, failing the delivery past it).
+
 # Decided
 
 <a id="core-allowed-methods-existence-leak"></a>
@@ -3879,41 +4257,45 @@ which the scrud viewsets serve) and in the core's item routes
 <a id="parallel-runs-share-whoosh-index"></a>
 ## parallel-runs-share-whoosh-index: two test runs in one checkout contend for the Whoosh index
 
-`tests/settings.py` puts the search index at `tests/whoosh_index`, one
-directory per checkout, which every pytest process run from that checkout
-writes (`scrud_django.search.OnCommitSignalProcessor` updates or removes a
-resource's document when its write commits). Two runs at once (a forward
-and a `--reverse` run, or two sessions) contend for Whoosh's write lock,
-and the one that loses logs an ERROR on the `haystack` logger (for a
-removal, `Failed to remove document 'scrud_django.resource.<pk>' from
-Whoosh`, `whoosh.index.LockError`). A test that asserts no ERROR was logged
-then fails: `tests/test_post_commit.py`
-`::test_a_queryset_delete_logs_no_error_when_it_signals_every_deletion`.
-Runs one at a time are not affected. This predates versions.
-Reproduction: three loops in one checkout, at once, each running
+Fixed in 3985c37 ("test: index nothing in the test run; the adapter's tests
+connect its processor"), #71: the test settings configure no signal processor
+and use haystack's `SimpleEngine`, so no test writes an index on disk; the
+adapter's tests connect `OnCommitSignalProcessor` themselves
+(`tests/conftest.py`'s `indexed`). The interim fix (each test process given an
+index of its own, `WHOOSH_INDEX`, a `tempfile.mkdtemp()` removed at exit) and
+`tests/test_search_index_isolation.py` went with #71.
+
+The problem, kept for the history: `tests/settings.py` put the search index at
+`tests/whoosh_index`, one directory per checkout, which every pytest process
+run from that checkout wrote (`scrud_django.search.OnCommitSignalProcessor`
+updated or removed a resource's document when its write committed). Two runs
+at once (a forward and a `--reverse` run, or two sessions) contended for
+Whoosh's write lock, and the one that lost logged an ERROR on the `haystack`
+logger (for a removal, `Failed to remove document
+'scrud_django.resource.<pk>' from Whoosh`, `whoosh.index.LockError`). A test
+that asserts no ERROR was logged then failed: `tests/test_post_commit.py`
+`::test_a_queryset_delete_logs_no_error_when_it_signals_every_deletion`. Runs
+one at a time were not affected. This predated versions. Reproduction: three
+loops in one checkout, at once, each running
 `tests/test_conditional_create.py tests/test_delete_locking.py
 tests/test_ninja_uniform_off.py tests/test_policy_cache.py
-tests/test_policy_duplicates.py tests/test_post_commit.py` eight times:
-that test failed in 4 of the 24 runs, its captured log holding only the
-`haystack` LockError records, while eight such runs one after another all
-passed; the same at the develop base, before versions, failed it in 1 of
-24, with the same records. Fix: give each test process an index of its
-own (`PATH` under a `tempfile.mkdtemp()` removed at exit, or one named for
-the process), so that concurrent runs share nothing on disk; or have that
-test ignore the `haystack` logger's records, which say nothing of the
-delete it checks.
+tests/test_policy_duplicates.py tests/test_post_commit.py` eight times: that
+test failed in 4 of the 24 runs, its captured log holding only the `haystack`
+LockError records, while eight such runs one after another all passed; the
+same at the develop base, before versions, failed it in 1 of 24, with the same
+records. The fix considered: give each test process an index of its own
+(`PATH` under a `tempfile.mkdtemp()` removed at exit, or one named for the
+process), so that concurrent runs share nothing on disk; or have that test
+ignore the `haystack` logger's records, which say nothing of the delete it
+checks.
 
-Fixed: `tests/settings.py` gives each process an index of its own
-(`WHOOSH_INDEX`, a `tempfile.mkdtemp()` removed at exit), which the suite
-without DRF inherits; `tests/test_search_index_isolation.py` holds one
-process's write lock while another writes its index. The contention also
-hung the database suites run in containers sharing one checkout: the child
-pytest of `tests/test_core_urls.py`
-`::test_a_registry_of_its_own_loses_no_api_for_later_tests` waited forever
-in haystack's `AsyncWriter` (it retries a held lock with no timeout).
-haystack's `"STORAGE": "ram"` is not enough: Whoosh stages a RAM index's
-writes in one fixed directory (`MAIN.tmp`) under the system's temporary
-directory, which every process shares.
+The contention also hung the database suites run in containers sharing one
+checkout: the child pytest of `tests/test_core_urls.py`
+`::test_a_registry_of_its_own_loses_no_api_for_later_tests` waited forever in
+haystack's `AsyncWriter` (it retries a held lock with no timeout). haystack's
+`"STORAGE": "ram"` was not enough: Whoosh stages a RAM index's writes in one
+fixed directory (`MAIN.tmp`) under the system's temporary directory, which
+every process shares.
 
 <a id="ui-ninja-routes"></a>
 ## ui-ninja-routes: the UI does not serve ninja-routed types

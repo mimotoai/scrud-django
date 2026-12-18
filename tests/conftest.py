@@ -351,6 +351,7 @@ def _register_types():
         resource_types.json_resource_types()
         resource_types.hooked_resource_types()
     registration.workflow_policy_resource_type()
+    registration.workflow_policy_revision_resource_type()
     # The built-in TypeFamily and TypeDefinition types, with their hooks, and
     # the computed my-work type, served beside them.
     from scrud_django.families import family_type_specs, my_work_type_spec
@@ -359,6 +360,13 @@ def _register_types():
         spec.register()
     # The UI types and the studio's computed types, with their hooks.
     _register_ui_types()
+    # The outbox's ActionPolicy type (#63), which every test API serves: else
+    # whichever test first resolves a URL stores its schema and context
+    # documents, sending scrud_post_save inside that test.
+    from scrud_django.outbox.policies import outbox_type_specs
+
+    for spec in outbox_type_specs():
+        spec.register()
 
 
 def _register_ui_types():
@@ -444,6 +452,8 @@ REGISTRATION_CACHES = [
     "INDEXING_POLICY_REGISTRATION_",
     "WORKFLOW_POLICY_RESOURCE_TYPE_",
     "WORKFLOW_POLICY_REGISTRATION_",
+    "WORKFLOW_POLICY_REVISION_RESOURCE_TYPE_",
+    "WORKFLOW_POLICY_REVISION_REGISTRATION_",
 ]
 
 
@@ -469,3 +479,47 @@ def committed_types():
     _register_types()
     yield
     forget()
+
+
+@pytest.fixture
+def indexed(monkeypatch):
+    """The search index's updates, with the adapter's signal processor
+    connected for the test (the test settings set none, so the run indexes
+    nothing): ``("update", pk)`` for each `Resource` updated and
+    ``("remove", identifier)`` for each removal.
+
+    `ResourceIndex.update_object` prepares the instance, as a real engine's
+    update does, so what `prepare` reads happens on commit."""
+    from haystack import connection_router, connections
+
+    from scrud_django.models import Resource
+    from scrud_django.search import OnCommitSignalProcessor
+    from scrud_django.search_indexes import ResourceIndex
+
+    calls = []
+
+    def update_object(self, instance, using=None, **kwargs):
+        if isinstance(instance, Resource):
+            self.full_prepare(instance)
+            calls.append(("update", instance.pk))
+
+    def remove_object(self, instance, using=None, **kwargs):
+        calls.append(("remove", instance))
+
+    monkeypatch.setattr(ResourceIndex, "update_object", update_object)
+    monkeypatch.setattr(ResourceIndex, "remove_object", remove_object)
+    from tests.fixtures import ignoring_search_deprecation
+
+    with ignoring_search_deprecation():
+        processor = OnCommitSignalProcessor(connections, connection_router)
+        try:
+            # Built inside the filter: building the unified index constructs
+            # ResourceIndex, which warns.
+            connections["default"].get_unified_index().get_index(Resource)
+        except BaseException:
+            processor.teardown()
+            raise
+    try:
+        yield calls
+    finally:
+        processor.teardown()

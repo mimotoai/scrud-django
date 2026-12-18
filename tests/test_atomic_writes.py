@@ -257,16 +257,18 @@ def test_api_writes_read_no_resource_or_type_through_the_read_router(front_end):
 
 @contextmanager
 def recorded_indexing():
-    """The primary keys of the resources search indexing prepares (tests'
-    OnCommitSignalProcessor, on commit)."""
+    """The primary keys of the resources search indexing prepares, on commit.
+    The ``indexed`` fixture connects ``OnCommitSignalProcessor``; without it,
+    ``prepared`` stays empty."""
     from scrud_django.search_indexes import ResourceIndex
 
     prepared = []
     original = ResourceIndex.prepare
 
     def prepare(self, obj):
+        data = original(self, obj)
         prepared.append(obj.pk)
-        return original(self, obj)
+        return data
 
     with mock.patch.object(ResourceIndex, "prepare", prepare):
         yield prepared
@@ -279,7 +281,7 @@ def recorded_indexing():
     ids=["post", "post-if-match-any", "put"],
 )
 def test_what_runs_on_a_writes_commit_reads_no_type_through_the_read_router(
-    front_end, method, headers, committed_types
+    front_end, method, headers, committed_types, indexed
 ):
     # Search indexing reads the saved resource's type and its indexing policy
     # on commit; the save check refreshed that resource, emptying its related
@@ -313,7 +315,7 @@ def test_what_runs_on_a_writes_commit_reads_no_type_through_the_read_router(
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("method", ["post", "put"])
 def test_a_policy_writes_commit_reads_no_type_through_the_read_router(
-    front_end, method, committed_types
+    front_end, method, committed_types, indexed
 ):
     # A WorkflowPolicy's save runs inside serialized_policy_save (its lock
     # and duplicate check), which wraps the save save_checked records: the

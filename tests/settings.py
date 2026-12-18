@@ -23,15 +23,8 @@ the URLconf ``tests.no_drf_urls`` (the test types' ninja routes where
 ``tests.urls`` has their DRF routes, and ``scrud_django.urls``).
 """
 
-import atexit
 import os
-import shutil
-import tempfile
 from typing import Any
-
-# The search index of this process alone (HAYSTACK_CONNECTIONS, below).
-WHOOSH_INDEX = tempfile.mkdtemp(prefix="scrud-whoosh-")
-atexit.register(shutil.rmtree, WHOOSH_INDEX, ignore_errors=True)
 
 
 def database(alias):
@@ -124,8 +117,9 @@ SETTINGS: dict[str, Any] = dict(
         "tests.apps.UILayerTestConfig",
         "reversion",
     ),
-    # tests/test_outbox.py asserts W010 itself (check_outbox_types).
-    SILENCED_SYSTEM_CHECKS=["scrud_django.W010"],
+    # tests/test_outbox.py asserts W010 itself (check_outbox_types). W021: the
+    # run keeps ResourceIndex, which the adapter's tests use.
+    SILENCED_SYSTEM_CHECKS=["scrud_django.W010", "scrud_django.W021"],
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
     REST_FRAMEWORK={
         "EXCEPTION_HANDLER": "scrud_django.drf.exceptions.scrud_exception_handler",
@@ -146,19 +140,11 @@ SETTINGS: dict[str, Any] = dict(
     SCRUD_WORKFLOW={
         "DEFAULT_WORKFLOW_POLICIES": "tests.workflow_defaults.workflow_policies",
     },
-    # An index of the process's own, removed at exit: two runs from one
-    # checkout, or a test running a pytest of its own, share no index on disk,
-    # whose lock haystack's AsyncWriter waits on forever
-    # (tests/test_search_index_isolation.py). Not haystack's "ram" storage:
-    # Whoosh stages its writes in one fixed directory under the system's
-    # temporary directory, which every process shares.
+    # No signal processor is set, so the test run indexes nothing (the
+    # adapter's tests connect it: `tests/conftest.py`'s ``indexed``).
     HAYSTACK_CONNECTIONS={
-        "default": {
-            "ENGINE": "haystack.backends.whoosh_backend.WhooshEngine",
-            "PATH": WHOOSH_INDEX,
-        },
+        "default": {"ENGINE": "haystack.backends.simple_backend.SimpleEngine"},
     },
-    HAYSTACK_SIGNAL_PROCESSOR="scrud_django.search.OnCommitSignalProcessor",
     SCRUD_WORKFLOW_ACTIONS=["tests.workflow_actions.actions"],
     # The studio app without its UI layer (``studio:``), whose page component,
     # CSS and JS every page would link and every item listing would list. The
