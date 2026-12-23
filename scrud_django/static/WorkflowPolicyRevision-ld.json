@@ -31,6 +31,15 @@
       },
       "to": {
         "@id": "openteams:TransitionTo"
+      },
+      "requires": {
+        "@id": "openteams:TransitionRequires"
+      },
+      "if": {
+        "@id": "openteams:RequirementCondition"
+      },
+      "message": {
+        "@id": "openteams:RequirementMessage"
       }
     }
   }

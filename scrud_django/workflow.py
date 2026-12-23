@@ -171,6 +171,28 @@ class TransitionData:
                 refuse(name, "proposed_state", "must not be None")
 
 
+# The keys of an entry of a transition's ``requires``, all strings.
+REQUIREMENT_KEYS = ("if", "message", "name")
+
+
+@dataclass(frozen=True, kw_only=True)
+class TransitionRequirement:
+    """One entry of a transition's ``requires``: the content of the move must
+    meet `condition` (its CEL ``if``), else the writer is told `message`.
+    `position` is its 1-based place in the list."""
+
+    condition: str
+    message: str
+    name: str | None = None
+    position: int
+
+    def data(self):
+        """What an error gives of the requirement: ``name``, if it has one,
+        and ``message``."""
+        name = {} if self.name is None else {"name": self.name}
+        return name | {"message": self.message}
+
+
 class WorkflowPolicy:
     """One workflow policy is in effect per resource type per access control
     context (see `workflow_policy_for`). A write is checked under the policy of
@@ -183,7 +205,8 @@ class WorkflowPolicy:
     not a string or does not compile, a state named in both ``initial_states``
     and ``states``, a transition that is not an object
     with ``from`` and ``to`` naming defined states or whose name starts with
-    ``__`` (reserved), two transitions that lead from one state to another
+    ``__`` (reserved), a ``requires`` that is not a list of requirements
+    (`compile_requirements`), two transitions that lead from one state to another
     (a pair of states has at most one transition), or a ``restrict_update``
     that is not a list of defined state names. These are the checks a
     ``WorkflowPolicy`` write must pass; they are not a proof that every write
@@ -213,6 +236,9 @@ class WorkflowPolicy:
         # state -> the transition whose "from" and "to" each name that state
         # alone: the one way to update a restrict_update state in place.
         self.in_place_transitions = {}
+        # transition name -> its requirements, and their compiled conditions
+        self.requirements = {}
+        self._requirement_programs = {}
         self.compile_state_expressions()
         self.compile_allowed_transitions()
         self.restrict_update = self.compile_restrict_update()
@@ -446,6 +472,9 @@ class WorkflowPolicy:
                     f"Invalid workflow transition {transition_name!r}: it must be "
                     "an object with 'from' and 'to'."
                 )
+            self.compile_requirements(
+                transition_name, transition_policy.get("requires", [])
+            )
             transition_from = as_list(transition_policy["from"])
             transition_to = as_list(transition_policy["to"])
             for state in transition_from + transition_to:
@@ -469,6 +498,91 @@ class WorkflowPolicy:
                 source_transitions[target] = transition_name
             if len(sources) == 1 and sources == targets:
                 self.in_place_transitions[sources[0]] = transition_name
+
+    def compile_requirements(self, transition_name, requires):
+        """`requirements` of the transition `transition_name` from its
+        ``requires``: absent or a list of objects with ``if`` (a CEL
+        condition, compiled as a state condition is), ``message`` (a non-empty
+        string) and, optionally, ``name`` (a string unique in the list), and
+        no other key."""
+
+        def refuse(problem):
+            raise ImproperlyConfigured(
+                f"Invalid workflow transition {transition_name!r}: {problem}"
+            )
+
+        if not isinstance(requires, list):
+            refuse(f"'requires' must be a list, not {requires!r}.")
+        requirements = []
+        programs = []
+        names = set()
+        for position, entry in enumerate(requires, start=1):
+            what = f"requirement {position}"
+            if not (
+                isinstance(entry, Mapping)
+                and "if" in entry
+                and "message" in entry
+                and set(entry) <= set(REQUIREMENT_KEYS)
+                and all(isinstance(value, str) for value in entry.values())
+                and entry["message"]
+            ):
+                refuse(
+                    f"{what} must be an object with 'if' (a CEL condition), "
+                    "'message' (a non-empty string) and, optionally, 'name' (a "
+                    f"string), not {entry!r}."
+                )
+            name = entry.get("name")
+            if name is not None:
+                if name in names:
+                    refuse(f"{what} repeats the name {name!r}.")
+                names.add(name)
+            try:
+                programs.append(compile_expression(entry["if"], CEL_ENVIRONMENT))
+            except InvalidExpression as e:
+                refuse(f"the condition of {what} does not compile: {e}")
+            requirements.append(
+                TransitionRequirement(
+                    condition=entry["if"],
+                    message=entry["message"],
+                    name=name,
+                    position=position,
+                )
+            )
+        if requirements:
+            self.requirements[transition_name] = tuple(requirements)
+            self._requirement_programs[transition_name] = tuple(programs)
+
+    def unmet_requirements(self, transition, data):
+        """The requirements of the transition named `transition` that the
+        content `data` does not meet, in the order the policy lists them;
+        ``()`` for a reserved name (`RESERVED_TRANSITIONS`), an unknown one or
+        a transition without requirements. A condition is met only when it
+        evaluates to ``true``; data that is not a mapping meets none. One
+        that cannot be decided (an evaluation error, or not a boolean) is
+        logged at WARNING on the ``scrud_django.workflow`` logger."""
+        unmet = []
+        for requirement, program in zip(
+            self.requirements.get(transition, ()),
+            self._requirement_programs.get(transition, ()),
+            strict=True,
+        ):
+            outcome = evaluate(program, data) if isinstance(data, Mapping) else None
+            if outcome is True:
+                continue
+            unmet.append(requirement)
+            if outcome is None:
+                logger.warning(
+                    "Requirement %s (%r) of workflow transition %r of policy %r "
+                    "cannot be decided (an evaluation error, or not a boolean); "
+                    "it is unmet.",
+                    requirement.position
+                    if requirement.name is None
+                    else repr(requirement.name),
+                    requirement.condition,
+                    transition,
+                    self.reference,
+                )
+        return tuple(unmet)
 
     def compile_restrict_update(self):
         """The states whose content may not change in place (but through
