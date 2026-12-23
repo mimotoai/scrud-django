@@ -111,9 +111,11 @@ A transition may carry `requires`, a list of requirements:
 - Validation when the policy or revision is written (400
   `workflow-policy-invalid`, as for other malformed fields): `requires` not a
   list, an entry not an object, a missing or non-string `if` or `message`, an
-  empty `message`, a duplicate `name`, unknown keys, an `if` that does not
-  compile, and an `if` reading a property outside the domain (domain form,
-  the same rule as states).
+  empty `message`, a duplicate `name`, unknown keys, and an `if` that does not
+  compile. An `if` reading a property outside the domain (domain form) is not
+  refused: it warns, as a state condition does (`scrud_django.W022`, `W005`
+  for a settings default, and the adoption's WARNING log). *(corrected
+  2026-12-23, ruling R9: the same rule as states, which warn)*
 
 ### How a write is decided, in each of the writer's flows
 

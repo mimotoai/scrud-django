@@ -3360,9 +3360,12 @@ write, the answer is the first of these that fits:
 
 So an assignee who proposes content the flow has no state for is told so, and
 a bystander is told only that the write is not theirs. A write another grant
-allows is not refused by any of this, and one that a grant allows but a check
-of the view or type narrows out is refused as that check's refusal always
-was.
+allows is not refused by any of this. A check of the view or type that
+narrows the grants (DRF's `IsAuthorized` permissions, a type's
+`TypeOptions.checks`) is asked before either 400 is given: a write it
+refuses is refused as that check's refusal always was, whether a grant
+allowed the write or none did, so a writer it refuses learns nothing of a
+flow's requirements or states.
 
 Where a type-bound policy applies, it answers first, as before: a write
 invalid under it is its 400, and a writer it does not authorize gets its 400
@@ -3371,8 +3374,10 @@ resource."), except that a flow grant that authorized the move, refused by its
 flow's requirements, makes it a `workflow-requirement-unmet`. Its own
 requirements are checked once the write is authorized by any grant; when a
 flow grant was to authorize it, the unmet requirements of the flow and of the
-policy are all listed. A write in several contexts is decided in each in
-turn, and the first context that refuses it gives the answer.
+policy are all listed. A write in several contexts is decided first in the
+contexts where a type-bound policy applies (a write invalid under any
+type-bound policy is that refusal, before any writer is authorized), then in
+those where none does; the first context that refuses it gives the answer.
 
 A `workflow-requirement-unmet` problem, the same from the ninja and the DRF
 API, to a writer who may read the flow:
@@ -3437,7 +3442,9 @@ revision, `transition`, a `TransitionData`, and `entered`, the states
 entered) for each of the writer's flows in that context under which the
 write is a valid transition, by URN, whichever grant allowed it (a writer
 holding a plain grant beside a flow grant still records the flow's
-transition). A context where no type-bound policy applies now has a
+transition, even when that flow's requirements are unmet: the plain grant
+is bound by none, the transition is made, and actions on it run). A context
+where no type-bound policy applies now has a
 decision when the writer's flows record one there:
 `ContextDecision.flows_only` is true, and its `policy`, `transition` and
 `error` are `None`. A `scrud_post_save` receiver or `on_save` action that
@@ -3547,7 +3554,8 @@ flow's states and requirements read. `manage.py check --database default` warns
 flow's adopted revision that reads a top-level property the JSON Schema of a
 type in its domain does not define (judged as `W005` judges a settings
 default's: `rbac_context` always allowed, nothing said for a schema that may
-allow other properties), naming the flow, the state, the type and the property;
+allow other properties), naming the flow, the state or requirement, the type
+and the property;
 an adoption, and a PUT changing the domain of a flow adopting a revision, log
 the same at WARNING on the `scrud_django.workflow` logger. It is never a
 refusal: such content is in none of those states, and meets no such
