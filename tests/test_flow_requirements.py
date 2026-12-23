@@ -1116,3 +1116,177 @@ def test_drf_validator_never_asks_a_superuser_requirements():
         authorize(user_with((plain_put(), "acme")))
     root = User.objects.create(username="root", is_superuser=True, is_staff=True)
     authorize(root)
+
+
+def refusing_narrow(asked):
+    """A narrow check refusing, recording the transition it was asked
+    (`authz.current_transition`) and the body it read."""
+
+    def narrow(request, body, context):
+        asked.append((authz.current_transition(), context, dict(body)))
+        return False
+
+    return narrow
+
+
+@pytest.mark.django_db
+def test_narrow_refusal_of_a_flow_writer_is_not_reported_as_unmet():
+    """Only a flow grant, whose transition's requirements the content does
+    not meet, and a narrow check that refuses: the writer is not authorized
+    (authorization comes first), so they learn nothing of the flow's
+    requirements; the write is decided as before (the workflow check leaves
+    it to the object and post-save checks, where the narrow check refuses)."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    writer = user_with((flow_grant(["submit"]), "acme"), READS_FLOWS)
+    prior = {"step": "filling", "rbac_context": "acme"}
+    proposed = {"step": "awaiting_approval", "rbac_context": "acme"}
+    asked = []
+    decision = check_update(writer, prior, proposed, narrow=[refusing_narrow(asked)])
+    assert decision.checked
+    assert asked
+    assert ("acme", proposed) in [(context, body) for _, context, body in asked]
+    # Without the narrow check: the requirements' 400.
+    with pytest.raises(WorkflowRequirementUnmetError):
+        check_update(writer, prior, proposed)
+
+
+@pytest.mark.django_db
+def test_narrow_refusal_of_a_flow_writer_is_not_reported_as_invalid():
+    """As for unmet requirements: only a flow grant letting the writer act
+    from the prior state, content in no state of the flow, a narrow check
+    that refuses: not the flows' invalid 400, the refusal as before."""
+    a_flow()
+    writer = user_with((flow_grant(["submit"]), "acme"), READS_FLOWS)
+    prior = {"step": "filling", "rbac_context": "acme"}
+    proposed = {"step": "nowhere", "rbac_context": "acme"}
+    asked = []
+    decision = check_update(writer, prior, proposed, narrow=[refusing_narrow(asked)])
+    assert decision.checked
+    assert asked
+    assert ("acme", proposed) in [(context, body) for _, context, body in asked]
+    # Without the narrow check: the flows' invalid 400.
+    with pytest.raises(WorkflowTransitionError) as refused:
+        check_update(writer, prior, proposed)
+    assert str(refused.value.detail) == NO_VALID_TRANSITION
+
+
+@pytest.mark.django_db
+def test_narrow_refusal_of_a_flow_writer_under_a_type_bound_policy():
+    """Only a flow grant, in a context a type-bound policy applies in, the
+    flow's requirements unmet, a narrow check that refuses (asked with the
+    type-bound transition): the type-bound "isn't authorized" 400, not the
+    requirements'."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    a_type_bound_policy(NOTE, "acme")
+    writer = user_with((flow_grant(["submit"]), "acme"), READS_FLOWS, READS_TYPE_BOUND)
+    prior = {"step": "filling", "rbac_context": "acme"}
+    proposed = {"step": "awaiting_approval", "rbac_context": "acme"}
+    asked = []
+    with pytest.raises(WorkflowTransitionError) as refused:
+        check_update(writer, prior, proposed, narrow=[refusing_narrow(asked)])
+    assert not isinstance(refused.value, WorkflowRequirementUnmetError)
+    assert "isn't authorized" in str(refused.value.detail)
+    assert ("submit", "acme", proposed) in asked
+    # Without the narrow check: the flow's requirements' 400.
+    with pytest.raises(WorkflowRequirementUnmetError):
+        check_update(writer, prior, proposed)
+
+
+@pytest.mark.django_db
+def test_an_allowed_write_classifies_the_prior_no_more(monkeypatch):
+    """The stored content's state under a flow, from which a writer may act
+    (`authz.FlowFindings.prior_state`), is classified only to find why a
+    write is refused: an allowed write classifies the prior under the flow
+    no more often than finding its transition does
+    (``decisions.context_transition``)."""
+    from scrud_django.core.decisions import context_transition
+    from scrud_django.core.flows import flow_for_reference
+
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    filler = a_filler()
+    prior = {"step": "filling", "rbac_context": "acme"}
+    proposed = dict(prior, step="awaiting_approval", checked=True, signed=True)
+    classified = []
+    state = WorkflowPolicy.state
+
+    def counting_state(self, data):
+        if data == prior:
+            classified.append(data)
+        return state(self, data)
+
+    monkeypatch.setattr(WorkflowPolicy, "state", counting_state)
+    request = RequestFactory().put("/")
+    request.user = filler
+    flow = flow_for_reference(request, URN)
+    context_transition(flow.policy, prior, proposed, entering=False)
+    finding_the_transition = len(classified)
+    assert finding_the_transition
+    classified.clear()
+
+    decision = check_update(filler, prior, proposed)
+    assert decision.checked
+    assert len(classified) == finding_the_transition
+    # Refused as no valid transition, from the state it is in: classified
+    # once more, to find the transitions the filler may make from it.
+    nowhere = dict(prior, step="nowhere")
+    classified.clear()
+    with pytest.raises(WorkflowTransitionError):
+        context_transition(flow.policy, prior, nowhere, entering=False)
+    finding_no_transition = len(classified)
+    classified.clear()
+    with pytest.raises(WorkflowTransitionError) as refused:
+        check_update(filler, prior, nowhere)
+    assert str(refused.value.detail) == NO_VALID_TRANSITION
+    assert len(classified) == finding_no_transition + 1
+
+
+@pytest.mark.django_db
+def test_revisioned_type_bound_entry_names_its_revision(front_end):
+    """A revisioned type-bound policy's entry names its adopted revision's
+    number (here 2, its revision 1 having no requirements)."""
+    from scrud_django.registration import (
+        ResourceRegistration,
+        workflow_policy_resource_type,
+    )
+    from scrud_django.workflow import WORKFLOW_POLICY_REVISION_SLUG
+
+    workflow_policy_resource_type()
+    policy = ResourceRegistration.register(
+        {
+            "resource_type": NOTE,
+            "rbac_context": "acme",
+            "name": "Typed review",
+            "last_revision": 2,
+            "adopted": 2,
+        },
+        "workflow-policies",
+    )
+    for number, states in enumerate((REVIEW, REVIEW_WITH_REQUIRES), start=1):
+        ResourceRegistration.register(
+            {"policy": str(policy.pk), "rbac_context": "acme", "revision": number}
+            | states,
+            WORKFLOW_POLICY_REVISION_SLUG,
+        )
+    writer = user_with((plain_put(), "acme"), ({"http.GET": [WFP, WFPR]}, "acme"))
+    resource = an_instance(front_end)
+    response = assert_put(
+        front_end,
+        writer,
+        resource,
+        400,
+        step="awaiting_approval",
+        checked=True,
+        signed=False,
+    )
+    stored = Resource.objects.get(pk=policy.pk)
+    assert_unmet(
+        response,
+        [
+            {
+                "policy": stored.content["urn"],
+                "revision": 2,
+                "transition": "submit",
+                "requirements": [SIGNED_DATA],
+            }
+        ],
+    )

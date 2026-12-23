@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from scoped_rbac import access, policy
 from scoped_rbac.policy import Permission
 
-from scrud_django.core.decisions import WorkflowDecision
+from scrud_django.core.decisions import WORKFLOW_ERRORS, WorkflowDecision
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.workflow import INITIALIZE
 
@@ -250,8 +250,11 @@ class FlowFindings:
       requirements read;
     - `entering`: whether the write enters the context (it has no prior
       state there);
-    - `priors`: flow pk -> the stored content's state under the flow
-      (``None``: entering, or the content is in no state or several);
+    - `prior`: the stored content (``None``: a create), which only a refusal
+      classifies (`prior_state`): an allowed write pays nothing for it;
+    - `priors`: flow pk -> the stored content's state under the flow, as
+      `prior_state` classified it, each flow once (``None``: entering, or
+      the content is in no state or several);
     - `unmet`: flow pk -> ``(Flow, transition name, unmet requirements)``
       for each flow whose grant authorized the write's transition but whose
       requirements `content` does not meet, one entry per flow however
@@ -264,11 +267,27 @@ class FlowFindings:
     context: str | None
     content: Mapping
     entering: bool = False
-    priors: Mapping[int, str | None] = field(default_factory=dict)
+    prior: Mapping | None = None
+    priors: dict[int, str | None] = field(default_factory=dict)
     unmet: dict[int, tuple["Flow", str, tuple["TransitionRequirement", ...]]] = field(
         default_factory=dict
     )
     invalid: dict[int, "Flow"] = field(default_factory=dict)
+
+    def prior_state(self, flow: "Flow") -> str | None:
+        """The state `prior` is in under `flow` (``WorkflowPolicy.state``),
+        classified the first time it is asked and kept in `priors`:
+        ``None`` when the write is `entering`, there is no `prior`, or it is
+        in no state of the flow or in several (a workflow error)."""
+        if flow.pk not in self.priors:
+            state = None
+            if not self.entering and self.prior is not None:
+                try:
+                    state = flow.policy.state(self.prior)
+                except WORKFLOW_ERRORS:
+                    state = None
+            self.priors[flow.pk] = state
+        return self.priors[flow.pk]
 
 
 @contextmanager
@@ -281,6 +300,22 @@ def finding_flows(findings: FlowFindings):
     clears it): asking what a user may do never evaluates requirements.
     Reset when the block ends, however it ends."""
     token = _flow_findings.set(findings)
+    try:
+        yield
+    finally:
+        _flow_findings.reset(token)
+
+
+@contextmanager
+def _not_finding_flows():
+    """While the block runs, no findings are in force (`finding_flows`):
+    a ``scrud_workflow`` grant naming a ``policy`` asks no transition
+    requirement and records nothing, the writer's flows (`checking_flows`)
+    unchanged. The write check asks its narrow checks alone so
+    (``core.workflow._narrow_allows``): the grants one asks again are not
+    refused by the very findings whose report it decides. Reset when the
+    block ends, however it ends."""
+    token = _flow_findings.set(None)
     try:
         yield
     finally:
@@ -719,7 +754,7 @@ def _find_invalid(flow, transitions, when, resource, findings: FlowFindings) -> 
     if findings.entering:
         candidates = (INITIALIZE,)
     else:
-        prior = findings.priors.get(flow.pk)
+        prior = findings.prior_state(flow)
         candidates = () if prior is None else flow.policy.transitions_from(prior)
     if "*" not in transitions:
         candidates = tuple(c for c in candidates if c in transitions)

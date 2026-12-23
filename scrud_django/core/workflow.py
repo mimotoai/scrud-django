@@ -78,8 +78,7 @@ the type-bound policy is refused by it as before, ahead of all of this.
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-from types import MappingProxyType
+from dataclasses import dataclass
 
 from django.core.exceptions import ImproperlyConfigured
 from scoped_rbac import access
@@ -92,6 +91,7 @@ from scrud_django.core.authz import (
     _consume_workflow_mark,
     _mark_workflow_authorized,
     _not_checking_write,
+    _not_finding_flows,
     _reading_every_context,
     _workflow_authorized,
     asking_workflow,
@@ -130,6 +130,7 @@ from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
     ResourceUrnTakenError,
+    StoredPolicyReference,
     UnmetRequirements,
     WorkflowPolicyInvalidError,
     WorkflowRequirementUnmetError,
@@ -582,7 +583,7 @@ def workflow_check(
             context=c,
             content=proposed,
             entering=flows_in(c).entering,
-            priors=flows_in(c).priors,
+            prior=prior,
         )
         with (
             errors_hidden_unless_readable(policy, request, prior, readable),
@@ -619,7 +620,7 @@ def workflow_check(
                 context=c,
                 content=proposed,
                 entering=flows_in(c).entering,
-                priors=flows_in(c).priors,
+                prior=prior,
             )
             with checking_flows(flows_in(c).names()), finding_flows(findings):
                 authorize_without_policy(
@@ -675,14 +676,13 @@ class _FlowsIn:
     """The writer's flows (#70) in one context of a write: each
     ``(Flow, TransitionData or None)``, the write's transition under it
     (``None``: no valid transition there), whether the write is
-    `entering` the context, and `priors`: flow pk -> the stored content's
-    one state under the flow (``None``: entering, or the content is in no
-    state of it or several), from which a writer may act though the write
-    is no valid transition (#73, `authz.FlowFindings`)."""
+    `entering` the context. The stored content's state under each flow,
+    from which a writer may act though the write is no valid transition
+    (#73), is classified only when a refusal asks it
+    (`authz.FlowFindings.prior_state`)."""
 
     pairs: tuple = ()
     entering: bool = False
-    priors: Mapping[int, str | None] = field(default_factory=dict)
 
     def names(self) -> dict[int, str | None]:
         """Policy pk -> the transition's name (`authz.checking_flows`)."""
@@ -730,7 +730,6 @@ def _flows_by_context(
         entering = is_entering(c, prior=prior, contexts_before=contexts_before)
         leaving = c in contexts_before and c not in contexts_after
         pairs = []
-        priors = {}
         for grant_set in found.get(c, ()):
             flow = grant_set.flow
             try:
@@ -744,21 +743,8 @@ def _flows_by_context(
             except WORKFLOW_ERRORS:
                 data = None
             pairs.append((flow, data))
-            priors[flow.pk] = None if entering else _prior_state(flow.policy, prior)
-        by_context[c] = _FlowsIn(tuple(pairs), entering, MappingProxyType(priors))
+        by_context[c] = _FlowsIn(tuple(pairs), entering)
     return by_context
-
-
-def _prior_state(policy: WorkflowPolicy, prior) -> str | None:
-    """The state the stored content `prior` is in under `policy`
-    (``WorkflowPolicy.state``), or ``None``: none, several (a workflow
-    error), or no stored content."""
-    if prior is None:
-        return None
-    try:
-        return policy.state(prior)
-    except WORKFLOW_ERRORS:
-        return None
 
 
 def _transition_or_override(policy, prior, proposed, *, entering, leaving, superuser):
@@ -898,9 +884,16 @@ def policy_unmet_entry(
     `readable`); the requirements' messages always."""
     stored = workflow_policy.resource
     urn = None if stored is None else content_of(stored).get("urn")
+    reference = workflow_policy.reference
+    # A settings default (`DefaultPolicyReference`) has no revision.
+    revision = (
+        reference.revision_number
+        if isinstance(reference, StoredPolicyReference)
+        else None
+    )
     return UnmetRequirements(
         policy=urn if isinstance(urn, str) and urn else None,
-        revision=getattr(workflow_policy.reference, "revision_number", None),
+        revision=revision,
         transition=transition,
         requirements=tuple(requirement.data() for requirement in unmet),
         visible=_may_read_policy(request, workflow_policy, prior, readable),
@@ -911,8 +904,9 @@ def requirement_unmet_error(
     entries: Sequence[UnmetRequirements],
 ) -> WorkflowRequirementUnmetError:
     """The 400 refusing a write whose content does not meet the
-    requirements of `entries` (`flow_unmet_entry`), in the order given: the
-    caller orders them (the flows by URN)."""
+    requirements of `entries` (a flow's, `flow_unmet_entry`; a type-bound
+    policy's, `policy_unmet_entry`), in the order given: the caller orders
+    them (the flows by URN, then the type-bound policy's)."""
     return WorkflowRequirementUnmetError(tuple(entries))
 
 
@@ -968,9 +962,12 @@ def authorize(
     Refused while `findings` (`authz.finding_flows` in force) holds flows
     that authorized their transition but whose requirements are unmet, it
     is that 400 too, one entry per such flow, by URN (`flow_unmet_entry`),
-    then the type-bound policy's when its own are unmet; not when the policy
-    allowed the write and a `narrow` check refused it (the findings are not
-    why): the refusal is then as before. ``findings.invalid`` is not read:
+    then the type-bound policy's when its own are unmet; not when a
+    `narrow` check refuses the write, whether the policy allowed it (the
+    findings are not why) or not (a writer a narrow check refuses is not
+    authorized, and learns nothing of the requirements; the narrow checks
+    are asked alone for the transition, `_findings_are_why`): the refusal
+    is then as before. ``findings.invalid`` is not read:
     a write that is no valid transition under the type-bound policy was
     refused before it is authorized."""
     transition = transition_data.transition
@@ -1002,7 +999,7 @@ def authorize(
     if (
         findings is not None
         and findings.unmet
-        and not (narrow and allowed(request, type_iri, rbac_context, transition, data))
+        and _findings_are_why(request, type_iri, rbac_context, transition, data, narrow)
     ):
         raise requirement_unmet_error(
             [
@@ -1058,15 +1055,26 @@ def authorize_without_policy(
     (``findings.invalid``), it is a `WorkflowTransitionError` (400) whose
     reasons name those flows, by URN (`flows_tried_reasons`), or, for an
     update whose stored resource the writer may not read (`readable`), a
-    `HiddenWorkflowTransitionError`. Neither when the policy allowed the
-    write and a `narrow` check refused it: the flows' findings are not
-    why."""
+    `HiddenWorkflowTransitionError`. Neither when a `narrow` check refuses
+    the write, whether the policy allowed it (the flows' findings are not
+    why) or not (a writer a narrow check refuses is not authorized, and
+    learns nothing of the flows; the narrow checks are asked alone as the
+    write's request check asks them, `_findings_are_why`): the refusal is
+    then as before."""
     if allowed(request, type_iri, rbac_context, None, data, narrow):
         return
     if (
         findings is not None
         and (findings.unmet or findings.invalid)
-        and not (narrow and allowed(request, type_iri, rbac_context, None, data))
+        and _findings_are_why(
+            request,
+            type_iri,
+            rbac_context,
+            None,
+            data,
+            narrow,
+            transition_check=False,
+        )
     ):
         if findings.unmet:
             raise requirement_unmet_error(
@@ -1117,6 +1125,62 @@ def authorize_without_policy(
         reasons=refusal_reasons(request, type_iri, rbac_context, None, data)
         + flows_tried_reasons(request, tried)
     )
+
+
+def _findings_are_why(
+    request, type_iri, rbac_context, transition, data, narrow, *, transition_check=True
+) -> bool:
+    """Whether the flows' findings (#73: unmet requirements, no valid
+    transition) are why `allowed` refused the write for `transition`, so
+    that its 400 may tell them: with no `narrow` check, always (the policy
+    refused); else only when the policy alone refused (it allowed and a
+    narrow check refused: the findings are not why, ruling R5) and every
+    narrow check allows (`_narrow_allows`, with `transition_check`): a
+    writer a narrow check refuses is not authorized, and authorization
+    comes first, so they learn nothing of a flow's requirements or states.
+    Otherwise the refusal is as it was before."""
+    if not narrow:
+        return True
+    if allowed(request, type_iri, rbac_context, transition, data):
+        return False
+    return _narrow_allows(
+        request,
+        type_iri,
+        rbac_context,
+        transition,
+        data,
+        narrow,
+        transition_check=transition_check,
+    )
+
+
+def _narrow_allows(
+    request, type_iri, rbac_context, transition, data, narrow, *, transition_check=True
+) -> bool:
+    """Whether each `narrow` check ``(request, body, context) -> bool``
+    allows the request's action on `type_iri` in `rbac_context`, asked
+    alone (the policy unasked) as `allowed` asks it (`allowed_on`): for
+    `transition` (`_checking_transition`; without `transition_check`, as
+    the write's request and post-save checks ask, `_checking_write`), the
+    write's facts (`the_writes_checks`), the question (`asking_workflow`),
+    every context read (`_reading_every_context`), the body as sent, a
+    ``dict`` (`plain_body`); and with no findings in force
+    (`authz._not_finding_flows`): a narrow check asking the grants again
+    (DRF's ``IsAuthorized``) gets the flows' answer without their
+    requirements, not a refusal by the findings being decided on."""
+    permission = Permission(access.action_iri_for(request.method), type_iri)
+    body = plain_body(data)
+    checking = (
+        _checking_transition(transition) if transition_check else _checking_write()
+    )
+    with (
+        checking,
+        the_writes_checks(request),
+        asking_workflow(request, permission, rbac_context),
+        _reading_every_context(),
+        _not_finding_flows(),
+    ):
+        return all(check(request, body, rbac_context) for check in narrow)
 
 
 def allowed(
