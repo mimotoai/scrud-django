@@ -25,7 +25,7 @@ from scrud_django.exceptions import (
     WorkflowTransitionError,
 )
 from scrud_django.models import Resource
-from scrud_django.workflow import WorkflowPolicy
+from scrud_django.workflow import TransitionData, WorkflowPolicy
 
 from .fixtures import isolate_code_families, store_defined_type, user_with
 from .front_ends import api_url
@@ -1088,3 +1088,31 @@ def test_narrow_refusal_under_a_type_bound_policy():
     # policy's requirements refuse.
     with pytest.raises(WorkflowRequirementUnmetError):
         check_update(writer, prior, proposed)
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_drf_validator_never_asks_a_superuser_requirements():
+    """``WorkflowValidator.authorize`` (the DRF adapter's, kept for code
+    calling it) asks a type-bound policy's requirements of anyone but a
+    superuser, as the core's write check does (ruling R8)."""
+    from types import SimpleNamespace
+
+    from scrud_django.drf.validators import WorkflowValidator
+
+    policy = WorkflowPolicy({"resource_type": NOTE} | REVIEW_WITH_REQUIRES)
+    submit = TransitionData("awaiting_approval", "filling", "submit")
+    proposed = {"step": "awaiting_approval", "rbac_context": "acme", "checked": False}
+
+    def authorize(user):
+        request = RequestFactory().put("/")
+        request.user = user
+        context = SimpleNamespace(
+            context={"request": request}, resource_type=SimpleNamespace(type_uri=NOTE)
+        )
+        WorkflowValidator().authorize(policy, submit, "acme", context, proposed)
+
+    with pytest.raises(WorkflowRequirementUnmetError):
+        authorize(user_with((plain_put(), "acme")))
+    root = User.objects.create(username="root", is_superuser=True, is_staff=True)
+    authorize(root)

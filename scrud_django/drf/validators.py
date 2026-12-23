@@ -10,6 +10,7 @@ from scoped_rbac import access
 from scoped_rbac.permissions import drf_error
 
 from scrud_django.core import workflow as core_workflow
+from scrud_django.core.authz import is_workflow_superuser
 from scrud_django.core.decisions import context_transition
 from scrud_django.core.policy_revisions import validate_revision_write
 from scrud_django.core.workflow import (  # noqa: F401  (moved; re-exported)
@@ -271,15 +272,19 @@ class WorkflowValidator:
     ):
         """`scrud_django.core.workflow.authorize` for the request and type of
         the serializer `context`, narrowed by its view's ``IsAuthorized``
-        permissions (`narrow_of`): its refusal carries its reasons."""
+        permissions (`narrow_of`): its refusal carries its reasons. A
+        superuser (`is_workflow_superuser`) is never asked the policy's
+        transition requirements (#73)."""
+        request = self.request_of(context)
         core_workflow.authorize(
-            self.request_of(context),
+            request,
             context.resource_type.type_uri,
             workflow_policy,
             transition_data,
             rbac_context,
             data,
             narrow_of(view_of(context)),
+            superuser=is_workflow_superuser(request),
         )
 
     def authorize_without_policy(self, rbac_context, context, data):
