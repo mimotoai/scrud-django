@@ -66,6 +66,14 @@ flow whose grant lets the writer act from the prior state (it lists a
 transition from that state, or ``__INITIALIZE__`` entering, whose ``when``
 holds: `authz._find_invalid`), the refusal is a 400
 `WorkflowTransitionError` naming those flows, not the 403.
+
+Where a type-bound policy applies, its own transition's requirements bind
+every writer but a superuser, whichever grant authorized the transition: an
+authorized write whose content fails them is the 400 naming the policy's
+(`policy_unmet_entry`). Its flows' grants ask theirs as above; refused while
+such a flow was found, the 400 names the flows' unmet requirements, then
+the policy's own (`authorize`). A write that is no valid transition under
+the type-bound policy is refused by it as before, ahead of all of this.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -564,20 +572,36 @@ def workflow_check(
                 ),
             )
         )
+    # The type-bound policy's transition requirements bind every writer but
+    # a superuser, and its flows' grants ask theirs (#73), recording the
+    # flows that refused it.
     for policy, entry in transitions:
+        c = entry.context
+        findings = FlowFindings(
+            permission=Permission(access.action_iri_for(request.method), type_iri),
+            context=c,
+            content=proposed,
+            entering=flows_in(c).entering,
+            priors=flows_in(c).priors,
+        )
         with (
             errors_hidden_unless_readable(policy, request, prior, readable),
-            checking_flows(flows_in(entry.context).names()),
+            checking_flows(flows_in(c).names()),
+            finding_flows(findings),
         ):
             authorize(
                 request,
                 type_iri,
                 policy,
                 entry.transition,
-                entry.context,
+                c,
                 proposed,
                 narrow,
-                tried=flows_in(entry.context).pairs,
+                tried=flows_in(c).pairs,
+                findings=findings,
+                superuser=superuser,
+                prior=prior,
+                readable=readable,
             )
     # Without a policy only the contexts the write keeps or puts the resource
     # in are asked: leaving one asks nothing there (#4), as a writer with no
@@ -855,6 +879,34 @@ def flow_unmet_entry(
     )
 
 
+def policy_unmet_entry(
+    request,
+    workflow_policy: WorkflowPolicy,
+    transition: str,
+    unmet: Sequence[TransitionRequirement],
+    *,
+    prior,
+    readable,
+) -> UnmetRequirements:
+    """The entry of a `WorkflowRequirementUnmetError` for the type-bound
+    `workflow_policy`, whose `transition`'s requirements `unmet` the write's
+    content does not meet: naming the policy by its stored content's
+    ``urn`` (``None``: a settings default, or a policy without one), its
+    adopted revision's number (``None``: none, a legacy policy or a
+    settings default) and the transition only when `request`'s user may
+    read them (`_may_read_policy`, with the update's `prior` and
+    `readable`); the requirements' messages always."""
+    stored = workflow_policy.resource
+    urn = None if stored is None else content_of(stored).get("urn")
+    return UnmetRequirements(
+        policy=urn if isinstance(urn, str) and urn else None,
+        revision=getattr(workflow_policy.reference, "revision_number", None),
+        transition=transition,
+        requirements=tuple(requirement.data() for requirement in unmet),
+        visible=_may_read_policy(request, workflow_policy, prior, readable),
+    )
+
+
 def requirement_unmet_error(
     entries: Sequence[UnmetRequirements],
 ) -> WorkflowRequirementUnmetError:
@@ -897,25 +949,80 @@ def authorize(
     narrow=(),
     *,
     tried=(),
+    findings: FlowFindings | None = None,
+    superuser=False,
+    prior=None,
+    readable=None,
 ):
     """Raise unless the user may make `transition_data`'s transition in
     `rbac_context` (``None``: the resource is in no context), under the
     type-bound `workflow_policy` or, through a grant naming one, under one
     of the writer's flows (`authz.checking_flows` in force). The refusal's
-    reasons name the flows `tried` (`flows_tried_reasons`)."""
-    if not allowed(
-        request, type_iri, rbac_context, transition_data.transition, data, narrow
-    ):
-        raise WorkflowTransitionError(
-            workflow_policy.reference,
-            transition_data.prior_state,
-            transition_data.proposed_state,
-            message="The user isn't authorized to perform this state transition on this resource.",
-            reasons=refusal_reasons(
-                request, type_iri, rbac_context, transition_data.transition, data
+    reasons name the flows `tried` (`flows_tried_reasons`).
+
+    Unless the user is a `superuser`, the transition must also meet
+    `workflow_policy`'s requirements over the content to be stored, `data`
+    (#73, ``WorkflowPolicy.unmet_requirements``): allowed with some unmet,
+    it is a `WorkflowRequirementUnmetError` (400) of one entry
+    (`policy_unmet_entry`, with the update's `prior` and `readable`).
+    Refused while `findings` (`authz.finding_flows` in force) holds flows
+    that authorized their transition but whose requirements are unmet, it
+    is that 400 too, one entry per such flow, by URN (`flow_unmet_entry`),
+    then the type-bound policy's when its own are unmet; not when the policy
+    allowed the write and a `narrow` check refused it (the findings are not
+    why): the refusal is then as before. ``findings.invalid`` is not read:
+    a write that is no valid transition under the type-bound policy was
+    refused before it is authorized."""
+    transition = transition_data.transition
+
+    def own_unmet():
+        if superuser:
+            return ()
+        return workflow_policy.unmet_requirements(transition, data)
+
+    def own_entries(unmet):
+        if not unmet:
+            return []
+        return [
+            policy_unmet_entry(
+                request,
+                workflow_policy,
+                transition,
+                unmet,
+                prior=prior,
+                readable=readable,
             )
-            + flows_tried_reasons(request, tried),
+        ]
+
+    if allowed(request, type_iri, rbac_context, transition, data, narrow):
+        unmet = own_unmet()
+        if unmet:
+            raise requirement_unmet_error(own_entries(unmet))
+        return
+    if (
+        findings is not None
+        and findings.unmet
+        and not (narrow and allowed(request, type_iri, rbac_context, transition, data))
+    ):
+        raise requirement_unmet_error(
+            [
+                flow_unmet_entry(
+                    request, flow, name, unmet, prior=prior, readable=readable
+                )
+                for flow, name, unmet in sorted(
+                    findings.unmet.values(), key=lambda found: found[0].urn
+                )
+            ]
+            + own_entries(own_unmet())
         )
+    raise WorkflowTransitionError(
+        workflow_policy.reference,
+        transition_data.prior_state,
+        transition_data.proposed_state,
+        message="The user isn't authorized to perform this state transition on this resource.",
+        reasons=refusal_reasons(request, type_iri, rbac_context, transition, data)
+        + flows_tried_reasons(request, tried),
+    )
 
 
 def authorize_without_policy(

@@ -10,7 +10,8 @@ import json
 import logging
 
 import pytest
-from django.test import Client, RequestFactory
+from django.contrib.auth.models import User
+from django.test import Client, RequestFactory, override_settings
 from django.utils.timezone import now
 from scoped_rbac.policy import Permission
 
@@ -18,7 +19,11 @@ from scrud_django import families as public
 from scrud_django.core import authz
 from scrud_django.core import workflow as core_workflow
 from scrud_django.core.moves import Answer, Move, may_act_on
-from scrud_django.exceptions import HiddenWorkflowTransitionError
+from scrud_django.exceptions import (
+    HiddenWorkflowTransitionError,
+    WorkflowRequirementUnmetError,
+    WorkflowTransitionError,
+)
 from scrud_django.models import Resource
 from scrud_django.workflow import WorkflowPolicy
 
@@ -26,6 +31,7 @@ from .fixtures import isolate_code_families, store_defined_type, user_with
 from .front_ends import api_url
 from .test_flow_moves import CHECKLIST, CHECKLIST_SLUG, CONTEXT, PREFIX, SCHEMA
 from .test_flow_writes import (
+    NO_VALID_TRANSITION,
     NOTE,
     PP,
     QUICK,
@@ -36,10 +42,12 @@ from .test_flow_writes import (
     WFPR,
     WORKFLOW_ERROR,
     a_flow,
+    a_type_bound_policy,
     an_instance,
     assert_invalid,
     assert_put,
     check_update,
+    decisions,  # noqa: F401 (a fixture)
     flow_condition,
     flow_grant,
     plain_put,
@@ -837,3 +845,246 @@ def test_hidden_stored_resource_invalid(front_end):
     ), body
     assert "reasons" not in body
     assert URN not in response.content.decode()
+
+
+# A type-bound policy's requirements (#73, spec "A context with a type-bound
+# policy"): they bind every writer but a superuser, whichever grant
+# authorized the transition; a flow grant's are reported beside them.
+
+# What a writer reading the type-bound policies (stored in "acme") may do.
+READS_TYPE_BOUND = ({"http.GET": [WFP]}, "acme")
+
+
+def type_bound_entry(policy, *requirements):
+    """The entry of the type-bound legacy `policy` (its stored resource, its
+    URN the one minted when it was stored; ``None``: a settings default) on
+    the note: no revision."""
+    return {
+        "policy": None if policy is None else policy.content["urn"],
+        "revision": None,
+        "transition": "submit",
+        "requirements": list(requirements),
+    }
+
+
+@pytest.mark.django_db
+def test_type_bound_requirements_bind_a_plain_grant(front_end):
+    policy = a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    writer = user_with((plain_put(), "acme"), READS_TYPE_BOUND)
+    resource = an_instance(front_end)
+    response = assert_put(
+        front_end,
+        writer,
+        resource,
+        400,
+        step="awaiting_approval",
+        checked=False,
+        signed=True,
+    )
+    assert_unmet(response, [type_bound_entry(policy, CHECKED_DATA)])
+    # Stored, it has a URN (minted, as none was given); legacy, no revision.
+    assert response.json()["unmet"][0]["policy"].startswith("urn:scrud:workflow:")
+    # Met: allowed.
+    assert_put(
+        front_end,
+        writer,
+        resource,
+        200,
+        step="awaiting_approval",
+        checked=True,
+        signed=True,
+    )
+    # An edit in place (``__SAME_STATE__``) carries no requirements.
+    assert_put(front_end, writer, resource, 200, step="awaiting_approval")
+
+
+@pytest.mark.django_db
+def test_type_bound_entry_hidden_from_a_non_reader(front_end):
+    """Review Focus 4: a writer who may not read the type-bound policy, or
+    (an update) the stored note, gets the messages and nothing naming the
+    policy, its revision or the transition."""
+    a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    not_reading_the_note = ({"http.GET": [WFP], "http.PUT": [NOTE]}, "acme")
+    for writer in (
+        user_with((plain_put(), "acme")),
+        user_with(not_reading_the_note),
+    ):
+        resource = an_instance(front_end)
+        response = assert_put(
+            front_end,
+            writer,
+            resource,
+            400,
+            step="awaiting_approval",
+            checked=False,
+            signed=False,
+        )
+        assert_unmet(response, [{"requirements": [CHECKED_DATA, SIGNED_DATA]}])
+
+
+@pytest.mark.django_db
+def test_type_bound_and_flow_requirements_both_apply(front_end):
+    flow_signed = {"if": "signed == true", "message": "The flow wants a signature."}
+    a_flow(states=_with_requires(REVIEW, submit=[flow_signed]))
+    flow_entry = submit_entry({"message": "The flow wants a signature."})
+    # In acme the type-bound policy has no requirements; in beta its submit
+    # requires a checked note.
+    a_type_bound_policy(NOTE, "acme")
+    in_beta = a_type_bound_policy(
+        NOTE, "beta", states=_with_requires(REVIEW, submit=[CHECKED])
+    )
+    writer = user_with(
+        (flow_grant(FILLER), "acme"),
+        (flow_grant(FILLER), "beta"),
+        READS_FLOWS,
+    )
+
+    resource = an_instance(front_end)
+    response = assert_put(
+        front_end, writer, resource, 400, step="awaiting_approval", signed=False
+    )
+    assert_unmet(response, [flow_entry])
+    assert_put(front_end, writer, resource, 200, step="awaiting_approval", signed=True)
+
+    resource = an_instance(front_end, context="beta")
+    response = assert_put(
+        front_end,
+        writer,
+        resource,
+        400,
+        step="awaiting_approval",
+        checked=False,
+        signed=False,
+    )
+    # The flow's entry first, then the type-bound policy's.
+    assert_unmet(response, [flow_entry, type_bound_entry(in_beta, CHECKED_DATA)])
+    # The flow's met, the type-bound policy's not: its entry alone.
+    response = assert_put(
+        front_end,
+        writer,
+        resource,
+        400,
+        step="awaiting_approval",
+        checked=False,
+        signed=True,
+    )
+    assert_unmet(response, [type_bound_entry(in_beta, CHECKED_DATA)])
+    assert_put(
+        front_end,
+        writer,
+        resource,
+        200,
+        step="awaiting_approval",
+        checked=True,
+        signed=True,
+    )
+
+
+@pytest.mark.django_db
+def test_settings_default_entry_names_no_policy(front_end):
+    """A settings default has no URN and no revision: its entry names
+    neither, and the transition."""
+    defaults = {"DEFAULT_WORKFLOW_POLICIES": {NOTE: REVIEW_WITH_REQUIRES}}
+    writer = user_with((plain_put(), "acme"))
+    resource = an_instance(front_end)
+    with override_settings(SCRUD_WORKFLOW=defaults):
+        response = assert_put(
+            front_end,
+            writer,
+            resource,
+            400,
+            step="awaiting_approval",
+            checked=True,
+            signed=False,
+        )
+    assert_unmet(response, [type_bound_entry(None, SIGNED_DATA)])
+
+
+@pytest.mark.django_db
+def test_type_bound_not_authorized_unchanged(front_end):
+    """A writer the type-bound policy does not authorize, whose content
+    fails its requirements, and with no flow's unmet: its 400 "isn't
+    authorized", as before."""
+    a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    approver = user_with((flow_grant(["approve"]), "acme"), READS_TYPE_BOUND)
+    resource = an_instance(front_end)
+    response = assert_put(
+        front_end,
+        approver,
+        resource,
+        400,
+        step="awaiting_approval",
+        checked=False,
+        signed=False,
+    )
+    body = response.json()
+    assert body["type"] == WORKFLOW_ERROR, body
+    assert body["message"] == (
+        "The user isn't authorized to perform this state transition on this resource."
+    ), body
+    assert "unmet" not in body
+
+
+@pytest.mark.django_db
+def test_type_bound_no_state_unchanged(front_end):
+    """Content in no state of the type-bound policy is its own 400, raised
+    before anyone is authorized: for a plain writer, a flow's filler and a
+    bystander alike, never the requirements' nor the flows' invalid one."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    for writer in (
+        user_with((plain_put(), "acme"), READS_TYPE_BOUND),
+        a_filler(READS_TYPE_BOUND),
+        user_with((flow_grant(["approve"]), "acme"), READS_TYPE_BOUND),
+    ):
+        resource = an_instance(front_end)
+        response = assert_put(
+            front_end, writer, resource, 400, step="nowhere", checked=False
+        )
+        body = response.json()
+        assert body["type"] == WORKFLOW_ERROR, body
+        assert body["message"] != NO_VALID_TRANSITION, body
+        assert "unmet" not in body
+
+
+@pytest.mark.django_db
+def test_superuser_skips_requirements(front_end, decisions):  # noqa: F811
+    a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    root = User.objects.create(username="root", is_superuser=True, is_staff=True)
+    resource = an_instance(front_end)
+    assert_put(
+        front_end,
+        root,
+        resource,
+        200,
+        step="awaiting_approval",
+        checked=False,
+        signed=False,
+    )
+    entry = decisions[-1].get("acme")
+    assert entry.transition.transition == "submit"
+    assert entry.overridden is None
+
+
+@pytest.mark.django_db
+def test_narrow_refusal_under_a_type_bound_policy():
+    """A grant beside the flow grant allows, a narrow check refuses: the
+    type-bound refusal, not the requirements' 400, though the flow's and
+    the type-bound policy's requirements are unmet."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    writer = user_with(
+        (flow_grant(["submit"]), "acme"),
+        ({"http.PUT": ["*"]}, "acme"),
+        READS_FLOWS,
+    )
+    prior = {"step": "filling", "rbac_context": "acme"}
+    proposed = {"step": "awaiting_approval", "rbac_context": "acme"}
+    with pytest.raises(WorkflowTransitionError) as refused:
+        check_update(writer, prior, proposed, narrow=[lambda *_: False])
+    assert not isinstance(refused.value, WorkflowRequirementUnmetError)
+    assert "isn't authorized" in str(refused.value.detail)
+    # Without the narrow check the plain grant allows, and the type-bound
+    # policy's requirements refuse.
+    with pytest.raises(WorkflowRequirementUnmetError):
+        check_update(writer, prior, proposed)
