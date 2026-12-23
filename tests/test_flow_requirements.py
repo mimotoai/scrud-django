@@ -1340,3 +1340,109 @@ def test_narrow_asking_another_types_workflow_grant_is_asked_at_transition_level
         # Asked at transition level (refusing), and as the request check
         # asks it (allowing), for the 403.
         assert (None, False) in asked, proposed
+
+
+@pytest.mark.django_db
+def test_leaving_a_context_with_unmet_requirements(front_end):
+    """A write leaving a flows-only context is the flow's transition there
+    (#70), and binds its requirements as any other: the approver's move out
+    of ``acme`` by ``approve`` is the 400 naming approve's unmet
+    requirement, the note left where it was; met, it moves."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    approver = user_with(
+        (flow_grant(["approve"]), "acme"), (plain_put(), "beta"), READS_FLOWS
+    )
+    resource = an_instance(front_end, "a", "acme", step="awaiting_approval")
+    response = put(
+        front_end,
+        approver,
+        resource,
+        step="approved",
+        rbac_context="beta",
+        checked=False,
+    )
+    assert response.status_code == 400, response.content
+    assert_unmet(
+        response,
+        [
+            {
+                "policy": URN,
+                "revision": 1,
+                "transition": "approve",
+                "requirements": [{"message": "Only a checked note can be approved."}],
+            }
+        ],
+    )
+    stored = Resource.objects.get(pk=resource.pk).content
+    assert (stored["step"], stored["rbac_context"]) == ("awaiting_approval", "acme")
+
+    response = put(
+        front_end,
+        approver,
+        resource,
+        step="approved",
+        rbac_context="beta",
+        checked=True,
+    )
+    assert response.status_code == 200, response.content
+    stored = Resource.objects.get(pk=resource.pk).content
+    assert (stored["step"], stored["rbac_context"]) == ("approved", "beta")
+
+
+# A ``when`` that never holds.
+NEVER = "false"
+
+
+@pytest.mark.django_db
+def test_a_refusing_when_is_the_403_not_the_requirements(front_end):
+    """Authorization comes first (spec "How a write is decided", step 3
+    before 4): a grant listing the write's transition whose ``when`` does
+    not hold authorizes nothing, so the writer learns nothing of the
+    transition's requirements, which the content fails: the 403, with no
+    ``unmet`` and no requirement message anywhere in the body."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    writer = user_with(
+        (flow_grant(["submit", "__SAME_STATE__"], when=NEVER), "acme"), READS_FLOWS
+    )
+    resource = an_instance(front_end)
+    response = assert_put(
+        front_end,
+        writer,
+        resource,
+        403,
+        step="awaiting_approval",
+        checked=False,
+        signed=True,
+    )
+    body = response.json()
+    assert "unmet" not in body, body
+    assert body.get("type") != UNMET, body
+    text = response.content.decode()
+    for message in (CHECKED["message"], SIGNED["message"]):
+        assert message not in text, text
+
+
+@pytest.mark.django_db
+def test_a_refusing_when_records_no_unmet_requirements():
+    """In the core, with no narrow check to ask the grants again (DRF's
+    ``IsAuthorized`` would refuse on its own, masking the order): the
+    operator asks a flow grant's ``when`` before its transition's
+    requirements, so a ``when`` that does not hold records no finding, and
+    the refusal is the 403 (`NoWorkflowPolicyDenied`), not the 400."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    writer = user_with((flow_grant(["submit"], when=NEVER), "acme"), READS_FLOWS)
+    prior = {"step": "filling", "rbac_context": "acme"}
+    proposed = dict(prior, step="awaiting_approval", checked=False, signed=True)
+    with pytest.raises(NoWorkflowPolicyDenied):
+        check_update(writer, prior, proposed)
+
+    # The operator itself: the requirements are never asked.
+    request = RequestFactory().put("/")
+    request.user = writer
+    pk = Resource.objects.get(urn=URN).pk
+    findings = authz.FlowFindings(
+        permission=Permission("http.PUT", NOTE), context="acme", content=proposed
+    )
+    with authz.checking_flows({pk: "submit"}), authz.finding_flows(findings):
+        assert not core_workflow.allowed(request, NOTE, "acme", None, proposed)
+    assert findings.unmet == {}
