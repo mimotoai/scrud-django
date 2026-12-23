@@ -1518,3 +1518,36 @@ def test_stored_content_in_several_states_is_logged(front_end, caplog):
     assert "revision 1" in message, message
     assert f"resource {resource.pk}" in message, message
     assert "'awaiting_approval', 'flagged'" in message, message
+
+
+@pytest.mark.django_db
+def test_hidden_entries_hold_no_identity():
+    """A hidden entry, of a flow or of a type-bound policy the writer may
+    not read, holds no policy, revision or transition at all, not merely
+    leaves them out of its body."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    writer = user_with((flow_grant(FILLER), "acme"))
+    prior = {"step": "filling", "rbac_context": "acme"}
+    proposed = dict(prior, step="awaiting_approval", checked=False, signed=True)
+    with pytest.raises(WorkflowRequirementUnmetError) as refused:
+        check_update(writer, prior, proposed)
+    [entry] = refused.value.unmet
+    assert (entry.visible, entry.policy, entry.revision, entry.transition) == (
+        False,
+        None,
+        None,
+        None,
+    )
+
+    a_type_bound_policy(NOTE, "beta", states=REVIEW_WITH_REQUIRES)
+    plain = user_with((plain_put(), "beta"))
+    beta_prior = dict(prior, rbac_context="beta")
+    with pytest.raises(WorkflowRequirementUnmetError) as refused:
+        check_update(plain, beta_prior, dict(proposed, rbac_context="beta"))
+    [entry] = refused.value.unmet
+    assert (entry.visible, entry.policy, entry.revision, entry.transition) == (
+        False,
+        None,
+        None,
+        None,
+    )

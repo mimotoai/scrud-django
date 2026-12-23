@@ -871,13 +871,17 @@ def flow_unmet_entry(
     `transition`'s requirements `unmet` the write's content does not meet:
     naming the flow (its URN and adopted revision) and the transition only
     when `request`'s user may read it (`_may_read_flow`, with the update's
-    `prior` and `readable`); the requirements' messages always."""
+    `prior` and `readable`); the requirements' messages always. A hidden
+    entry holds none of them."""
+    requirements = tuple(requirement.data() for requirement in unmet)
+    if not _may_read_flow(request, flow, prior, readable):
+        return UnmetRequirements(None, None, None, requirements, visible=False)
     return UnmetRequirements(
         policy=flow.urn,
         revision=flow.revision,
         transition=transition,
-        requirements=tuple(requirement.data() for requirement in unmet),
-        visible=_may_read_flow(request, flow, prior, readable),
+        requirements=requirements,
+        visible=True,
     )
 
 
@@ -897,7 +901,11 @@ def policy_unmet_entry(
     adopted revision's number (``None``: none, a legacy policy or a
     settings default) and the transition only when `request`'s user may
     read them (`_may_read_policy`, with the update's `prior` and
-    `readable`); the requirements' messages always."""
+    `readable`); the requirements' messages always. A hidden entry holds
+    none of them."""
+    requirements = tuple(requirement.data() for requirement in unmet)
+    if not _may_read_policy(request, workflow_policy, prior, readable):
+        return UnmetRequirements(None, None, None, requirements, visible=False)
     stored = workflow_policy.resource
     urn = None if stored is None else content_of(stored).get("urn")
     reference = workflow_policy.reference
@@ -911,8 +919,8 @@ def policy_unmet_entry(
         policy=urn if isinstance(urn, str) and urn else None,
         revision=revision,
         transition=transition,
-        requirements=tuple(requirement.data() for requirement in unmet),
-        visible=_may_read_policy(request, workflow_policy, prior, readable),
+        requirements=requirements,
+        visible=True,
     )
 
 

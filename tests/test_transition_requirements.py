@@ -211,8 +211,9 @@ def test_unmet_problem_body():
                 2,
                 "submit",
                 ({"name": "checked", "message": "A."}, {"message": "B."}),
+                visible=True,
             ),
-            UnmetRequirements("urn:x", 1, "park", ({"message": "C."},), visible=False),
+            UnmetRequirements(None, None, None, ({"message": "C."},), visible=False),
         ]
     )
     assert error.status_code == 400
@@ -280,3 +281,30 @@ def test_policy_and_revision_writes_refuse_unknown_functions(front_end):
     response = draft(client, front_end, policy, 1, **review(unknown))
     assert_refused(response)
     assert "changed" in str(response.json()["detail"])
+
+
+def test_unmet_entry_invariants():
+    """An entry has requirements; a hidden one holds nothing naming where
+    they come from (so nothing can leak it), a visible one its transition;
+    `visible` is always said."""
+    requirements = ({"message": "A."},)
+    with pytest.raises(TypeError):
+        UnmetRequirements("urn:x", 1, "park", requirements)  # visible unsaid
+    with pytest.raises(ValueError, match="requirement"):
+        UnmetRequirements("urn:x", 1, "park", (), visible=True)
+    with pytest.raises(ValueError, match="requirement"):
+        UnmetRequirements(None, None, None, [], visible=False)
+    for identity in (("urn:x", None, None), (None, 1, None), (None, None, "park")):
+        with pytest.raises(ValueError, match="hidden"):
+            UnmetRequirements(*identity, requirements, visible=False)
+    with pytest.raises(ValueError, match="transition"):
+        UnmetRequirements("urn:x", 1, None, requirements, visible=True)
+    # A visible entry of a settings default names no policy or revision.
+    visible = UnmetRequirements(None, None, "park", [{"message": "A."}], visible=True)
+    assert visible.requirements == ({"message": "A."},)
+    assert isinstance(visible.requirements, tuple)
+
+
+def test_unmet_error_needs_an_entry():
+    with pytest.raises(ValueError, match="entry"):
+        WorkflowRequirementUnmetError([])

@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from django.urls import NoReverseMatch
 
@@ -433,17 +433,35 @@ class WorkflowRevisionStrandsError(ScrudException):
 @dataclass(frozen=True)
 class UnmetRequirements:
     """The requirements of ``transition`` that a write's content does not meet,
-    under one workflow (#73): each of ``requirements`` is a
-    ``TransitionRequirement.data()``. ``visible`` is whether the writer may
-    read where they come from: when it is not, `data` names only the
-    requirements, never the ``policy``, its ``revision`` or the
-    ``transition``."""
+    under one workflow (#73): each of ``requirements`` (at least one, kept
+    as a tuple) is a ``TransitionRequirement.data()``. ``visible``
+    (keyword-only, always said) is whether the writer may read where they
+    come from: a visible entry names its ``transition`` (its ``policy`` and
+    ``revision`` may be ``None``: a settings default, a legacy policy); a
+    hidden one holds none of ``policy``, ``revision`` and ``transition``
+    (all ``None``), so that nothing can tell them, and `data` names only the
+    requirements. Raises ``ValueError`` for anything else."""
 
     policy: str | None
     revision: int | None
-    transition: str
+    transition: str | None
     requirements: tuple[Mapping, ...]
-    visible: bool = True
+    visible: bool = field(kw_only=True)
+
+    def __post_init__(self):
+        object.__setattr__(self, "requirements", tuple(self.requirements))
+        if not self.requirements:
+            raise ValueError("An unmet requirements entry needs a requirement.")
+        if self.visible:
+            if self.transition is None:
+                raise ValueError(
+                    "A visible unmet requirements entry names its transition."
+                )
+        elif (self.policy, self.revision, self.transition) != (None, None, None):
+            raise ValueError(
+                "A hidden unmet requirements entry holds no policy, revision "
+                "or transition."
+            )
 
     def data(self) -> dict:
         data = {}
@@ -466,6 +484,12 @@ class WorkflowRequirementUnmetError(ScrudException):
     default_code = "workflow_requirement_unmet"
 
     def __init__(self, unmet: Sequence[UnmetRequirements]):
+        """Raises ``ValueError`` for no entry: there is nothing to refuse
+        for."""
+        if not unmet:
+            raise ValueError(
+                "A WorkflowRequirementUnmetError needs an unmet requirements entry."
+            )
         super().__init__(
             " ".join(
                 requirement["message"]
