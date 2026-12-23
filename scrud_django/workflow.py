@@ -193,6 +193,43 @@ class TransitionRequirement:
         return name | {"message": self.message}
 
 
+def _is_requirement(entry) -> bool:
+    """Whether `entry` has the shape of an entry of a transition's
+    ``requires``: an object with ``if``, a non-empty ``message`` and,
+    optionally, ``name``, all strings, and no other key."""
+    return (
+        isinstance(entry, Mapping)
+        and "if" in entry
+        and "message" in entry
+        and set(entry) <= set(REQUIREMENT_KEYS)
+        and all(isinstance(value, str) for value in entry.values())
+        and bool(entry["message"])
+    )
+
+
+def requirement_conditions(content: Mapping) -> list[tuple[str, str]]:
+    """``(where, condition)`` for each requirement ``if`` of the transitions
+    of `content` (a policy's or a revision's state fields), in order,
+    `where` naming it: ``requirement 'checked' of transition 'submit'``, or,
+    unnamed, its 1-based position in place of the name. Parts that are not
+    in the shape `WorkflowPolicy` accepts are skipped, never refused."""
+    transitions = content.get("transitions")
+    if not isinstance(transitions, Mapping):
+        return []
+    found = []
+    for transition, fields in transitions.items():
+        requires = fields.get("requires") if isinstance(fields, Mapping) else None
+        if not isinstance(requires, list):
+            continue
+        for position, entry in enumerate(requires, start=1):
+            if not _is_requirement(entry):
+                continue
+            label = repr(entry["name"]) if "name" in entry else position
+            where = f"requirement {label} of transition {transition!r}"
+            found.append((where, entry["if"]))
+    return found
+
+
 class WorkflowPolicy:
     """One workflow policy is in effect per resource type per access control
     context (see `workflow_policy_for`). A write is checked under the policy of
@@ -534,14 +571,7 @@ class WorkflowPolicy:
         names = set()
         for position, entry in enumerate(requires, start=1):
             what = f"requirement {position}"
-            if not (
-                isinstance(entry, Mapping)
-                and "if" in entry
-                and "message" in entry
-                and set(entry) <= set(REQUIREMENT_KEYS)
-                and all(isinstance(value, str) for value in entry.values())
-                and entry["message"]
-            ):
+            if not _is_requirement(entry):
                 refuse(
                     f"{what} must be an object with 'if' (a CEL condition), "
                     "'message' (a non-empty string) and, optionally, 'name' (a "

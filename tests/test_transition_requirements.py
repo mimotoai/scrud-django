@@ -11,7 +11,11 @@ from scrud_django.exceptions import (
     WorkflowRequirementUnmetError,
 )
 from scrud_django.models import Resource
-from scrud_django.workflow import TransitionRequirement, WorkflowPolicy
+from scrud_django.workflow import (
+    TransitionRequirement,
+    WorkflowPolicy,
+    requirement_conditions,
+)
 
 from .test_flow_writes import REVIEW
 from .test_policy_revisions import (
@@ -36,6 +40,24 @@ def review(requires):
     """`REVIEW` with `requires` on ``submit``."""
     submit = dict(REVIEW["transitions"]["submit"], requires=requires)
     return dict(REVIEW, transitions=dict(REVIEW["transitions"], submit=submit))
+
+
+def test_requirement_conditions_skip_malformed_parts():
+    good = [CHECKED, SIGNED]
+    content = {
+        "transitions": {
+            "submit": {"requires": ["no", {"if": "a"}, *good, dict(SIGNED, x="")]},
+            "approve": {"requires": "not a list"},
+            "reject": "not an object",
+            "reopen": {},
+        }
+    }
+    assert requirement_conditions(content) == [
+        ("requirement 'checked' of transition 'submit'", "checked == true"),
+        ("requirement 4 of transition 'submit'", "signed == true"),
+    ]
+    assert requirement_conditions({"transitions": []}) == []
+    assert requirement_conditions({}) == []
 
 
 def test_requirements_compiled():
