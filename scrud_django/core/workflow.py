@@ -1058,9 +1058,12 @@ def authorize_without_policy(
     `HiddenWorkflowTransitionError`. Neither when a `narrow` check refuses
     the write, whether the policy allowed it (the flows' findings are not
     why) or not (a writer a narrow check refuses is not authorized, and
-    learns nothing of the flows; the narrow checks are asked alone as the
-    write's request check asks them, `_findings_are_why`): the refusal is
-    then as before."""
+    learns nothing of the flows; the narrow checks are asked alone,
+    `_findings_are_why`: at transition level, as before #73, when
+    requirements are unmet; as the write's request check asks them, where
+    every ``scrud_workflow`` grant allows, when the write is only no valid
+    transition, which no transition-level grant could allow): the refusal
+    is then as before."""
     if allowed(request, type_iri, rbac_context, None, data, narrow):
         return
     if (
@@ -1073,7 +1076,7 @@ def authorize_without_policy(
             None,
             data,
             narrow,
-            transition_check=False,
+            transition_check=bool(findings.unmet),
         )
     ):
         if findings.unmet:

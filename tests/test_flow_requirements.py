@@ -13,12 +13,14 @@ import pytest
 from django.contrib.auth.models import User
 from django.test import Client, RequestFactory, override_settings
 from django.utils.timezone import now
+from scoped_rbac import access
 from scoped_rbac.policy import Permission
 
 from scrud_django import families as public
 from scrud_django.core import authz
 from scrud_django.core import workflow as core_workflow
 from scrud_django.core.moves import Answer, Move, may_act_on
+from scrud_django.core.workflow import NoWorkflowPolicyDenied
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
     WorkflowRequirementUnmetError,
@@ -1290,3 +1292,51 @@ def test_revisioned_type_bound_entry_names_its_revision(front_end):
             }
         ],
     )
+
+
+# A type outside the flow's domain, on which a writer may hold a plain
+# ``scrud_workflow`` grant (no ``policy``).
+OTHER_TYPE = "urn:scrud:test:flow-requirements:other-type"
+
+
+@pytest.mark.django_db
+def test_narrow_asking_another_types_workflow_grant_is_asked_at_transition_level():
+    """Ruling R11: in a flows-only context, a narrow check asking about
+    another type's ``scrud_workflow`` grant is asked as it was before #73,
+    at transition level (no transition there: that grant allows nothing),
+    when the flow's requirements are unmet, not as the write's request
+    check asks it (where every ``scrud_workflow`` grant allows). The writer
+    it refuses then gets the 403 whether the requirements are met or not,
+    never the requirements' 400."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    other_type_grant = {
+        "http.PUT": {
+            OTHER_TYPE: {
+                "condition": {
+                    "operator": "scrud_workflow",
+                    "authorized_transitions": ["submit"],
+                }
+            }
+        }
+    }
+    writer = user_with(
+        (flow_grant(["submit"]), "acme"), (other_type_grant, "acme"), READS_FLOWS
+    )
+    asked = []
+
+    def narrow(request, body, context):
+        answer = access.policy_for(request).should_allow(
+            Permission("http.PUT", OTHER_TYPE), context, resource=dict(body)
+        )
+        asked.append((authz.current_transition(), answer))
+        return answer
+
+    prior = {"step": "filling", "rbac_context": "acme"}
+    submitted = {"step": "awaiting_approval", "rbac_context": "acme"}
+    for proposed in (dict(submitted, checked=True, signed=True), submitted):
+        asked.clear()
+        with pytest.raises(NoWorkflowPolicyDenied):
+            check_update(writer, prior, proposed, narrow=[narrow])
+        # Asked at transition level (refusing), and as the request check
+        # asks it (allowing), for the 403.
+        assert (None, False) in asked, proposed
