@@ -1446,3 +1446,75 @@ def test_a_refusing_when_records_no_unmet_requirements():
     with authz.checking_flows({pk: "submit"}), authz.finding_flows(findings):
         assert not core_workflow.allowed(request, NOTE, "acme", None, proposed)
     assert findings.unmet == {}
+
+
+# `REVIEW` with a "flagged" state its "awaiting_approval" overlaps: a
+# flagged note awaiting approval is in both.
+AMBIGUOUS = dict(
+    REVIEW,
+    states=dict(REVIEW["states"], flagged="flag == true"),
+    transitions=dict(REVIEW["transitions"], flag={"from": "filling", "to": "flagged"}),
+)
+AMBIGUOUS_REQUEST = (
+    "the content meets the conditions of more than one of its states "
+    "('awaiting_approval', 'flagged')."
+)
+
+
+@pytest.mark.django_db
+def test_proposed_content_in_several_states_is_named(front_end):
+    """Content in several states of a flow is no valid transition under it,
+    and the 400 of a writer who may act from the prior state says why:
+    its reason names the states the content is in, for a writer who may
+    read the flow; one who may not learns nothing of it."""
+    a_flow(states=AMBIGUOUS)
+    filler = a_filler()
+    resource = an_instance(front_end)
+    response = assert_put(
+        front_end, filler, resource, 400, step="awaiting_approval", flag=True
+    )
+    assert_invalid(
+        response,
+        f"The workflow {URN} (revision 1) saw no valid transition: "
+        + AMBIGUOUS_REQUEST,
+    )
+
+    not_reading_the_flow = user_with((flow_grant(FILLER), "acme"))
+    response = assert_put(
+        front_end,
+        not_reading_the_flow,
+        resource,
+        400,
+        step="awaiting_approval",
+        flag=True,
+    )
+    assert_invalid(response)
+    assert "flagged" not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_stored_content_in_several_states_is_logged(front_end, caplog):
+    """Stored content in several states of a flow has no state to act from:
+    the write is refused (the 403), and the refusal is logged at WARNING
+    naming the flow, its revision and the stored resource."""
+    a_flow(states=AMBIGUOUS)
+    admin = user_with((flow_grant(["*"]), "acme"), READS_FLOWS)
+    resource = an_instance(front_end, step="awaiting_approval")
+    resource.content = dict(resource.content, flag=True)
+    resource.save()
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
+        response = assert_put(
+            front_end, admin, resource, 403, step="approved", flag=False
+        )
+    assert "unmet" not in response.json()
+    records = [
+        r
+        for r in caplog.records
+        if r.name == "scrud_django.workflow" and r.levelno == logging.WARNING
+    ]
+    assert records, caplog.records
+    message = records[0].getMessage()
+    assert URN in message, message
+    assert "revision 1" in message, message
+    assert f"resource {resource.pk}" in message, message
+    assert "'awaiting_approval', 'flagged'" in message, message

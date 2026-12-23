@@ -25,9 +25,11 @@ from typing import TYPE_CHECKING
 from scoped_rbac import access, policy
 from scoped_rbac.policy import Permission
 
-from scrud_django.core.decisions import WORKFLOW_ERRORS, WorkflowDecision
+from scrud_django.core.decisions import WorkflowDecision
+from scrud_django.exceptions import WorkflowAmbiguousStateError
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
 from scrud_django.workflow import INITIALIZE
+from scrud_django.workflow import logger as workflow_logger
 
 if TYPE_CHECKING:
     from scrud_django.core.flows import Flow
@@ -250,11 +252,18 @@ class FlowFindings:
       requirements read;
     - `entering`: whether the write enters the context (it has no prior
       state there);
-    - `prior`: the stored content (``None``: a create), which only a refusal
-      classifies (`prior_state`): an allowed write pays nothing for it;
+    - `prior`: the stored content (``None``: a create), classified under a
+      flow lazily (`prior_state`), only when a grant naming a flow under
+      which the write is no valid transition is asked (`_find_invalid`): a
+      write valid under every flow asked pays nothing for it;
+    - `stored_pk`: the stored resource's pk (``None``: a create, or an
+      update that does not say), which a log of its content names;
     - `priors`: flow pk -> the stored content's state under the flow, as
       `prior_state` classified it, each flow once (``None``: entering, or
       the content is in no state or several);
+    - `errors`: flow pk -> the workflow error that made the write no valid
+      transition under the flow (``core.workflow._FlowsIn.errors``), which
+      the refusal may name;
     - `unmet`: flow pk -> ``(Flow, transition name, unmet requirements)``
       for each flow whose grant authorized the write's transition but whose
       requirements `content` does not meet, one entry per flow however
@@ -268,7 +277,9 @@ class FlowFindings:
     content: Mapping
     entering: bool = False
     prior: Mapping | None = None
+    stored_pk: int | None = None
     priors: dict[int, str | None] = field(default_factory=dict)
+    errors: Mapping[int, Exception] = field(default_factory=dict)
     unmet: dict[int, tuple["Flow", str, tuple["TransitionRequirement", ...]]] = field(
         default_factory=dict
     )
@@ -278,13 +289,26 @@ class FlowFindings:
         """The state `prior` is in under `flow` (``WorkflowPolicy.state``),
         classified the first time it is asked and kept in `priors`:
         ``None`` when the write is `entering`, there is no `prior`, or it is
-        in no state of the flow or in several (a workflow error)."""
+        in no state of the flow or in several. Content in several
+        (``WorkflowAmbiguousStateError``) has no state to act from, so no
+        grant lets the writer act there (fail closed); that is logged at
+        WARNING on the ``scrud_django.workflow`` logger, naming the flow,
+        its revision, the stored resource (`stored_pk`) and the states."""
         if flow.pk not in self.priors:
             state = None
             if not self.entering and self.prior is not None:
                 try:
                     state = flow.policy.state(self.prior)
-                except WORKFLOW_ERRORS:
+                except WorkflowAmbiguousStateError as error:
+                    workflow_logger.warning(
+                        "The stored resource %s is in several states of the "
+                        "workflow %s (revision %s): %s; no transition leads "
+                        "from it, and a write under the flow is refused.",
+                        self.stored_pk,
+                        flow.urn,
+                        flow.revision,
+                        ", ".join(repr(name) for name in error.matching_states),
+                    )
                     state = None
             self.priors[flow.pk] = state
         return self.priors[flow.pk]

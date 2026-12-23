@@ -78,7 +78,7 @@ the type-bound policy is refused by it as before, ahead of all of this.
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from django.core.exceptions import ImproperlyConfigured
 from scoped_rbac import access
@@ -132,6 +132,7 @@ from scrud_django.exceptions import (
     ResourceUrnTakenError,
     StoredPolicyReference,
     UnmetRequirements,
+    WorkflowAmbiguousStateError,
     WorkflowPolicyInvalidError,
     WorkflowRequirementUnmetError,
     WorkflowTransitionError,
@@ -584,6 +585,8 @@ def workflow_check(
             content=proposed,
             entering=flows_in(c).entering,
             prior=prior,
+            stored_pk=stored_pk,
+            errors=flows_in(c).errors,
         )
         with (
             errors_hidden_unless_readable(policy, request, prior, readable),
@@ -621,6 +624,8 @@ def workflow_check(
                 content=proposed,
                 entering=flows_in(c).entering,
                 prior=prior,
+                stored_pk=stored_pk,
+                errors=flows_in(c).errors,
             )
             with checking_flows(flows_in(c).names()), finding_flows(findings):
                 authorize_without_policy(
@@ -675,14 +680,20 @@ def workflow_check(
 class _FlowsIn:
     """The writer's flows (#70) in one context of a write: each
     ``(Flow, TransitionData or None)``, the write's transition under it
-    (``None``: no valid transition there), whether the write is
-    `entering` the context. The stored content's state under each flow,
-    from which a writer may act though the write is no valid transition
-    (#73), is classified only when a refusal asks it
-    (`authz.FlowFindings.prior_state`)."""
+    (``None``: no valid transition there), and whether the write is
+    `entering` the context; `errors`, flow pk -> the workflow error that
+    made the write no valid transition under the flow, which the refusal
+    may name (`flows_tried_reasons`). The stored content's state under each
+    flow, from which a writer may act though the write is no valid
+    transition (#73), is classified lazily
+    (`authz.FlowFindings.prior_state`), only when a grant naming a flow
+    under which the write is no valid transition is asked
+    (`authz._find_invalid`): a write valid under every flow asked pays
+    nothing for it."""
 
     pairs: tuple = ()
     entering: bool = False
+    errors: Mapping[int, Exception] = field(default_factory=dict)
 
     def names(self) -> dict[int, str | None]:
         """Policy pk -> the transition's name (`authz.checking_flows`)."""
@@ -715,7 +726,8 @@ def _flows_by_context(
 ) -> dict[str | None, _FlowsIn]:
     """The writer's flows (`requester_flows`, for the request's action) in
     each named context of a write, with the write's transition under each
-    (`context_transition`; ``None`` for a workflow error), entering and
+    (`context_transition`; ``None`` for a workflow error, which `_FlowsIn`
+    keeps in its ``errors``), entering and
     leaving the context as the type-bound transition there does. A
     superuser has none; nor has a writer whose policy names no flow on the
     type there (`may_name_flows`, told from the merged policy the write's
@@ -730,6 +742,7 @@ def _flows_by_context(
         entering = is_entering(c, prior=prior, contexts_before=contexts_before)
         leaving = c in contexts_before and c not in contexts_after
         pairs = []
+        errors = {}
         for grant_set in found.get(c, ()):
             flow = grant_set.flow
             try:
@@ -740,10 +753,13 @@ def _flows_by_context(
                     entering=entering,
                     leaving=leaving,
                 )
-            except WORKFLOW_ERRORS:
+            except WORKFLOW_ERRORS as error:
+                # No valid transition under it: refuses nothing by itself;
+                # kept for the refusal to name (`flows_tried_reasons`).
                 data = None
+                errors[flow.pk] = error
             pairs.append((flow, data))
-        by_context[c] = _FlowsIn(tuple(pairs), entering)
+        by_context[c] = _FlowsIn(tuple(pairs), entering, errors)
     return by_context
 
 
@@ -910,14 +926,17 @@ def requirement_unmet_error(
     return WorkflowRequirementUnmetError(tuple(entries))
 
 
-def flows_tried_reasons(request, tried) -> tuple[str, ...]:
+def flows_tried_reasons(request, tried, errors=None) -> tuple[str, ...]:
     """The refusal's reasons naming the flows tried (#70): for each
     ``(Flow, TransitionData or None)`` of `tried`, its URN, adopted revision
     and the transition the write is under it, only when the requester may
     read (``http.GET``) both the stored policy and that revision in one of
     their contexts, as #62's hidden-errors rule
     (`errors_hidden_unless_readable`); a flow they may not read is left
-    out."""
+    out. With `errors` (flow pk -> the workflow error that made the write
+    no valid transition under it, `_FlowsIn.errors`), a flow under which
+    the content is in several states says so, naming them: the content
+    cannot be classified until the flow's conditions exclude each other."""
     reasons = []
     for flow, data in tried:
         if not _may_read_flow(request, flow):
@@ -927,6 +946,14 @@ def flows_tried_reasons(request, tried) -> tuple[str, ...]:
             if data is None
             else f"the transition {data.transition!r}"
         )
+        error = None if errors is None or data is not None else errors.get(flow.pk)
+        if isinstance(error, WorkflowAmbiguousStateError):
+            names = ", ".join(repr(state) for state in error.matching_states)
+            whose = "the stored content" if error.stored else "the content"
+            seen += (
+                f": {whose} meets the conditions of more than one of its "
+                f"states ({names})"
+            )
         reasons.append(
             f"The workflow {flow.urn} (revision {flow.revision}) saw {seen}."
         )
@@ -1113,6 +1140,7 @@ def authorize_without_policy(
                         findings.invalid.values(), key=lambda flow: flow.urn
                     )
                 ],
+                findings.errors,
             ),
         )
     if not allowed(
