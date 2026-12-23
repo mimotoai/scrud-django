@@ -6,6 +6,10 @@ import logging
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
+from scrud_django.exceptions import (
+    UnmetRequirements,
+    WorkflowRequirementUnmetError,
+)
 from scrud_django.models import Resource
 from scrud_django.workflow import TransitionRequirement, WorkflowPolicy
 
@@ -175,3 +179,36 @@ def test_revision_write_checks_requires(front_end):
     assert drafted.status_code == 201, drafted.content
     read = client.get(drafted["Location"])
     assert read.json()["transitions"] == review([CHECKED])["transitions"]
+
+
+def test_unmet_problem_body():
+    error = WorkflowRequirementUnmetError(
+        [
+            UnmetRequirements(
+                "urn:scrud:workflow:tests:review",
+                2,
+                "submit",
+                ({"name": "checked", "message": "A."}, {"message": "B."}),
+            ),
+            UnmetRequirements("urn:x", 1, "park", ({"message": "C."},), visible=False),
+        ]
+    )
+    assert error.status_code == 400
+    assert error.get_codes() == "workflow_requirement_unmet"
+    assert error.response_data({}) == {
+        "type": "https://api.openteams.com/http-problem/workflow-requirement-unmet",
+        "title": "The move's requirements are not met",
+        "detail": "A. B. C.",
+        "unmet": [
+            {
+                "policy": "urn:scrud:workflow:tests:review",
+                "revision": 2,
+                "transition": "submit",
+                "requirements": [
+                    {"name": "checked", "message": "A."},
+                    {"message": "B."},
+                ],
+            },
+            {"requirements": [{"message": "C."}]},
+        ],
+    }

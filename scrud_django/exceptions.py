@@ -1,5 +1,6 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 from django.urls import NoReverseMatch
 
@@ -426,6 +427,59 @@ class WorkflowRevisionStrandsError(ScrudException):
         data["revision"] = self.revision
         data["count"] = self.count
         data["stranded"] = [dict(entry) for entry in self.stranded]
+        return data
+
+
+@dataclass(frozen=True)
+class UnmetRequirements:
+    """The requirements of ``transition`` that a write's content does not meet,
+    under one workflow (#73): each of ``requirements`` is a
+    ``TransitionRequirement.data()``. ``visible`` is whether the writer may
+    read where they come from: when it is not, `data` names only the
+    requirements, never the ``policy``, its ``revision`` or the
+    ``transition``."""
+
+    policy: str | None
+    revision: int | None
+    transition: str
+    requirements: tuple[Mapping, ...]
+    visible: bool = True
+
+    def data(self) -> dict:
+        data = {}
+        if self.visible:
+            data["policy"] = self.policy
+            data["revision"] = self.revision
+            data["transition"] = self.transition
+        data["requirements"] = [dict(entry) for entry in self.requirements]
+        return data
+
+
+class WorkflowRequirementUnmetError(ScrudException):
+    """A move whose requirements the write's content does not meet (#73): 400,
+    with the unmet requirements' messages as ``detail``. The body adds
+    ``unmet``, one entry per workflow (`UnmetRequirements.data`), in the order
+    given."""
+
+    status_code = 400
+    default_detail = "Bad Request"
+    default_code = "workflow_requirement_unmet"
+
+    def __init__(self, unmet: Sequence[UnmetRequirements]):
+        super().__init__(
+            " ".join(
+                requirement["message"]
+                for entry in unmet
+                for requirement in entry.requirements
+            )
+        )
+        self.type = "https://api.openteams.com/http-problem/workflow-requirement-unmet"
+        self.title = "The move's requirements are not met"
+        self.unmet = tuple(unmet)
+
+    def response_data(self, context):
+        data = super().response_data(context)
+        data["unmet"] = [entry.data() for entry in self.unmet]
         return data
 
 
