@@ -555,7 +555,8 @@ class WorkflowPolicy:
     def compile_requirements(self, transition_name, requires):
         """`requirements` of the transition `transition_name` from its
         ``requires``: absent or a list of objects with ``if`` (a CEL
-        condition, compiled as a state condition is), ``message`` (a non-empty
+        condition, compiled as a state condition is, and calling no function
+        the environment lacks: `unknown_functions`), ``message`` (a non-empty
         string) and, optionally, ``name`` (a string unique in the list), and
         no other key."""
 
@@ -586,6 +587,14 @@ class WorkflowPolicy:
                 programs.append(compile_expression(entry["if"], CEL_ENVIRONMENT))
             except InvalidExpression as e:
                 refuse(f"the condition of {what} does not compile: {e}")
+            unknown = unknown_functions(entry["if"])
+            if unknown:
+                # Compiled unchecked, it would never be met: the move would
+                # be blocked for good.
+                refuse(
+                    f"the condition of {what} calls a function the workflow's "
+                    f"CEL environment does not have: {', '.join(unknown)}."
+                )
             requirements.append(
                 TransitionRequirement(
                     condition=entry["if"],
@@ -669,10 +678,35 @@ def _undeclared_references(condition, variables):
     return set()
 
 
+def unknown_functions(condition):
+    """The functions the CEL `condition` calls that the workflow's
+    environment (`CEL_ENVIRONMENT`: CEL's standard functions and macros,
+    none registered) lacks, sorted. A condition is compiled without type
+    checking (`compile_expression`), so one calling an unknown function
+    compiles, and fails on every content. Type-checked with every name it
+    reads declared as a property (`_undeclared_references`), a name still
+    unresolved is a function (``foo(x)``, ``x.foo()``). A condition that does
+    not compile calls none. A failure of the type checker itself reports
+    none, and is logged at DEBUG on the ``scrud_django.workflow`` logger,
+    with its traceback."""
+    try:
+        names = _undeclared_references(condition, ())
+        if not names:
+            return []
+        return sorted(_undeclared_references(condition, names))
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "The functions CEL condition %r calls could not be told; none is reported.",
+            condition,
+            exc_info=True,
+        )
+        return []
+
+
 def undeclared_properties(condition, properties):
-    """The top-level properties the CEL state `condition` reads that are not
-    among `properties`, sorted. A state condition is compiled without type
-    checking (`compile_expression`), so one that reads a misspelled
+    """The top-level properties the CEL `condition` (a state's, or a
+    requirement's) reads that are not among `properties`, sorted. A
+    condition is compiled without type checking (`compile_expression`), so one that reads a misspelled
     property compiles, and that property is missing from every resource.
     The cel package exposes no expression's references; its type checker
     names the identifiers it cannot resolve, given the declared variables.
@@ -690,8 +724,8 @@ def undeclared_properties(condition, properties):
         # Never fail a system check on one condition; say why it reported
         # nothing.
         logger.debug(
-            "The properties workflow state condition %r reads could not be "
-            "told; none is reported.",
+            "The properties workflow condition %r reads could not be told; "
+            "none is reported.",
             condition,
             exc_info=True,
         )

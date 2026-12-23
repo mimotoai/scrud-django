@@ -234,3 +234,49 @@ def test_unmet_problem_body():
             {"requirements": [{"message": "C."}]},
         ],
     }
+
+
+# A requirement calling functions the workflow's CEL environment does not
+# have (it registers none): it would compile unchecked, and never be met.
+UNKNOWN_FUNCTIONS = [
+    {"if": "changed(stored, proposed)", "message": "Change something."},
+    {"if": "checked.isTicked()", "message": "Tick it."},
+    {"if": "checked == true && nope(signed)", "message": "Nope."},
+]
+
+
+@pytest.mark.parametrize("requirement", UNKNOWN_FUNCTIONS)
+def test_unknown_function_refused(requirement):
+    """A requirement's ``if`` is type-checked with every name it reads
+    declared as a property: a name still unresolved is a function the
+    environment lacks, refused, naming it."""
+    with pytest.raises(ImproperlyConfigured, match="'submit'") as refused:
+        WorkflowPolicy(review([requirement]))
+    assert "function" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "has(review.decision) && review.decision == 'approve'",
+        "size(items) > 0 && items.all(i, has(i.answer))",
+        "title.startsWith('t') || int(count) >= 2 || rbac_context in ['a']",
+        "!(flag == true) && string(n) != '' && title.matches('^x')",
+    ],
+)
+def test_known_functions_and_has_compile(condition):
+    policy = WorkflowPolicy(review([{"if": condition, "message": "m"}]))
+    assert policy.requirements["submit"][0].condition == condition
+
+
+@pytest.mark.django_db
+def test_policy_and_revision_writes_refuse_unknown_functions(front_end):
+    client = admin()
+    unknown = [UNKNOWN_FUNCTIONS[0]]
+    response = post_policy(client, front_end, policy_body(unknown))
+    assert_refused(response)
+    assert "changed" in str(response.json()["detail"])
+    policy = a_policy(front_end)
+    response = draft(client, front_end, policy, 1, **review(unknown))
+    assert_refused(response)
+    assert "changed" in str(response.json()["detail"])

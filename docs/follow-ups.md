@@ -4158,6 +4158,24 @@ with an `http.PUT` grant naming it, and a PUT submitting content without
 `complete`, capturing `scrud_django.workflow` with `caplog`. There should be
 one "cannot be decided" record; count them.
 
+<a id="state-unknown-functions"></a>
+## state-unknown-functions: a state condition calling an unknown function is accepted
+
+A workflow state condition is compiled without type checking
+(`WorkflowPolicy.compile_expression`, `scrud_django/workflow.py`), so one
+calling a function the workflow's CEL environment lacks (`changed(s)`, or a
+misspelled `x.startswith('a')`) compiles, fails to evaluate on every content
+and is no match: no content is ever in that state. `W005` and `W022` report
+undeclared properties, not functions. A transition's requirements are
+refused for this when the policy is written (`unknown_functions`, #73);
+states were left as they are, as refusing them now could refuse a stored
+policy that loads today (`scrud_django.E005`).
+
+Test: POST a legacy `WorkflowPolicy` whose state `"open"` is
+`changed(step)`. It is stored (201) today; it should be refused (400
+`workflow-policy-invalid`) naming `changed`, or at least warned of by a
+system check.
+
 # Decided
 
 <a id="action-run-per-flow-source"></a>
