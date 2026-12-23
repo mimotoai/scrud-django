@@ -19,12 +19,18 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from scoped_rbac import access, policy
 from scoped_rbac.policy import Permission
 
 from scrud_django.core.decisions import WorkflowDecision
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
+
+if TYPE_CHECKING:
+    from scrud_django.core.flows import Flow
+    from scrud_django.workflow import TransitionRequirement
 
 # The logger keeps its historical name: operators' log filters match it.
 logger = logging.getLogger("scrud_django.permissions")
@@ -50,6 +56,14 @@ _transition = ContextVar("scrud_django_transition", default=_OUTSIDE)
 # (`checking_flows`). ``None`` anywhere else: a ``scrud_workflow`` grant
 # naming a ``policy`` allows nothing there.
 _flow_transitions = ContextVar("scrud_django_flow_transitions", default=None)
+
+# What the write check finds of the writer's flows in the context it asks
+# about (`FlowFindings`), while it asks (`finding_flows`): a
+# ``scrud_workflow`` grant naming a ``policy`` evaluates its flow's
+# transition requirements over its content and records what refused it.
+# ``None`` anywhere else, and inside any `checking_flows` block that sets no
+# findings of its own (may-act's): no requirement is evaluated there.
+_flow_findings = ContextVar("scrud_django_flow_findings", default=None)
 
 # The flow a ``scrud_workflow`` grant naming a ``policy`` is asking its
 # ``when`` under, ``(Flow, transition name)``, while the operator evaluates
@@ -208,12 +222,61 @@ def checking_flows(transitions: Mapping[int, str | None]):
     adopted revision (``None``: no valid transition there). A
     ``scrud_workflow`` grant naming a ``policy`` reads its flow's
     transition here (`authorized_transitions`); a flow missing from it
-    allows nothing. Reset when the block ends, however it ends."""
+    allows nothing. No findings are in force in the block (`finding_flows`
+    sets them inside it): asking what a user may do (``core.moves``), even
+    from within a write's check, evaluates no transition requirement. Reset
+    when the block ends, however it ends."""
     token = _flow_transitions.set(transitions)
+    findings_token = _flow_findings.set(None)
     try:
         yield
     finally:
+        _flow_findings.reset(findings_token)
         _flow_transitions.reset(token)
+
+
+@dataclass
+class FlowFindings:
+    """What the write check finds of the writer's flows in one context
+    (#73), while it asks the grants there (`finding_flows`):
+
+    - `content`: the content to be stored, which a flow's transition
+      requirements read;
+    - `entering`: whether the write enters the context (it has no prior
+      state there);
+    - `priors`: flow pk -> the stored content's state under the flow
+      (``None``: none, or entering);
+    - `unmet`: flow pk -> ``(Flow, transition name, unmet requirements)``
+      for each flow whose grant authorized the write's transition but whose
+      requirements `content` does not meet, one entry per flow however
+      many grants name it or evaluations ask it;
+    - `invalid`: flow pk -> ``Flow`` for each flow under which the write is
+      no valid transition though a grant lets the writer act from the prior
+      state."""
+
+    content: Mapping
+    entering: bool = False
+    priors: Mapping[int, str | None] = field(default_factory=dict)
+    unmet: dict[int, tuple["Flow", str, tuple["TransitionRequirement", ...]]] = field(
+        default_factory=dict
+    )
+    invalid: dict[int, "Flow"] = field(default_factory=dict)
+
+
+@contextmanager
+def finding_flows(findings: FlowFindings):
+    """While the block runs, a ``scrud_workflow`` grant naming a ``policy``
+    whose flow authorizes the write's transition also asks that
+    transition's requirements of ``findings.content``, and records in
+    `findings` the flows whose requirements refused it (`_flow_allows`).
+    Only the write check sets it, inside its `checking_flows` block (which
+    clears it): asking what a user may do never evaluates requirements.
+    Reset when the block ends, however it ends."""
+    token = _flow_findings.set(findings)
+    try:
+        yield
+    finally:
+        _flow_findings.reset(token)
 
 
 @contextmanager
@@ -513,6 +576,9 @@ def authorized_transitions(resource, configuration):
     (`asked_flow`). A reference naming no flow, a flow that is not one of
     the writer's in that context (not adopted, its domain not covering the
     type), and a write that is no valid transition under it allow nothing.
+    In the write check a transition it authorizes must also meet the flow's
+    requirements for it (#73) over the content to be stored, or it allows
+    nothing (`_flow_allows`); asking what a user may do evaluates none.
     Without ``policy``, ``"*"`` is a transition's name, as before. In the
     other checks of a covered write it allows as without ``policy``.
 
@@ -578,7 +644,15 @@ def _flow_allows(reference, transitions, when, resource) -> bool | None:
     (``core.flows.flow_for_reference``), a flow that is not one of the
     writer's there (its domain does not cover the type, or no grant there
     names it) and a write that is no valid transition under it allow
-    nothing."""
+    nothing.
+
+    With findings in force (`finding_flows`, the write check's alone), a
+    transition so authorized must also meet its requirements (#73,
+    ``WorkflowPolicy.unmet_requirements``) over ``findings.content``: when
+    one is unmet the grant allows nothing, and the flow is recorded in
+    ``findings.unmet`` (replacing an earlier record of it, so that a flow
+    named by several grants, or asked again, has one entry). A reserved
+    transition (``__SAME_STATE__``, ``__INITIALIZE__``) has none."""
     # Imported here: core.flows imports this module.
     from scrud_django.core.flows import flow_for_reference
 
@@ -595,7 +669,15 @@ def _flow_allows(reference, transitions, when, resource) -> bool | None:
     if "*" not in transitions and name not in transitions:
         return False
     with _asking_flow(flow, name):
-        return _when_decides(when, resource)
+        decided = _when_decides(when, resource)
+    findings = _flow_findings.get()
+    if decided is not True or findings is None:
+        return decided
+    unmet = flow.policy.unmet_requirements(name, findings.content)
+    if unmet:
+        findings.unmet[flow.pk] = (flow, name, unmet)
+        return False
+    return True
 
 
 # The compiled ``when`` expressions, by text: ``text -> (environment,

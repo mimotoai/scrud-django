@@ -52,6 +52,16 @@ whichever grant allowed it; a context without a type-bound policy has a
 decision only when it has such flows (`ContextDecision.flows_only`). A
 refusal's reasons name the flows tried, each only for a requester who may
 read its policy and adopted revision (`flows_tried_reasons`).
+
+**Transition requirements** (#73). Where no type-bound policy applies, a
+flow grant that authorizes the write's transition allows it only when the
+content to be stored meets that transition's requirements under the flow
+(`authz.finding_flows`, which records the flows whose requirements refused
+it). When nothing allows the write and such a flow was found, the refusal
+is a 400 `WorkflowRequirementUnmetError` (`requirement_unmet_error`) naming
+each such flow's unmet requirements, not the 403 of a writer no grant
+authorizes; an entry names the flow only for a writer who may read it
+(`flow_unmet_entry`).
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -63,6 +73,7 @@ from scoped_rbac import access
 from scoped_rbac.policy import Permission
 
 from scrud_django.core.authz import (
+    FlowFindings,
     _checking_transition,
     _checking_write,
     _consume_workflow_mark,
@@ -74,6 +85,7 @@ from scrud_django.core.authz import (
     checking_flows,
     condition_resource,
     content_of,
+    finding_flows,
     is_workflow_superuser,
     may_read_in_context,
     request_actor,
@@ -93,7 +105,7 @@ from scrud_django.core.decisions import (
     states_entered_by,
 )
 from scrud_django.core.facts import the_writes_checks
-from scrud_django.core.flows import may_name_flows, requester_flows
+from scrud_django.core.flows import Flow, may_name_flows, requester_flows
 from scrud_django.core.policy_revisions import (
     check_last_revision,
     check_type_and_context_kept,
@@ -105,7 +117,9 @@ from scrud_django.core.versions import audit_label
 from scrud_django.exceptions import (
     HiddenWorkflowTransitionError,
     ResourceUrnTakenError,
+    UnmetRequirements,
     WorkflowPolicyInvalidError,
+    WorkflowRequirementUnmetError,
     WorkflowTransitionError,
 )
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
@@ -115,6 +129,7 @@ from scrud_django.workflow import (
     LEGACY_STATE_FIELDS,
     WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
+    TransitionRequirement,
     WorkflowPolicy,
     default_workflow_policy_for,
     is_domain_form,
@@ -566,11 +581,22 @@ def workflow_check(
     # (#70): leaving is then a transition under them (`_flows_by_context`),
     # asked as any other, so a plain grant there allows it, and a flow
     # grant only if it lists the leaving transition.
+    # The flows' grants there also ask their transitions' requirements of
+    # the content to be stored (#73), recording the flows that refused it.
     for c, policy in policies:
         if policy is None and (c in contexts_after or flows_in(c).pairs):
-            with checking_flows(flows_in(c).names()):
+            findings = FlowFindings(content=proposed, entering=flows_in(c).entering)
+            with checking_flows(flows_in(c).names()), finding_flows(findings):
                 authorize_without_policy(
-                    request, type_iri, c, proposed, narrow, tried=flows_in(c).pairs
+                    request,
+                    type_iri,
+                    c,
+                    proposed,
+                    narrow,
+                    tried=flows_in(c).pairs,
+                    findings=findings,
+                    prior=prior,
+                    readable=readable,
                 )
     # A context no type-bound policy applies in records the writer's flows
     # there, when the write is a valid transition under one of them.
@@ -734,24 +760,78 @@ def errors_hidden_unless_readable(workflow_policy, request, prior=None, readable
       conditioned on ``scrud_workflow``, say) does not let them read.
 
     Other errors (under readable policies and settings defaults, for a
-    create, or for a reader of the resource) are unchanged."""
+    create, or for a reader of the resource) are unchanged
+    (`_may_read_policy`)."""
     try:
         yield
     except WorkflowTransitionError as e:
-        for type_uri, stored in (
-            (WORKFLOW_POLICY_TYPE_URI, workflow_policy.resource),
-            (
-                WORKFLOW_POLICY_REVISION_TYPE_URI,
-                getattr(workflow_policy, "revision", None),
-            ),
-        ):
-            if stored is not None and not may_read_in_context(
-                request, type_uri, content_of(stored), stored.rbac_contexts
-            ):
-                raise HiddenWorkflowTransitionError() from e
-        if prior is not None and readable is not None and not readable():
+        if not _may_read_policy(request, workflow_policy, prior, readable):
             raise HiddenWorkflowTransitionError() from e
         raise
+
+
+def _may_read_policy(request, workflow_policy, prior=None, readable=None) -> bool:
+    """Whether an error under `workflow_policy` may name it to `request`'s
+    user (#62's hidden-errors rule, `errors_hidden_unless_readable`): they
+    may read (``http.GET`` in one of its contexts) its stored policy, if it
+    has one, and the revision it adopts, if any, and, for an update (a
+    `prior`), the stored resource (`readable`, when given). A settings
+    default has no stored policy to hide."""
+    for type_uri, stored in (
+        (WORKFLOW_POLICY_TYPE_URI, workflow_policy.resource),
+        (
+            WORKFLOW_POLICY_REVISION_TYPE_URI,
+            getattr(workflow_policy, "revision", None),
+        ),
+    ):
+        if stored is not None and not may_read_in_context(
+            request, type_uri, content_of(stored), stored.rbac_contexts
+        ):
+            return False
+    return not (prior is not None and readable is not None and not readable())
+
+
+def _may_read_flow(request, flow: Flow, prior=None, readable=None) -> bool:
+    """Whether a refusal may name `flow` to `request`'s user: its stored
+    policy and adopted revision both exist and they may read them, and, for
+    an update (a `prior`), the stored resource (`readable`, when given), as
+    `_may_read_policy` decides."""
+    policy = flow.policy
+    if policy.resource is None or getattr(policy, "revision", None) is None:
+        return False
+    return _may_read_policy(request, policy, prior, readable)
+
+
+def flow_unmet_entry(
+    request,
+    flow: Flow,
+    transition: str,
+    unmet: Sequence[TransitionRequirement],
+    *,
+    prior,
+    readable,
+) -> UnmetRequirements:
+    """The entry of a `WorkflowRequirementUnmetError` for `flow`, whose
+    `transition`'s requirements `unmet` the write's content does not meet:
+    naming the flow (its URN and adopted revision) and the transition only
+    when `request`'s user may read it (`_may_read_flow`, with the update's
+    `prior` and `readable`); the requirements' messages always."""
+    return UnmetRequirements(
+        policy=flow.urn,
+        revision=flow.revision,
+        transition=transition,
+        requirements=tuple(requirement.data() for requirement in unmet),
+        visible=_may_read_flow(request, flow, prior, readable),
+    )
+
+
+def requirement_unmet_error(
+    entries: Sequence[UnmetRequirements],
+) -> WorkflowRequirementUnmetError:
+    """The 400 refusing a write whose content does not meet the
+    requirements of `entries` (`flow_unmet_entry`), in the order given: the
+    caller orders them (the flows by URN)."""
+    return WorkflowRequirementUnmetError(tuple(entries))
 
 
 def flows_tried_reasons(request, tried) -> tuple[str, ...]:
@@ -764,18 +844,7 @@ def flows_tried_reasons(request, tried) -> tuple[str, ...]:
     out."""
     reasons = []
     for flow, data in tried:
-        stored = (flow.policy.resource, getattr(flow.policy, "revision", None))
-        if any(
-            resource is None
-            or not may_read_in_context(
-                request, type_uri, content_of(resource), resource.rbac_contexts
-            )
-            for type_uri, resource in zip(
-                (WORKFLOW_POLICY_TYPE_URI, WORKFLOW_POLICY_REVISION_TYPE_URI),
-                stored,
-                strict=True,
-            )
-        ):
+        if not _may_read_flow(request, flow):
             continue
         seen = (
             "no valid transition"
@@ -820,19 +889,52 @@ def authorize(
 
 
 def authorize_without_policy(
-    request, type_iri, rbac_context, data, narrow=(), *, tried=()
+    request,
+    type_iri,
+    rbac_context,
+    data,
+    narrow=(),
+    *,
+    tried=(),
+    findings: FlowFindings | None = None,
+    prior=None,
+    readable=None,
 ):
     """Where no workflow policy applies there is no transition: a grant
     conditioned on ``scrud_workflow`` allows nothing there (it is asked
     with no transition, ``None``), unless it names one of the writer's
     flows (#70, `authz.checking_flows` in force), under which the write's
-    transition is one it grants; and the write is refused
-    (`NoWorkflowPolicyDenied`, 403) when such a grant is the reason it would
-    otherwise be allowed, its reasons naming the flows `tried`
-    (`flows_tried_reasons`). Where the user holds no grant at all, or an
-    unconditional or CEL one, the object and post-save checks decide."""
+    transition is one it grants and, with `findings` in force
+    (`authz.finding_flows`), whose requirements the content meets (#73);
+    and the write is refused (`NoWorkflowPolicyDenied`, 403) when such a
+    grant is the reason it would otherwise be allowed, its reasons naming
+    the flows `tried` (`flows_tried_reasons`). Where the user holds no grant
+    at all, or an unconditional or CEL one, the object and post-save checks
+    decide.
+
+    Refused while `findings` holds flows that authorized the transition but
+    whose requirements are unmet, it is a `WorkflowRequirementUnmetError`
+    (400) instead, one entry per such flow, by URN (`flow_unmet_entry`,
+    with the update's `prior` and `readable`): unless the policy allowed the
+    write and a `narrow` check refused it, when the requirements are not
+    why."""
     if allowed(request, type_iri, rbac_context, None, data, narrow):
         return
+    if (
+        findings is not None
+        and findings.unmet
+        and not (narrow and allowed(request, type_iri, rbac_context, None, data))
+    ):
+        raise requirement_unmet_error(
+            [
+                flow_unmet_entry(
+                    request, flow, transition, unmet, prior=prior, readable=readable
+                )
+                for flow, transition, unmet in sorted(
+                    findings.unmet.values(), key=lambda found: found[0].urn
+                )
+            ]
+        )
     if not allowed(
         request,
         type_iri,
