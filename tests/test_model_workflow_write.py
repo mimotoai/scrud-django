@@ -25,6 +25,7 @@ from scrud_django.exceptions import (
     CheckedBodyMismatch,
     HiddenWorkflowTransitionError,
     RequestFieldsInvalidError,
+    WorkflowRequirementUnmetError,
     WorkflowTransitionError,
 )
 from scrud_django.ninja.workflow import (
@@ -39,7 +40,7 @@ from scrud_django.workflow import WORKFLOW_POLICY_TYPE_URI
 from .factories import UserFactory
 from .fixtures import assign_role, user_with
 from .models import Post
-from .versioned import POST
+from .versioned import POST, POST_POLICY
 from .versioned_fixtures import (  # noqa: F401 (fixtures)
     READ,
     VERSIONED,
@@ -212,6 +213,54 @@ def test_a_write_the_workflow_refuses_leaves_the_callers_instance_as_passed(
     assert _columns(obj) == own
     assert list(_row(stored)) == before
     assert received == []
+
+
+@pytest.mark.django_db
+@VERSIONED
+def test_a_write_whose_requirements_are_unmet_saves_nothing(served, received):
+    """A governed model's write (#73): its policy's ``publish`` requires a
+    title other than "t"; ``write`` refuses an unmet one with the
+    requirements' 400 before anything is saved, and allows a met one."""
+    from scrud_django.registration import (
+        ResourceRegistration,
+        workflow_policy_resource_type,
+    )
+
+    retitle = {"if": 'title != "t"', "message": "Retitle before publishing."}
+    publish_requires = dict(POST_POLICY["transitions"]["publish"], requires=[retitle])
+    workflow_policy_resource_type()
+    ResourceRegistration.register(
+        dict(POST_POLICY, transitions={"publish": publish_requires}),
+        "workflow-policies",
+    )
+    workflow = _v0_workflow()
+    user = _put_in_a(False)
+    stored = _stored("t", "a")
+    before = list(_row(stored))
+    publish = {"state": "published"}
+    with pytest.raises(WorkflowRequirementUnmetError) as refused:
+        workflow.write(
+            _request(user, "post"),
+            instance=stored,
+            values=publish,
+            save=_updater(stored, publish),
+        )
+    assert [entry.data()["requirements"] for entry in refused.value.unmet] == [
+        [{"message": "Retitle before publishing."}]
+    ]
+    assert list(_row(stored)) == before
+    assert received == []
+
+    retitled = {"state": "published", "title": "u"}
+    post = Post.objects.get(pk=stored.pk)
+    saved = workflow.write(
+        _request(user, "post"),
+        instance=post,
+        values=retitled,
+        save=_updater(post, retitled),
+    )
+    assert (saved.title, saved.state) == ("u", "published")
+    assert len(received) == 1
 
 
 def _conditioned(*methods, transitions):

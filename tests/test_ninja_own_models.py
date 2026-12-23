@@ -1141,3 +1141,61 @@ def test_checked_values_compare_as_the_fields_store_them():
     assert not _same_field_value(Event, event, "price", "1.05")
     # An attribute that is no concrete field is not stored with the row.
     assert _same_field_value(Note, note, "not_a_field", object())
+
+
+def test_unmet_requirements_of_a_governed_model(client):
+    """A governed model's policy (here the settings default, overridden)
+    binds its transitions' requirements (#73): the 400 names the default's
+    transition, and no policy or revision (it has neither), to a writer who
+    may read the article; to one who may only update it, the messages
+    alone; met, the move is made."""
+    from django.test import override_settings
+
+    from .workflow_defaults import read_workflow_policy, workflow_policies
+
+    policy = read_workflow_policy("tests.static.article_flow", "workflow.json")
+    retitle = {"if": 'title != "t"', "message": "Retitle before publishing."}
+    transitions = dict(policy["transitions"])
+    transitions["publish"] = dict(transitions["publish"], requires=[retitle])
+    defaults = {**workflow_policies(), ARTICLE: dict(policy, transitions=transitions)}
+    unmet = "https://api.openteams.com/http-problem/workflow-requirement-unmet"
+    with override_settings(SCRUD_WORKFLOW={"DEFAULT_WORKFLOW_POLICIES": defaults}):
+        article = draft_in_a()
+        for grants, entry in (
+            (
+                WRITER,
+                {
+                    "policy": None,
+                    "revision": None,
+                    "transition": "publish",
+                    "requirements": [{"message": "Retitle before publishing."}],
+                },
+            ),
+            (
+                {"http.PUT": [ARTICLE]},
+                {"requirements": [{"message": "Retitle before publishing."}]},
+            ),
+        ):
+            client.force_login(assign_role(grants, "a"))
+            response = client.put(
+                item(article.pk),
+                {"state": "published"},
+                content_type="application/json",
+            )
+            assert response.status_code == 400, response.content
+            body = response.json()
+            assert body["type"] == unmet, body
+            assert body["unmet"] == [entry], body
+            assert body["detail"] == "Retitle before publishing."
+            article.refresh_from_db()
+            assert article.state == "draft"
+
+        client.force_login(assign_role(WRITER, "a"))
+        response = client.put(
+            item(article.pk),
+            {"state": "published", "title": "u"},
+            content_type="application/json",
+        )
+        assert response.status_code == 200, response.content
+        article.refresh_from_db()
+        assert (article.title, article.state) == ("u", "published")

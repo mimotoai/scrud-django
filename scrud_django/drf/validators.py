@@ -268,13 +268,26 @@ class WorkflowValidator:
         )
 
     def authorize(
-        self, workflow_policy, transition_data, rbac_context, context, data=None
+        self,
+        workflow_policy,
+        transition_data,
+        rbac_context,
+        context,
+        data=None,
+        instance=None,
     ):
         """`scrud_django.core.workflow.authorize` for the request and type of
         the serializer `context`, narrowed by its view's ``IsAuthorized``
-        permissions (`narrow_of`): its refusal carries its reasons. A
-        superuser (`is_workflow_superuser`) is never asked the policy's
-        transition requirements (#73)."""
+        permissions (`narrow_of`): its refusal carries its reasons. It asks
+        only the type-bound `workflow_policy`'s transition requirements
+        (#73; no flow's: no findings are in force), never of a superuser
+        (`is_workflow_superuser`); unmet, the refusal is a
+        ``WorkflowRequirementUnmetError`` (400, with ``unmet`` and no
+        ``reasons``). For an update, `instance` is the stored resource
+        (``None``: a create): the entry names the policy, its revision and
+        the transition only to a writer who may read the policy and that
+        resource (`stored_resource_readable`, as
+        `errors_hidden_unless_readable` reads it)."""
         request = self.request_of(context)
         core_workflow.authorize(
             request,
@@ -285,6 +298,12 @@ class WorkflowValidator:
             data,
             narrow_of(view_of(context)),
             superuser=is_workflow_superuser(request),
+            prior=None if instance is None else prior_of(instance),
+            readable=(
+                None
+                if instance is None
+                else lambda: self.stored_resource_readable(request, instance, context)
+            ),
         )
 
     def authorize_without_policy(self, rbac_context, context, data):

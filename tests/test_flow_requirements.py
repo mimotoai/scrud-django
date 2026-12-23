@@ -1033,7 +1033,7 @@ def test_type_bound_no_state_unchanged(front_end):
     before anyone is authorized: for a plain writer, a flow's filler and a
     bystander alike, never the requirements' nor the flows' invalid one."""
     a_flow(states=REVIEW_WITH_REQUIRES)
-    a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    policy = a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
     for writer in (
         user_with((plain_put(), "acme"), READS_TYPE_BOUND),
         a_filler(READS_TYPE_BOUND),
@@ -1047,6 +1047,12 @@ def test_type_bound_no_state_unchanged(front_end):
         assert body["type"] == WORKFLOW_ERROR, body
         assert body["message"] != NO_VALID_TRANSITION, body
         assert "unmet" not in body
+        # The type-bound policy's own error, naming it (the writer may read
+        # it and the note): the content is in none of its states.
+        assert body["message"] == "The request does not match a valid state", body
+        assert body["policy"].endswith(f"/{policy.pk}/"), body
+        assert (body["prior_state"], body["proposed_state"]) == (None, None), body
+        assert "reasons" not in body
 
 
 @pytest.mark.django_db
@@ -1074,7 +1080,7 @@ def test_narrow_refusal_under_a_type_bound_policy():
     type-bound refusal, not the requirements' 400, though the flow's and
     the type-bound policy's requirements are unmet."""
     a_flow(states=REVIEW_WITH_REQUIRES)
-    a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    policy = a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
     writer = user_with(
         (flow_grant(["submit"]), "acme"),
         ({"http.PUT": ["*"]}, "acme"),
@@ -1087,9 +1093,13 @@ def test_narrow_refusal_under_a_type_bound_policy():
     assert not isinstance(refused.value, WorkflowRequirementUnmetError)
     assert "isn't authorized" in str(refused.value.detail)
     # Without the narrow check the plain grant allows, and the type-bound
-    # policy's requirements refuse.
-    with pytest.raises(WorkflowRequirementUnmetError):
+    # policy's requirements refuse: its entry alone, the flow's unmet
+    # requirements not reported (the plain grant is outside the flow).
+    with pytest.raises(WorkflowRequirementUnmetError) as refused:
         check_update(writer, prior, proposed)
+    assert [entry.data() for entry in refused.value.unmet] == [
+        type_bound_entry(policy, CHECKED_DATA, SIGNED_DATA)
+    ]
 
 
 @pytest.mark.drf
@@ -1551,3 +1561,143 @@ def test_hidden_entries_hold_no_identity():
         None,
         None,
     )
+
+
+@pytest.mark.drf
+@pytest.mark.django_db
+def test_drf_validator_authorize_hides_from_a_non_reader_of_the_stored_row():
+    """``WorkflowValidator.authorize`` given the stored `instance` hides its
+    type-bound entry from a writer who may not read that row (#62's rule,
+    as `errors_hidden_unless_readable` reads it), and shows it to one who
+    may; without an instance it decides as for a create."""
+    from types import SimpleNamespace
+
+    from scrud_django.drf.validators import WorkflowValidator
+
+    stored = a_type_bound_policy(NOTE, "acme", states=REVIEW_WITH_REQUIRES)
+    policy = WorkflowPolicy(stored.content, resource=stored)
+    submit = TransitionData("awaiting_approval", "filling", "submit")
+    instance = an_instance("drf")
+    proposed = dict(instance.content, step="awaiting_approval", checked=True)
+
+    def unmet(user, **kwargs):
+        request = RequestFactory().put("/")
+        request.user = user
+        context = SimpleNamespace(
+            context={"request": request}, resource_type=SimpleNamespace(type_uri=NOTE)
+        )
+        with pytest.raises(WorkflowRequirementUnmetError) as refused:
+            WorkflowValidator().authorize(
+                policy, submit, "acme", context, proposed, **kwargs
+            )
+        [entry] = refused.value.unmet
+        return entry.data()
+
+    writes_only = user_with(({"http.GET": [WFP], "http.PUT": [NOTE]}, "acme"))
+    reader = user_with((plain_put(), "acme"), READS_TYPE_BOUND)
+    shown = type_bound_entry(stored, SIGNED_DATA)
+    assert unmet(writes_only, instance=instance) == {"requirements": [SIGNED_DATA]}
+    assert unmet(reader, instance=instance) == shown
+    assert unmet(writes_only) == shown
+
+
+# `REVIEW` whose "filling" may not be edited in place, with a "rework" from
+# "filling" or "approved" back to "filling": from "filling" it leads back to
+# "filling", which is no in-place transition, so it is no move from there.
+RESTRICTED_REWORK = dict(
+    REVIEW,
+    restrict_update=["filling"],
+    transitions=dict(
+        REVIEW["transitions"],
+        rework={"from": ["filling", "approved"], "to": ["filling"]},
+    ),
+)
+
+
+def test_transitions_from_a_restricted_state():
+    """From a ``restrict_update`` state, a transition leading back to it is
+    a move only when it is the state's in-place transition (as
+    `determine_transition` decides); one leading elsewhere too is a move
+    there."""
+    restricted = WorkflowPolicy(RESTRICTED_REWORK)
+    assert restricted.transitions_from("filling") == ("submit",)
+    assert restricted.transitions_from("approved") == ("rework", "__SAME_STATE__")
+    elsewhere_too = WorkflowPolicy(
+        dict(
+            RESTRICTED_REWORK,
+            transitions=dict(
+                REVIEW["transitions"],
+                rework={"from": ["filling", "approved"], "to": ["filling", "approved"]},
+            ),
+        )
+    )
+    assert elsewhere_too.transitions_from("filling") == ("submit", "rework")
+
+
+@pytest.mark.django_db
+def test_a_grant_of_no_move_from_a_restricted_state_is_the_403(front_end):
+    """A writer whose grant lists only such a transition may make no move
+    from the restricted state: content in no state is the 403, not the
+    invalid 400."""
+    a_flow(states=RESTRICTED_REWORK)
+    reworker = user_with((flow_grant(["rework"]), "acme"), READS_FLOWS)
+    resource = an_instance(front_end)
+    response = assert_put(front_end, reworker, resource, 403, step="nowhere")
+    assert response.json().get("type") != WORKFLOW_ERROR
+
+
+@pytest.mark.django_db
+def test_a_type_bound_context_is_decided_before_a_flows_only_one(front_end):
+    """A move out of a flows-only context (``acme``, the flow's submit
+    unmet) into one a type-bound policy applies in (``beta``), where the
+    writer may not make the move: the type-bound context is decided first,
+    so the refusal is its 400 "isn't authorized", not the requirements'."""
+    a_flow(states=REVIEW_WITH_REQUIRES)
+    # In beta, a type-bound policy's transitions, but not a create's.
+    approve_only = {
+        "condition": {
+            "operator": "scrud_workflow",
+            "authorized_transitions": ["approve"],
+        }
+    }
+    writer = a_filler(
+        ({"http.GET": [NOTE, WFP], "http.PUT": {NOTE: approve_only}}, "beta")
+    )
+
+    def move(resource):
+        return put(
+            front_end,
+            writer,
+            resource,
+            step="awaiting_approval",
+            rbac_context="beta",
+            checked=False,
+            signed=True,
+        )
+
+    # Without a type-bound policy in beta: the flow's unmet requirement.
+    resource = an_instance(front_end)
+    response = move(resource)
+    assert response.status_code == 400, response.content
+    assert_unmet(response, [submit_entry(CHECKED_DATA)])
+
+    # In beta, a type-bound policy whose initial state the content is in.
+    a_type_bound_policy(
+        NOTE,
+        "beta",
+        states={
+            "initial_states": {"open": 'step == "awaiting_approval"'},
+            "states": {},
+            "transitions": {},
+        },
+    )
+    response = move(resource)
+    assert response.status_code == 400, response.content
+    body = response.json()
+    assert body["type"] == WORKFLOW_ERROR, body
+    assert body["message"] == (
+        "The user isn't authorized to perform this state transition on this resource."
+    ), body
+    assert "unmet" not in body
+    stored = Resource.objects.get(pk=resource.pk).content
+    assert (stored["step"], stored["rbac_context"]) == ("filling", "acme")

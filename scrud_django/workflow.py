@@ -390,17 +390,31 @@ class WorkflowPolicy:
         raise WorkflowTransitionError(self.reference, prior_state, proposed_state)
 
     def transitions_from(self, state):
-        """The names of the transitions a write may make from `state` (#73):
-        each transition whose ``from`` includes it (an in-place one
-        included), in the order the policy lists them, then
-        ``__SAME_STATE__`` (`SAME_STATE`) when staying in `state` is that
-        transition (`determine_transition`): it is not in
-        ``restrict_update``, and no transition leads from it to itself.
-        ``()`` for a state the policy does not define."""
+        """The names of the transitions a write may make from `state` (#73),
+        as `determine_transition` decides them: each transition whose
+        ``from`` includes it (an in-place one included), in the order the
+        policy lists them, then ``__SAME_STATE__`` (`SAME_STATE`) when
+        staying in `state` is that transition: it is not in
+        ``restrict_update``, and no transition leads from it to itself. For
+        a ``restrict_update`` state, a transition leading from it back to it
+        is a move there only when it is its in-place transition
+        (`in_place_transitions`); one leading elsewhere too is a move
+        there. ``()`` for a state the policy does not define."""
         if state not in self.state_expressions:
             return ()
         targets = self.allowed_transitions.get(state, {})
-        names = tuple(dict.fromkeys(targets.values()))
+        in_place = self.in_place_transitions.get(state)
+        names = tuple(
+            dict.fromkeys(
+                name
+                for target, name in targets.items()
+                if not (
+                    target == state
+                    and state in self.restrict_update
+                    and name != in_place
+                )
+            )
+        )
         if state in self.restrict_update or state in targets:
             return names
         return (*names, SAME_STATE)
