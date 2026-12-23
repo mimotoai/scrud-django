@@ -93,8 +93,9 @@ def check_default_policy_conditions(app_configs, databases=None, **kwargs):
     which the JSON Schema of the policy's type, as stored on a migrated
     database of `databases` (`not_checked` skips the others), does not define
     (`schema_properties`; ``rbac_context`` is always allowed).
-    State conditions compile without type checking, so a misspelled
-    property passes ``scrud_django.E001`` and makes its state unreachable.
+    Conditions compile without type checking, so a misspelled property
+    passes ``scrud_django.E001`` and makes its state unreachable, or its
+    requirement never met.
     Nothing is reported for a type that is not registered there, whose
     schema is not stored (``schema_uri``) or may allow other properties, or
     for a default that is invalid (``scrud_django.E001`` reports it).
@@ -2221,10 +2222,10 @@ def check_domain_policy_properties(app_configs, databases=None, **kwargs):
     ``scrud_django.W005`` judges a settings default's, ``rbac_context`` always
     allowed; a requirement's by `missing_requirement_properties`): content of
     that type never meets the condition. A domain names the types whose
-    properties its states read, so this is a warning, never a refusal. Nothing
-    is said for a policy adopting nothing or a revision it lacks
-    (``scrud_django.E021``), a revision whose states do not compile
-    (``scrud_django.E005``), nor for a type whose schema is not stored or may
+    properties its states and requirements read, so this is a warning,
+    never a refusal. Nothing is said for a policy adopting nothing or a
+    revision it lacks (``scrud_django.E021``), a revision whose states or
+    requirements do not compile (``scrud_django.E005``), nor for a type whose schema is not stored or may
     allow other properties (`schema_properties`). Run on the database
     ``Resource`` is written to (``router.db_for_write``), if it is among
     `databases`, migrated and holds the tables (`not_checked`). A database

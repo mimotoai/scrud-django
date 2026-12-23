@@ -4149,9 +4149,14 @@ today; it should carry that message.
 `WorkflowPolicy.unmet_requirements` (`scrud_django/workflow.py`) logs its
 WARNING each time it is evaluated, and one write can evaluate a transition's
 requirements several times: once for each grant naming the flow, and again
-when a refusal asks the grants again (its `reasons`, a narrowing check's
-question in `core.workflow.authorize` and `authorize_without_policy`). The
-refusal is unaffected (`unmet` has one entry per flow); only the log repeats.
+when a refusal asks the grants again with the findings in force: the
+grants-only question of `core.workflow._findings_are_why` (asked when a
+narrow check is given) and `refusal_reasons` (a refusal's `reasons`). The
+narrow checks' own question no longer re-evaluates them
+(`authz._not_finding_flows`). On DRF, `IsAuthorized`, the view's narrow
+check, also asks the grants again inside `allowed_on`, with the findings in
+force. The refusal is unaffected (`unmet` has one entry per flow); only the
+log repeats.
 
 Test: a flow whose `submit` requires `complete`, two roles of one writer each
 with an `http.PUT` grant naming it, and a PUT submitting content without

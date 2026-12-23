@@ -263,11 +263,12 @@ where no type-bound policy applies, whose `policy` is `None`), and
 the same flows. A transition's `requires` (#73) is evaluated for a flow in
 `authz._flow_allows` only under `authz.finding_flows`, which the write check
 (`core/workflow.py`) sets and `core.moves` never does; a type-bound policy's
-is asked by `core.workflow.authorize`. In reverse, `roles_naming` and `contexts_using` (contexts a
-role naming a flow is assigned in, or `ALL_CONTEXTS`) feed the adoption of
-a flow's revision (`core.adoption`, `domain_types`), the delete refusal,
-and the checks `scrud_django.W022` (a flow's states read a property a
-domain type's schema lacks) and `W023` (a role's bad `policy`).
+is asked by `core.workflow.authorize`. In reverse, `roles_naming` and
+`contexts_using` (contexts a role naming a flow is assigned in, or
+`ALL_CONTEXTS`) feed the adoption of a flow's revision (`core.adoption`,
+`domain_types`), the delete refusal, and the checks `scrud_django.W022` (a
+flow's states or transition requirements read a property a domain type's
+schema lacks) and `W023` (a role's bad `policy`).
 
 The operation's facts that grant conditions read (#60) live in
 `scrud_django/core/facts.py` (read its docstring): scoped-rbac's

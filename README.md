@@ -2281,6 +2281,10 @@ context is looked up once per request.
 A 401 or 403 problem, and a workflow 400 other than
 `workflow-requirement-unmet` (which has its requirements' messages), carries
 `reasons`: the messages of the conditions that refused (a grant's `"message"`).
+The flows' `workflow-transition-invalid` (a write that is no valid transition
+under the flows that let the writer act, [Workflow flows shared through
+roles](#workflow-flows-shared-through-roles)) has none of those: its
+`reasons` name the flows tried.
 A 404, and a workflow refusal answered as a 404 to hide the item, never carry
 it, nor does a refusal of a requester who may not read the object; the UI lists
 the reasons in its notice and its refused form. A refusal with no messages
@@ -2870,8 +2874,8 @@ record no flow transition and fire no action keyed by one.
 
 A workflow answers two questions about a move. Who may take a transition is
 authorization: `scrud_workflow` grants, their `authorized_transitions` and
-`when`. What the content must meet for the move to be made, whoever makes it,
-is the transition's `requires`, a list of requirements:
+`when`. What the content must meet for the move to be made, by the writers
+the workflow governs, is the transition's `requires`, a list of requirements:
 
 ```json
 {
@@ -2891,7 +2895,8 @@ changing it strands no stored instance.
 
 - `if` (required) is a CEL condition, compiled and evaluated as a state
   condition is, over the content to be stored: each top-level property a
-  variable (`rbac_context` as stored), and nothing else. It cannot read
+  variable (`rbac_context` its whole value, as a state condition reads it),
+  and nothing else. It cannot read
   `requester`, `stored` or a grant's facts; what depends on who is writing
   belongs in a grant's `when`.
 - `message` (required, a non-empty string) is shown to the refused writer as
@@ -2901,8 +2906,11 @@ changing it strands no stored instance.
 - `requires` may be left out or empty, and is accepted wherever `transitions`
   is: a legacy policy, a revision (a flow's too) and a settings default. A
   value that is not a list, an entry that is not an object with these keys
-  alone, a repeated `name` or an `if` that does not compile is refused (400,
-  `workflow-policy-invalid`; a settings default is `scrud_django.E001`).
+  alone, a repeated `name`, an `if` that does not compile, and an `if` calling
+  a function the workflow's CEL environment lacks (it has CEL's standard
+  functions and macros, `has()` among them, and no registered one such as
+  `changed`) are refused (400, `workflow-policy-invalid`; a settings default
+  is `scrud_django.E001`, a stored policy or revision `scrud_django.E005`).
 
 A requirement is met only when its `if` is `true`. One that cannot be decided
 (an evaluation error, such as a property the content lacks, or a result that
@@ -2920,7 +2928,7 @@ excepted; a flow's bind the writers who write through a grant naming it (see
 which also says how a refusal is answered). The writer is authorized first: one
 who is not is never told of a requirement. Adopting a revision checks no
 requirement against stored instances, and asking what a user may do
-([below](#what-a-user-may-do-now-and-my-work)) evaluates none, having no
+([above](#what-a-user-may-do-now-and-my-work)) evaluates none, having no
 content to ask it of.
 
 #### Policy revisions and adoption
@@ -3351,10 +3359,14 @@ write, the answer is the first of these that fits:
    `transition` bound to that candidate. The candidates are the flow's
    transitions from the stored content's state, `__SAME_STATE__` among them
    unless the state is in `restrict_update` or a named transition leads from
-   it to itself; for a create, or a move into the context, `__INITIALIZE__`
-   alone. `["*"]` lists them all, and the `when` is asked once for each
-   candidate listed. Stored content in no state of the flow, or in several,
-   has no candidates.
+   it to itself (from a `restrict_update` state, a transition leading back to
+   it is a candidate only when it is the state's in-place one); for a create,
+   or a move into the context, `__INITIALIZE__` alone. `["*"]` lists them
+   all, and the `when` is asked for each candidate listed, in turn, until one
+   holds (an evaluation error is not holding). Stored content in no state of
+   the flow, or in several, has no candidates (content in several is logged
+   at WARNING on the `scrud_django.workflow` logger, naming the flow, its
+   revision and the stored resource).
 3. **403**, as for any writer no grant authorizes, with the grants' messages.
    A writer who is not authorized learns nothing of a flow's requirements.
 
@@ -3416,9 +3428,12 @@ API, to a writer who may read the flow:
   `scrud_django.exceptions.WorkflowRequirementUnmetError` (not a subclass of
   `WorkflowTransitionError`).
 
-The `workflow-transition-invalid` of item 2 names no states: its `reasons`
-name the flows, "... saw no valid transition.", to a writer who may read
-them.
+The `workflow-transition-invalid` of item 2 names no policy or states of its
+own: its `reasons` name the flows, "... saw no valid transition.", to a
+writer who may read them; where the content is in several states of a flow,
+its reason names them, "... saw no valid transition: the content meets the
+conditions of more than one of its states ('awaiting_approval',
+'flagged').".
 
 A 403's `reasons`, and a type-bound policy's refusal of a writer it does not
 authorize, name the flows tried, "The workflow

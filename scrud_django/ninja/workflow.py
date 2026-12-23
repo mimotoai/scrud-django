@@ -1381,8 +1381,8 @@ class ModelWorkflow:
         untranslated, for the route to answer in its own shapes: an RBAC
         refusal is ``scoped_rbac.access.AccessDenied`` (``ObjectNotFound``
         for a row the user may not read or that is gone, ``ReservedContext``
-        for a reserved one, the ``access.AccessError`` family), a workflow
-        requirement unmet
+        for a reserved one, the ``access.AccessError`` family), an unmet
+        transition requirement
         ``scrud_django.exceptions.WorkflowRequirementUnmetError`` (#73), any
         other workflow refusal
         ``scrud_django.exceptions.WorkflowTransitionError`` (or a subclass,

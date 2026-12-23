@@ -63,7 +63,10 @@ _flow_transitions = ContextVar("scrud_django_flow_transitions", default=None)
 # What the write check finds of the writer's flows in the context it asks
 # about (`FlowFindings`), while it asks (`finding_flows`): a
 # ``scrud_workflow`` grant naming a ``policy`` evaluates its flow's
-# transition requirements over its content and records what refused it.
+# transition requirements over its content and records what refused it,
+# and records the flows under which the write is no valid transition
+# though the grant lets the writer act from the prior state
+# (`_find_invalid`), the prior's state under each flow cached there.
 # ``None`` anywhere else, and inside any `checking_flows` block that sets no
 # findings of its own (may-act's): no requirement is evaluated there.
 _flow_findings = ContextVar("scrud_django_flow_findings", default=None)
@@ -319,10 +322,14 @@ def finding_flows(findings: FlowFindings):
     """While the block runs, a ``scrud_workflow`` grant naming a ``policy``
     whose flow authorizes the write's transition also asks that
     transition's requirements of ``findings.content``, and records in
-    `findings` the flows whose requirements refused it (`_flow_allows`).
-    Only the write check sets it, inside its `checking_flows` block (which
-    clears it): asking what a user may do never evaluates requirements.
-    Reset when the block ends, however it ends."""
+    `findings` the flows whose requirements refused it (`_flow_allows`);
+    one naming a flow under which the write is no valid transition records
+    the flow when it lets the writer act from the prior state
+    (`_find_invalid`), the prior's state under the flow cached in
+    ``findings.priors``. Only the write check sets it, inside its
+    `checking_flows` block (which clears it): asking what a user may do
+    never evaluates requirements. Reset when the block ends, however it
+    ends."""
     token = _flow_findings.set(findings)
     try:
         yield

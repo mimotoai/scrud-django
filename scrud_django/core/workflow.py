@@ -60,12 +60,14 @@ content to be stored meets that transition's requirements under the flow
 it). When nothing allows the write and such a flow was found, the refusal
 is a 400 `WorkflowRequirementUnmetError` (`requirement_unmet_error`) naming
 each such flow's unmet requirements, not the 403 of a writer no grant
-authorizes; an entry names the flow only for a writer who may read it
-(`flow_unmet_entry`). Else, when the write is no valid transition under a
-flow whose grant lets the writer act from the prior state (it lists a
-transition from that state, or ``__INITIALIZE__`` entering, whose ``when``
-holds: `authz._find_invalid`), the refusal is a 400
-`WorkflowTransitionError` naming those flows, not the 403.
+authorizes; an entry names the flow only for a writer who may read it and,
+for an update, the stored resource (`flow_unmet_entry`); its messages
+always. Else, when the write is no valid transition under a flow whose
+grant lets the writer act from the prior state (it lists a transition from
+that state, or ``__INITIALIZE__`` entering, whose ``when`` holds:
+`authz._find_invalid`), the refusal is a 400 `WorkflowTransitionError`
+naming those flows, not the 403. Neither 400 is given when a narrow check
+refuses the write (`_findings_are_why`): the refusal is then as before.
 
 Where a type-bound policy applies, its own transition's requirements bind
 every writer but a superuser, whichever grant authorized the transition: an
@@ -484,9 +486,10 @@ def workflow_check(
     Raises ``TypeError`` for a `write` that is neither (a delete runs no
     workflow check: follow-up ``delete-no-workflow-check``),
     `WorkflowTransitionError` (or a subclass) for a transition that is
-    invalid or not authorized, `NoWorkflowPolicyDenied` in a context
-    without a policy, and `WorkflowRequestRequired` without a request where
-    a policy applies."""
+    invalid or not authorized, `WorkflowRequirementUnmetError` (400) for
+    an authorized one whose requirements the content does not meet (#73),
+    `NoWorkflowPolicyDenied` in a context without a policy, and
+    `WorkflowRequestRequired` without a request where a policy applies."""
     _consume_workflow_mark(request)
     if isinstance(write, Create):
         prior = None
@@ -998,13 +1001,15 @@ def authorize(
     that authorized their transition but whose requirements are unmet, it
     is that 400 too, one entry per such flow, by URN (`flow_unmet_entry`),
     then the type-bound policy's when its own are unmet; not when a
-    `narrow` check refuses the write, whether the policy allowed it (the
-    findings are not why) or not (a writer a narrow check refuses is not
-    authorized, and learns nothing of the requirements; the narrow checks
-    are asked alone for the transition, `_findings_are_why`): the refusal
-    is then as before. ``findings.invalid`` is not read:
-    a write that is no valid transition under the type-bound policy was
-    refused before it is authorized."""
+    `narrow` check refuses the write, whether the grants allowed it (a
+    narrow check refused, so the findings are not why) or not (a writer a
+    narrow check refuses is not authorized, and learns nothing of the
+    requirements; the narrow checks are asked alone for the transition,
+    `_findings_are_why`): the refusal is then as before.
+    ``findings.invalid`` is not read: where a type-bound policy applies, a
+    writer it does not authorize already gets its 400, whose reasons name
+    the flows tried, and a write invalid under the type-bound policy itself
+    was refused before any writer is authorized."""
     transition = transition_data.transition
 
     def own_unmet():
@@ -1088,17 +1093,15 @@ def authorize_without_policy(
     `findings` holds flows under which the write is no valid transition
     though a grant lets the writer act from the prior state
     (``findings.invalid``), it is a `WorkflowTransitionError` (400) whose
-    reasons name those flows, by URN (`flows_tried_reasons`), or, for an
-    update whose stored resource the writer may not read (`readable`), a
-    `HiddenWorkflowTransitionError`. Neither when a `narrow` check refuses
-    the write, whether the policy allowed it (the flows' findings are not
-    why) or not (a writer a narrow check refuses is not authorized, and
-    learns nothing of the flows; the narrow checks are asked alone,
-    `_findings_are_why`: at transition level, as before #73, when
-    requirements are unmet; as the write's request check asks them, where
-    every ``scrud_workflow`` grant allows, when the write is only no valid
-    transition, which no transition-level grant could allow): the refusal
-    is then as before."""
+    reasons name those flows, by URN (`flows_tried_reasons`, naming the
+    states of content in several), or, for an update whose stored resource
+    the writer may not read (`readable`), a
+    `HiddenWorkflowTransitionError`. Neither is given when a `narrow` check
+    refuses the write (`_findings_are_why`): the refusal is then as before.
+    The narrow checks are asked alone, for the transition when
+    requirements are unmet (ruling R11), and as the write's request check
+    asks them when the write is only no valid transition (no
+    transition-level grant could allow it there)."""
     if allowed(request, type_iri, rbac_context, None, data, narrow):
         return
     if (
@@ -1171,13 +1174,13 @@ def _findings_are_why(
 ) -> bool:
     """Whether the flows' findings (#73: unmet requirements, no valid
     transition) are why `allowed` refused the write for `transition`, so
-    that its 400 may tell them: with no `narrow` check, always (the policy
-    refused); else only when the policy alone refused (it allowed and a
-    narrow check refused: the findings are not why, ruling R5) and every
-    narrow check allows (`_narrow_allows`, with `transition_check`): a
-    writer a narrow check refuses is not authorized, and authorization
-    comes first, so they learn nothing of a flow's requirements or states.
-    Otherwise the refusal is as it was before."""
+    that its 400 may tell them: with no `narrow` check, always (the grants
+    refused); else only when the grants alone refused and every narrow
+    check allows (`_narrow_allows`, with `transition_check`). When the
+    grants allowed, a narrow check refused, so the findings are not why
+    (ruling R5); a writer a narrow check refuses is not authorized, and
+    authorization comes first, so they learn nothing of a flow's
+    requirements or states. Otherwise the refusal is as it was before."""
     if not narrow:
         return True
     if allowed(request, type_iri, rbac_context, transition, data):

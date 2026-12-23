@@ -39,7 +39,6 @@ and gives every stored `WorkflowPolicy` a generated URN, and, where the
 outbox app is installed, `scrud_django_outbox.0004_outboxevent_flow_transitions`
 adds `OutboxEvent.flow_transitions`. See the README, "Workflow flows shared
 through roles", and "Breaking changes" for `ContextDecision.policy`.
-
 Before running it:
 
 * it gives every stored `WorkflowPolicy` a new `etag` and `modified_at`
@@ -57,12 +56,14 @@ Transition requirements (#73): a transition may carry `requires`, a list of
 conditions, each with a message, that the content of the move must meet. A
 write that does not is a 400 `workflow-requirement-unmet` giving the
 messages. Additive, with no migration: a policy without `requires` requires
-nothing. One behaviour changes, under a flow a grant names: a writer who may
-act from the prior state and proposes content in no state of the flow, or no
-transition of it, gets a 400 `workflow-transition-invalid` where the answer
-was a 403. See the README, "Transition requirements" and "Workflow flows
-shared through roles", and "Breaking changes" for a stored transition that
-already has a `requires` key.
+nothing. One behaviour changes, under a flow a grant names, where no
+type-bound policy applies in the context, no other grant allows the write and
+no narrowing check refuses it: a writer who may act from the prior state and
+proposes content in no state of the flow (or in several), or no transition of
+it, gets a 400 `workflow-transition-invalid` where the answer was a 403. See
+the README, "Transition requirements" and "Workflow flows shared through
+roles", and "Breaking changes" for that change and for a stored transition
+that already has a `requires` key.
 
 ### Added
 
@@ -70,7 +71,9 @@ already has a `requires` key.
   objects with `if` (a CEL condition over the content to be stored, as a
   state condition is), `message` (a non-empty string) and, optionally, `name`
   (unique within the transition), in type-bound policies, revisions, flows and
-  settings defaults. A type-bound policy's bind every writer but a superuser;
+  settings defaults; an `if` calling a function the workflow's CEL
+  environment lacks (such as `changed`) is refused. A type-bound policy's
+  bind every writer but a superuser;
   a flow's bind those writing through a grant naming it, not a plain-grant
   writer. An undecidable one is unmet and logged. They are asked after
   authorization, and never by `may_act` or `my-work`. The new problem,
@@ -216,9 +219,22 @@ already has a `requires` key.
 
 ### Breaking changes
 
+* **A write no valid transition under a flow is a 400 for whoever may act**
+  (#73). Under a flow a grant names, where no type-bound policy applies in
+  the context, no other grant allows the write and no narrowing check (DRF's
+  `IsAuthorized`, a type's `TypeOptions.checks`) refuses it, a writer who may
+  act from the prior state under the flow (a grant naming it lists a
+  transition from that state, or `__INITIALIZE__` for a create or a move
+  in, whose `when` holds) and proposes content in no state of it, in
+  several, or no transition of it, gets a 400 `workflow-transition-invalid`
+  whose `reasons` name those flows (or the hidden form of it, for an update
+  of a resource they may not read), where the answer was a 403. A client
+  telling a refusal by its status sees the change; anyone else still gets
+  the 403.
 * **A `requires` key on a transition is now read** (#73). It was ignored: a
   stored policy, revision or settings default whose transition already has a
-  `requires` key that is not a valid list of requirements now fails to
+  `requires` key that is not a valid list of requirements (or whose `if`
+  calls a function the workflow's CEL environment lacks) now fails to
   compile (the writes it decides fail with a 500; `manage.py check --database
   <alias>` reports a stored one, `scrud_django.E005`, a default
   `scrud_django.E001`). Fix or remove that key. A revision cannot be changed:

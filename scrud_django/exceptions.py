@@ -475,7 +475,8 @@ class UnmetRequirements:
 
 class WorkflowRequirementUnmetError(ScrudException):
     """A move whose requirements the write's content does not meet (#73): 400,
-    with the unmet requirements' messages as ``detail``. The body adds
+    with the unmet requirements' messages, joined with a space, as
+    ``detail``. The body adds
     ``unmet``, one entry per workflow (`UnmetRequirements.data`), in the order
     given."""
 
