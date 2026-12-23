@@ -89,11 +89,10 @@ def check_default_policy_conditions(app_configs, databases=None, **kwargs):
     """A database check (``manage.py check --database default``, and
     ``migrate``): a Warning (``scrud_django.W005``) for each state condition
     and transition requirement of a settings default workflow policy that
-    reads a top-level property
-    (`scrud_django.workflow.undeclared_properties`) which the JSON Schema of
-    the policy's type, as stored on a migrated database of `databases`
-    (`not_checked` skips the others), does not define (`schema_properties`;
-    ``rbac_context`` is always allowed).
+    reads a top-level property (`scrud_django.workflow.undeclared_properties`)
+    which the JSON Schema of the policy's type, as stored on a migrated
+    database of `databases` (`not_checked` skips the others), does not define
+    (`schema_properties`; ``rbac_context`` is always allowed).
     State conditions compile without type checking, so a misspelled
     property passes ``scrud_django.E001`` and makes its state unreachable.
     Nothing is reported for a type that is not registered there, whose
@@ -2215,20 +2214,21 @@ def check_domain_policy_properties(app_configs, databases=None, **kwargs):
     """A database check (``manage.py check --database <alias>``, and
     ``migrate``): a Warning (``scrud_django.W022``) for each state condition
     and transition requirement of the adopted revision of a stored domain-form
-    ``WorkflowPolicy`` (#70) that reads a top-level property which the JSON Schema of a type in the
-    policy's domain now (``scrud_django.core.adoption.domain_types``) does
-    not define (`scrud_django.core.adoption.missing_properties`; as
-    ``scrud_django.W005`` judges a settings default's, ``rbac_context``
-    always allowed; a requirement's by `missing_requirement_properties`):
-    content of that type never meets the condition. A
-    domain names the types whose properties its states read, so this is a
-    warning, never a refusal. Nothing is said for a policy adopting nothing
-    or a revision it lacks (``scrud_django.E021``), a revision whose states
-    do not compile (``scrud_django.E005``), nor for a type whose schema is
-    not stored or may allow other properties (`schema_properties`). Run on
-    the database ``Resource`` is written to (``router.db_for_write``), if
-    it is among `databases`, migrated and holds the tables (`not_checked`).
-    A database error is reported (`could_not_run`, ``scrud_django.W007``)."""
+    ``WorkflowPolicy`` (#70) that reads a top-level property which the JSON
+    Schema of a type in the policy's domain now
+    (``scrud_django.core.adoption.domain_types``) does not define
+    (`scrud_django.core.adoption.missing_properties`; as
+    ``scrud_django.W005`` judges a settings default's, ``rbac_context`` always
+    allowed; a requirement's by `missing_requirement_properties`): content of
+    that type never meets the condition. A domain names the types whose
+    properties its states read, so this is a warning, never a refusal. Nothing
+    is said for a policy adopting nothing or a revision it lacks
+    (``scrud_django.E021``), a revision whose states do not compile
+    (``scrud_django.E005``), nor for a type whose schema is not stored or may
+    allow other properties (`schema_properties`). Run on the database
+    ``Resource`` is written to (``router.db_for_write``), if it is among
+    `databases`, migrated and holds the tables (`not_checked`). A database
+    error is reported (`could_not_run`, ``scrud_django.W007``)."""
     from collections.abc import Mapping
 
     from django.db import router

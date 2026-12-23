@@ -585,11 +585,13 @@ class ModelWorkflow:
            `Create`, or an `Update` from ``state(stored)``, of
            ``state(<a copy of the stored row, or a new model instance, with
            values set>)``:
-           a ``WorkflowTransitionError`` (or a subclass) when it is invalid
-           or not authorized, hidden (``HiddenWorkflowTransitionError``) for a
-           requester who may not read the stored row (``http.GET`` on the
-           IRI in its contexts, ``scoped_rbac.access.may_read``, the object
-           check a GET of it gets);
+           a ``WorkflowRequirementUnmetError`` when a transition's
+           requirements are unmet (#73), a ``WorkflowTransitionError`` (or a
+           subclass) when it is invalid or not authorized, hidden
+           (``HiddenWorkflowTransitionError``) for a requester who may not
+           read the stored row (``http.GET`` on the IRI in its contexts,
+           ``scoped_rbac.access.may_read``, the object check a GET of it
+           gets);
         2. a create never updates a stored row (a save of an instance whose
            primary key is stored updates that row, which would skip the PUT
            object check, the readability check and the transition from its
@@ -1380,9 +1382,12 @@ class ModelWorkflow:
         refusal is ``scoped_rbac.access.AccessDenied`` (``ObjectNotFound``
         for a row the user may not read or that is gone, ``ReservedContext``
         for a reserved one, the ``access.AccessError`` family), a workflow
-        refusal ``scrud_django.exceptions.WorkflowTransitionError`` (or a
-        subclass, ``HiddenWorkflowTransitionError`` for a requester who may
-        not read the policy or the row), a create naming a key the
+        requirement unmet
+        ``scrud_django.exceptions.WorkflowRequirementUnmetError`` (#73), any
+        other workflow refusal
+        ``scrud_django.exceptions.WorkflowTransitionError`` (or a subclass,
+        ``HiddenWorkflowTransitionError`` for a requester who may not read
+        the policy or the row), a create naming a key the
         database assigns, a key value its field cannot take, or the
         natural key of a stored row, and an update naming a key of the row
         with another value than the stored one (``None`` included) or one

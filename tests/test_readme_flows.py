@@ -3,7 +3,8 @@ written: its two flows ("Simple" and "Review & approve") and their first
 revisions are stored, drafted and adopted through the API as shown (each
 revision's ``policy`` replaced by its flow's key), and its two roles
 (Checklist admin, with ``["*"]``, and Filler) are assigned in two
-organizations' contexts. The writes then go as the README says."""
+organizations' contexts. The writes then go as the README says, and the section's
+`workflow-requirement-unmet` body is what a reader of the flow is answered."""
 
 import json
 import re
@@ -17,7 +18,11 @@ from scrud_django import families as public
 from scrud_django.core.moves import Answer, Move, may_act_on
 from scrud_django.core.signals import scrud_post_save
 from scrud_django.models import Resource
-from scrud_django.workflow import WORKFLOW_POLICY_REVISION_SLUG
+from scrud_django.workflow import (
+    WORKFLOW_POLICY_REVISION_SLUG,
+    WORKFLOW_POLICY_REVISION_TYPE_URI,
+    WORKFLOW_POLICY_TYPE_URI,
+)
 
 from .fixtures import isolate_code_families, store_defined_type, user_with
 from .front_ends import api_url
@@ -31,6 +36,13 @@ SIMPLE = "urn:scrud:workflow:checklists:simple"
 REVIEW = "urn:scrud:workflow:checklists:review-and-approve"
 STRANDED = "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
 INVALID = "http://api.openteams.com/http-problem/workflow-transition-invalid"
+
+
+def _problem():
+    """The section's `workflow-requirement-unmet` body."""
+    readme = (ROOT / "README.md").read_text()
+    start = readme.index("\nA `workflow-requirement-unmet` problem, the same from")
+    return json.loads(re.search(r"```json\n(.*?)```", readme[start:], re.S)[1])
 
 
 def _example():
@@ -149,14 +161,38 @@ def test_the_readme_flows_example_runs(front_end, checklists, decisions):
 
     # Acme's filler creates a release checklist and submits it.
     response, checklist = create(
-        front_end, checklists[RELEASE], filler, rbac_context="acme", step="filling"
+        front_end,
+        checklists[RELEASE],
+        filler,
+        rbac_context="acme",
+        step="filling",
+        complete=False,
     )
     assert response.status_code == 201, response.content
     moves = may_act_on(filler_user, checklist)
     assert Move("submit", "filling", "awaiting_approval", Answer.YES, REVIEW) in (
         moves.exits
     )
+    # Incomplete, the submit is refused for its requirement (#73). The filler
+    # may not read the flow, so the entry names only the requirements.
+    problem = _problem()
+    (entry,) = problem["unmet"]
     response = put(front_end, filler, checklist, step="awaiting_approval")
+    assert response.status_code == 400, response.content
+    assert response.json() == dict(
+        problem, unmet=[{"requirements": entry["requirements"]}]
+    )
+    # A filler who may read the flow and its revision is answered as shown.
+    flow_reader = {
+        "http.GET": [WORKFLOW_POLICY_TYPE_URI, WORKFLOW_POLICY_REVISION_TYPE_URI]
+    }
+    reader = logged_in(user_with((filler_role, "acme"), (flow_reader, "checklists")))
+    response = put(front_end, reader, checklist, step="awaiting_approval")
+    assert response.status_code == 400, response.content
+    assert response.json() == problem
+    response = put(
+        front_end, filler, checklist, step="awaiting_approval", complete=True
+    )
     assert response.status_code == 200, response.content
     (flow,) = decisions[-1].get("acme").flows
     assert (flow.urn, flow.revision, flow.transition.transition) == (

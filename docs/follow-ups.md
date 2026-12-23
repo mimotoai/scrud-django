@@ -4128,6 +4128,36 @@ Test (of a tightened rule): POST a policy with
 `"urn": "urn:scrud:workflow:someone-else:simple"` from an app not owning
 `someone-else`; it is accepted (201) today.
 
+<a id="move-exits-requirements"></a>
+## move-exits-requirements: a move's exits do not say what its transition requires
+
+`may_act`, `may_act_on`, `actionable` and `my-work/mine/` answer from the
+stored content and the user's grants, and evaluate no transition requirement
+(#73), which reads the content the move would propose. So a form offering a
+`submit` cannot show what the move needs until a write is refused for it. Each
+exit could carry its transition's requirement messages (and names), under the
+rule that shows the policy to the asker.
+
+Test (of the wanted behaviour): a flow whose `submit` requires `complete` with
+"Answer every required item before submitting."; `GET my-work/mine/` for an
+assignee of an incomplete instance. The `submit` exit names no requirement
+today; it should carry that message.
+
+<a id="requirement-warning-repeats"></a>
+## requirement-warning-repeats: one write can log an undecidable requirement's warning more than once
+
+`WorkflowPolicy.unmet_requirements` (`scrud_django/workflow.py`) logs its
+WARNING each time it is evaluated, and one write can evaluate a transition's
+requirements several times: once for each grant naming the flow, and again
+when a refusal asks the grants again (its `reasons`, a narrowing check's
+question in `core.workflow.authorize` and `authorize_without_policy`). The
+refusal is unaffected (`unmet` has one entry per flow); only the log repeats.
+
+Test: a flow whose `submit` requires `complete`, two roles of one writer each
+with an `http.PUT` grant naming it, and a PUT submitting content without
+`complete`, capturing `scrud_django.workflow` with `caplog`. There should be
+one "cannot be decided" record; count them.
+
 # Decided
 
 <a id="action-run-per-flow-source"></a>

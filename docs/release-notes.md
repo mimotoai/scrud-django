@@ -39,6 +39,7 @@ and gives every stored `WorkflowPolicy` a generated URN, and, where the
 outbox app is installed, `scrud_django_outbox.0004_outboxevent_flow_transitions`
 adds `OutboxEvent.flow_transitions`. See the README, "Workflow flows shared
 through roles", and "Breaking changes" for `ContextDecision.policy`.
+
 Before running it:
 
 * it gives every stored `WorkflowPolicy` a new `etag` and `modified_at`
@@ -52,8 +53,32 @@ Before running it:
   on MySQL and MariaDB the `ADD COLUMN ... UNIQUE` may rebuild the table.
   On a large resource table, plan a maintenance window.
 
+Transition requirements (#73): a transition may carry `requires`, a list of
+conditions, each with a message, that the content of the move must meet. A
+write that does not is a 400 `workflow-requirement-unmet` giving the
+messages. Additive, with no migration: a policy without `requires` requires
+nothing. One behaviour changes, under a flow a grant names: a writer who may
+act from the prior state and proposes content in no state of the flow, or no
+transition of it, gets a 400 `workflow-transition-invalid` where the answer
+was a 403. See the README, "Transition requirements" and "Workflow flows
+shared through roles", and "Breaking changes" for a stored transition that
+already has a `requires` key.
+
 ### Added
 
+* **Transition requirements** (#73). `requires` on a transition: a list of
+  objects with `if` (a CEL condition over the content to be stored, as a
+  state condition is), `message` (a non-empty string) and, optionally, `name`
+  (unique within the transition), in type-bound policies, revisions, flows and
+  settings defaults. A type-bound policy's bind every writer but a superuser;
+  a flow's bind those writing through a grant naming it, not a plain-grant
+  writer. An undecidable one is unmet and logged. They are asked after
+  authorization, and never by `may_act` or `my-work`. The new problem,
+  `workflow-requirement-unmet`
+  (`scrud_django.exceptions.WorkflowRequirementUnmetError`, not a
+  `WorkflowTransitionError` subclass), lists them in `unmet`. `W005`, `W022`
+  and the adoption warning also report a requirement reading a property the
+  schema lacks.
 * **Revisioned workflow policies.** A `WorkflowPolicy` without
   `initial_states`, `states` and `transitions` is in the revisioned form: a
   `name`, its states in immutable `WorkflowPolicyRevision` resources (a new
@@ -191,6 +216,13 @@ Before running it:
 
 ### Breaking changes
 
+* **A `requires` key on a transition is now read** (#73). It was ignored: a
+  stored policy, revision or settings default whose transition already has a
+  `requires` key that is not a valid list of requirements now fails to
+  compile (the writes it decides fail with a 500; `manage.py check --database
+  <alias>` reports a stored one, `scrud_django.E005`, a default
+  `scrud_django.E001`). Fix or remove that key. A revision cannot be changed:
+  draft a corrected one and adopt it.
 * **A DRF view overriding `serialized_policy_save`** (of
   `scrud_django.drf.mixins.ResourceViewMixin`) is now called with the
   keyword argument `prior=` (the content the write replaces), and for
