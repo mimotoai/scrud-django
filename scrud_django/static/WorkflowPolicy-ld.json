@@ -39,7 +39,12 @@
         "@id": "openteams:TransitionTo"
       },
       "requires": {
-        "@id": "openteams:TransitionRequires"
+        "@id": "openteams:TransitionRequires",
+        "@context": {
+          "name": {
+            "@id": "openteams:RequirementName"
+          }
+        }
       },
       "if": {
         "@id": "openteams:RequirementCondition"

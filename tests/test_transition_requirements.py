@@ -151,6 +151,7 @@ def assert_refused(response):
 @pytest.mark.django_db
 def test_policy_write_refuses_malformed_requires(front_end):
     client = admin()
+    assert_refused(post_policy(client, front_end, policy_body({})))
     malformed = [{"if": "checked == true"}]
     assert_refused(post_policy(client, front_end, policy_body(malformed)))
 

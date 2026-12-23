@@ -69,7 +69,6 @@
         "from": { "$ref": "#/definitions/TransitionNodeDefinition" },
         "to": { "$ref": "#/definitions/TransitionNodeDefinition" },
         "requires": {
-          "type": "array",
           "description": "What the content of the move must meet, whoever makes it: a list of objects with if (a CEL condition), message (a non-empty string) and, optionally, name (unique within the transition)."
         }
       }
