@@ -27,6 +27,7 @@ from scoped_rbac.policy import Permission
 
 from scrud_django.core.decisions import WorkflowDecision
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
+from scrud_django.workflow import INITIALIZE
 
 if TYPE_CHECKING:
     from scrud_django.core.flows import Flow
@@ -240,20 +241,27 @@ class FlowFindings:
     """What the write check finds of the writer's flows in one context
     (#73), while it asks the grants there (`finding_flows`):
 
+    - `permission` and `context`: the write's question (`allowed`'s
+      ``Permission``, its action and type IRI, and the context asked), the
+      one question whose grants record findings: one asked inside it (a
+      narrow check or a hook asking ``allowed`` of another type, or of
+      another context) records nothing;
     - `content`: the content to be stored, which a flow's transition
       requirements read;
     - `entering`: whether the write enters the context (it has no prior
       state there);
     - `priors`: flow pk -> the stored content's state under the flow
-      (``None``: none, or entering);
+      (``None``: entering, or the content is in no state or several);
     - `unmet`: flow pk -> ``(Flow, transition name, unmet requirements)``
       for each flow whose grant authorized the write's transition but whose
       requirements `content` does not meet, one entry per flow however
       many grants name it or evaluations ask it;
     - `invalid`: flow pk -> ``Flow`` for each flow under which the write is
       no valid transition though a grant lets the writer act from the prior
-      state."""
+      state (`_flow_allows`), one entry per flow likewise."""
 
+    permission: Permission
+    context: str | None
     content: Mapping
     entering: bool = False
     priors: Mapping[int, str | None] = field(default_factory=dict)
@@ -652,7 +660,14 @@ def _flow_allows(reference, transitions, when, resource) -> bool | None:
     one is unmet the grant allows nothing, and the flow is recorded in
     ``findings.unmet`` (replacing an earlier record of it, so that a flow
     named by several grants, or asked again, has one entry). A reserved
-    transition (``__SAME_STATE__``, ``__INITIALIZE__``) has none."""
+    transition (``__SAME_STATE__``, ``__INITIALIZE__``) has none. Where the
+    write is no valid transition under one of the writer's flows, the grant
+    allows nothing, and the flow is recorded in ``findings.invalid`` when
+    the grant lets the writer act from the prior state (`_find_invalid`).
+    Findings are recorded only while the write's own question is asked
+    (``findings.permission`` in ``findings.context``): a question asked
+    inside it, of another type or context (a narrow check's, a hook's),
+    is answered as without findings."""
     # Imported here: core.flows imports this module.
     from scrud_django.core.flows import flow_for_reference
 
@@ -663,14 +678,23 @@ def _flow_allows(reference, transitions, when, resource) -> bool | None:
     flow = flow_for_reference(question[0], reference)
     if flow is None:
         return False
+    findings = _flow_findings.get()
+    if findings is not None and (findings.permission, findings.context) != (
+        question[1],
+        question[2],
+    ):
+        # A question asked inside the write's (of another type, or
+        # context): its grants record nothing for the write.
+        findings = None
     name = flows.get(flow.pk)
     if name is None:
+        if findings is not None and flow.pk in flows:
+            _find_invalid(flow, transitions, when, resource, findings)
         return False
     if "*" not in transitions and name not in transitions:
         return False
     with _asking_flow(flow, name):
         decided = _when_decides(when, resource)
-    findings = _flow_findings.get()
     if decided is not True or findings is None:
         return decided
     unmet = flow.policy.unmet_requirements(name, findings.content)
@@ -678,6 +702,32 @@ def _flow_allows(reference, transitions, when, resource) -> bool | None:
         findings.unmet[flow.pk] = (flow, name, unmet)
         return False
     return True
+
+
+def _find_invalid(flow, transitions, when, resource, findings: FlowFindings) -> None:
+    """Record `flow` in ``findings.invalid`` when the grant (its
+    `transitions` and `when`) lets the writer act from the prior state
+    under it, the write being no valid transition there (#73): its
+    candidates are ``__INITIALIZE__`` for a write entering the context,
+    else the flow's transitions from the stored content's state there
+    (``WorkflowPolicy.transitions_from``; none when it is in no state, or
+    several); ``"*"`` lists them all, else those the grant lists; and
+    `when` holds for one of them, asked with the facts under the flow and
+    that candidate as ``transition`` (`_asking_flow`), each in turn until
+    one does. An evaluation error is not holding: the next candidate is
+    asked."""
+    if findings.entering:
+        candidates = (INITIALIZE,)
+    else:
+        prior = findings.priors.get(flow.pk)
+        candidates = () if prior is None else flow.policy.transitions_from(prior)
+    if "*" not in transitions:
+        candidates = tuple(c for c in candidates if c in transitions)
+    for candidate in candidates:
+        with _asking_flow(flow, candidate):
+            if _when_decides(when, resource) is True:
+                findings.invalid[flow.pk] = flow
+                return
 
 
 # The compiled ``when`` expressions, by text: ``text -> (environment,

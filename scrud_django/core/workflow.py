@@ -61,12 +61,17 @@ it). When nothing allows the write and such a flow was found, the refusal
 is a 400 `WorkflowRequirementUnmetError` (`requirement_unmet_error`) naming
 each such flow's unmet requirements, not the 403 of a writer no grant
 authorizes; an entry names the flow only for a writer who may read it
-(`flow_unmet_entry`).
+(`flow_unmet_entry`). Else, when the write is no valid transition under a
+flow whose grant lets the writer act from the prior state (it lists a
+transition from that state, or ``__INITIALIZE__`` entering, whose ``when``
+holds: `authz._find_invalid`), the refusal is a 400
+`WorkflowTransitionError` naming those flows, not the 403.
 """
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from django.core.exceptions import ImproperlyConfigured
 from scoped_rbac import access
@@ -585,7 +590,13 @@ def workflow_check(
     # the content to be stored (#73), recording the flows that refused it.
     for c, policy in policies:
         if policy is None and (c in contexts_after or flows_in(c).pairs):
-            findings = FlowFindings(content=proposed, entering=flows_in(c).entering)
+            findings = FlowFindings(
+                permission=Permission(access.action_iri_for(request.method), type_iri),
+                context=c,
+                content=proposed,
+                entering=flows_in(c).entering,
+                priors=flows_in(c).priors,
+            )
             with checking_flows(flows_in(c).names()), finding_flows(findings):
                 authorize_without_policy(
                     request,
@@ -639,11 +650,15 @@ def workflow_check(
 class _FlowsIn:
     """The writer's flows (#70) in one context of a write: each
     ``(Flow, TransitionData or None)``, the write's transition under it
-    (``None``: no valid transition there), and whether the write is
-    `entering` the context."""
+    (``None``: no valid transition there), whether the write is
+    `entering` the context, and `priors`: flow pk -> the stored content's
+    one state under the flow (``None``: entering, or the content is in no
+    state of it or several), from which a writer may act though the write
+    is no valid transition (#73, `authz.FlowFindings`)."""
 
     pairs: tuple = ()
     entering: bool = False
+    priors: Mapping[int, str | None] = field(default_factory=dict)
 
     def names(self) -> dict[int, str | None]:
         """Policy pk -> the transition's name (`authz.checking_flows`)."""
@@ -691,10 +706,12 @@ def _flows_by_context(
         entering = is_entering(c, prior=prior, contexts_before=contexts_before)
         leaving = c in contexts_before and c not in contexts_after
         pairs = []
+        priors = {}
         for grant_set in found.get(c, ()):
+            flow = grant_set.flow
             try:
                 data = context_transition(
-                    grant_set.flow.policy,
+                    flow.policy,
                     prior,
                     proposed,
                     entering=entering,
@@ -702,9 +719,22 @@ def _flows_by_context(
                 )
             except WORKFLOW_ERRORS:
                 data = None
-            pairs.append((grant_set.flow, data))
-        by_context[c] = _FlowsIn(tuple(pairs), entering)
+            pairs.append((flow, data))
+            priors[flow.pk] = None if entering else _prior_state(flow.policy, prior)
+        by_context[c] = _FlowsIn(tuple(pairs), entering, MappingProxyType(priors))
     return by_context
+
+
+def _prior_state(policy: WorkflowPolicy, prior) -> str | None:
+    """The state the stored content `prior` is in under `policy`
+    (``WorkflowPolicy.state``), or ``None``: none, several (a workflow
+    error), or no stored content."""
+    if prior is None:
+        return None
+    try:
+        return policy.state(prior)
+    except WORKFLOW_ERRORS:
+        return None
 
 
 def _transition_or_override(policy, prior, proposed, *, entering, leaving, superuser):
@@ -915,25 +945,57 @@ def authorize_without_policy(
     Refused while `findings` holds flows that authorized the transition but
     whose requirements are unmet, it is a `WorkflowRequirementUnmetError`
     (400) instead, one entry per such flow, by URN (`flow_unmet_entry`,
-    with the update's `prior` and `readable`): unless the policy allowed the
-    write and a `narrow` check refused it, when the requirements are not
+    with the update's `prior` and `readable`). Else, refused while
+    `findings` holds flows under which the write is no valid transition
+    though a grant lets the writer act from the prior state
+    (``findings.invalid``), it is a `WorkflowTransitionError` (400) whose
+    reasons name those flows, by URN (`flows_tried_reasons`), or, for an
+    update whose stored resource the writer may not read (`readable`), a
+    `HiddenWorkflowTransitionError`. Neither when the policy allowed the
+    write and a `narrow` check refused it: the flows' findings are not
     why."""
     if allowed(request, type_iri, rbac_context, None, data, narrow):
         return
     if (
         findings is not None
-        and findings.unmet
+        and (findings.unmet or findings.invalid)
         and not (narrow and allowed(request, type_iri, rbac_context, None, data))
     ):
-        raise requirement_unmet_error(
-            [
-                flow_unmet_entry(
-                    request, flow, transition, unmet, prior=prior, readable=readable
-                )
-                for flow, transition, unmet in sorted(
-                    findings.unmet.values(), key=lambda found: found[0].urn
-                )
-            ]
+        if findings.unmet:
+            raise requirement_unmet_error(
+                [
+                    flow_unmet_entry(
+                        request,
+                        flow,
+                        transition,
+                        unmet,
+                        prior=prior,
+                        readable=readable,
+                    )
+                    for flow, transition, unmet in sorted(
+                        findings.unmet.values(), key=lambda found: found[0].urn
+                    )
+                ]
+            )
+        if prior is not None and readable is not None and not readable():
+            raise HiddenWorkflowTransitionError()
+        raise WorkflowTransitionError(
+            None,
+            None,
+            None,
+            message=(
+                "The write is no valid transition under the workflow flows "
+                "that let the user act here."
+            ),
+            reasons=flows_tried_reasons(
+                request,
+                [
+                    (flow, None)
+                    for flow in sorted(
+                        findings.invalid.values(), key=lambda flow: flow.urn
+                    )
+                ],
+            ),
         )
     if not allowed(
         request,

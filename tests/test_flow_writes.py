@@ -194,6 +194,30 @@ def flows_in(decision, context):
     return () if entry is None else entry.flows
 
 
+# The message of the 400 of a write that is no valid transition under the
+# flows that let the writer act from the prior state (#73).
+NO_VALID_TRANSITION = (
+    "The write is no valid transition under the workflow flows that let the user "
+    "act here."
+)
+
+
+def assert_invalid(response, *reasons):
+    """`response` is the 400 of a write that is no valid transition under
+    flows that let the writer act from the prior state (#73), whose
+    `reasons` name those flows (none: the writer may not read them)."""
+    body = response.json()
+    assert body["type"] == WORKFLOW_ERROR, body
+    assert body["message"] == NO_VALID_TRANSITION, body
+    assert (body["policy"], body["prior_state"], body["proposed_state"]) == (
+        None,
+        None,
+        None,
+    ), body
+    assert body.get("reasons", []) == list(reasons), body
+    assert "unmet" not in body
+
+
 def assert_put(front_end, user, resource, status, **changes):
     before = step_of(resource)
     response = put(front_end, user, resource, **changes)
@@ -291,8 +315,11 @@ def test_two_flows_or(front_end, decisions):
     (flow,) = flows_in(decisions[-1], "acme")
     assert (flow.urn, flow.transition.transition) == (QUICK_URN, "close")
 
+    # In no state of either flow, from a state where the writer may act
+    # under each: the 400 (#73), naming no flow they may not read.
     resource = an_instance(front_end, "a", "acme")
-    assert_put(front_end, user, resource, 403, step="no state at all")
+    response = assert_put(front_end, user, resource, 400, step="no state at all")
+    assert_invalid(response)
     assert review.pk != quick.pk
 
     # A when reading the other flow's states allows nothing.
@@ -318,7 +345,10 @@ def test_star_transitions_with_policy(front_end):
     policy = a_flow(states=REVIEW_SUBMIT_ONLY)
     user = user_with((flow_grant(["*"]), "acme"))
     resource = an_instance(front_end, "a", "acme", step="awaiting_approval")
-    assert_put(front_end, user, resource, 403, step="approved")
+    # "approved" is no state of revision 1; "*" lets the writer act from
+    # "awaiting_approval" (__SAME_STATE__): the 400 (#73).
+    response = assert_put(front_end, user, resource, 400, step="approved")
+    assert_invalid(response)
 
     client = admin()
     response = draft(client, front_end, policy, 2, **REVIEW)
@@ -513,7 +543,10 @@ def test_flow_adopted_after_grant_written(front_end, decisions):
     response = put_policy(client, front_end, policy, adopted=2)
     assert response.status_code == 200, response.content
     resource = an_instance(front_end, "a", "acme")
-    assert_put(front_end, user, resource, 403, step="awaiting_approval")
+    # "awaiting_approval" is no state of revision 2, and the writer may
+    # submit from "filling": the 400 (#73).
+    response = assert_put(front_end, user, resource, 400, step="awaiting_approval")
+    assert_invalid(response)
     assert_put(front_end, user, resource, 200, step="approved")
     (flow,) = flows_in(decisions[-1], "acme")
     assert (flow.revision, flow.transition.proposed_state) == (2, "approved")
@@ -545,7 +578,18 @@ def test_refusal_names_flows_tried(front_end):
     assert tried(URN, 1, "submit") in reasons
     assert tried(QUICK_URN, 1, "park") in reasons
 
-    response = assert_put(front_end, user, resource, 403, step="no state at all")
+    # In no state of either flow: the writer may close from "open" under
+    # quick, so it is the 400 naming quick (#73) ...
+    response = assert_put(front_end, user, resource, 400, step="no state at all")
+    assert_invalid(response, tried_invalid(QUICK_URN, 1))
+    # ... and the 403 naming both flows for one who may act from the prior
+    # state under neither.
+    neither = user_with(
+        (flow_grant(["approve"]), "acme"),
+        (flow_grant(["__INITIALIZE__"], QUICK_URN), "acme"),
+        reads_flows,
+    )
+    response = assert_put(front_end, neither, resource, 403, step="no state at all")
     reasons = response.json()["reasons"]
     assert tried_invalid(URN, 1) in reasons
     assert tried_invalid(QUICK_URN, 1) in reasons

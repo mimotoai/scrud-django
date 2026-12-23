@@ -30,6 +30,7 @@ RELEASE = PREFIX + "release-checklist"
 SIMPLE = "urn:scrud:workflow:checklists:simple"
 REVIEW = "urn:scrud:workflow:checklists:review-and-approve"
 STRANDED = "https://api.openteams.com/http-problem/workflow-policy-revision-stranded"
+INVALID = "http://api.openteams.com/http-problem/workflow-transition-invalid"
 
 
 def _example():
@@ -164,12 +165,17 @@ def test_the_readme_flows_example_runs(front_end, checklists, decisions):
         "submit",
     )
 
-    # They cannot approve it, nor skip from filling to approved.
+    # They cannot approve it, nor skip from filling to approved: skipping is
+    # no transition of the flow, and they may act from filling (submit), so
+    # it is the 400 (#73).
     assert put(front_end, filler, checklist, step="approved").status_code == 403
     _, skipping = create(
         front_end, checklists[RELEASE], filler, rbac_context="acme", step="filling"
     )
-    assert put(front_end, filler, skipping, step="approved").status_code == 403
+    response = put(front_end, filler, skipping, step="approved")
+    assert response.status_code == 400, response.content
+    assert response.json()["type"] == INVALID, response.content
+    assert Resource.objects.get(pk=skipping.pk).content["step"] == "filling"
     # Acme's admin can approve it.
     response = put(front_end, acme_admin, checklist, step="approved")
     assert response.status_code == 200, response.content

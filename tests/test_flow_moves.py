@@ -33,6 +33,7 @@ from .test_flow_writes import (
     a_flow,
     a_type_bound_policy,
     an_instance,
+    assert_invalid,
     assert_put,
     flow_condition,
     flow_grant,
@@ -260,7 +261,10 @@ def test_two_flows_same_name_different_states(front_end):
         flow_move(*SUBMIT, Answer.DEPENDS),
         flow_move("submit", "filling", "approved", Answer.YES, FAST_URN),
     }
-    assert_put(front_end, fast_only, resource, 403, step="awaiting_approval")
+    # "awaiting_approval" is no state of fast, whose submit the writer may
+    # make from "filling": the 400 (#73); review's submit is not theirs.
+    response = assert_put(front_end, fast_only, resource, 400, step="awaiting_approval")
+    assert_invalid(response)
     assert_put(front_end, fast_only, resource, 200, step="approved")
 
 

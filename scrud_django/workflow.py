@@ -352,6 +352,22 @@ class WorkflowPolicy:
                 return TransitionData(proposed_state, prior_state, SAME_STATE)
         raise WorkflowTransitionError(self.reference, prior_state, proposed_state)
 
+    def transitions_from(self, state):
+        """The names of the transitions a write may make from `state` (#73):
+        each transition whose ``from`` includes it (an in-place one
+        included), in the order the policy lists them, then
+        ``__SAME_STATE__`` (`SAME_STATE`) when staying in `state` is that
+        transition (`determine_transition`): it is not in
+        ``restrict_update``, and no transition leads from it to itself.
+        ``()`` for a state the policy does not define."""
+        if state not in self.state_expressions:
+            return ()
+        targets = self.allowed_transitions.get(state, {})
+        names = tuple(dict.fromkeys(targets.values()))
+        if state in self.restrict_update or state in targets:
+            return names
+        return (*names, SAME_STATE)
+
     def determine_state(self, data, state_expressions):
         """The one state of `state_expressions` whose condition `data`
         meets, or ``None``. Every condition is evaluated: content that meets
