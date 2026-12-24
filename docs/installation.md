@@ -24,7 +24,7 @@ $ uv add "scrud-django[drf]"
 ```
 
 The `search` extra (haystack) is deprecated in 0.22.0 and will be removed in
-0.23.0 (see the README, "Search (deprecated)"). To use it until then, install
+0.24.0 (see the README, "Search (deprecated)"). To use it until then, install
 it:
 
 ```{sourceCode} console

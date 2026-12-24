@@ -23,7 +23,7 @@ uv add "scrud-django[drf]"
 files keep working.)
 
 The `search` extra (haystack) is deprecated in 0.22.0 and will be removed in
-0.23.0 (see [Search (deprecated)](#search-deprecated)). To use it until then,
+0.24.0 (see [Search (deprecated)](#search-deprecated)). To use it until then,
 install it:
 
 ```bash
@@ -2681,7 +2681,7 @@ UI page and is served on DRF alone.
 ### Search (deprecated)
 
 The haystack adapter (`scrud_django.search`, `scrud_django.search_indexes`,
-the `search` extra) is deprecated in 0.22.0 and will be removed in 0.23.0.
+the `search` extra) is deprecated in 0.22.0 and will be removed in 0.24.0.
 scrud never queries its index. The index is written after the commit, in the
 on-commit callback, and an index error is only logged, so it can drift from the
 database. With a file-locked store such as Whoosh the request waits on its lock
@@ -2718,7 +2718,7 @@ If you do not, stop using the adapter:
   resource on save, inside the write.
   A processor that subclasses `scrud_django.search.OnCommitSignalProcessor`
   is still scrud's adapter: no system check detects it, and it will fail to
-  import in 0.23.0. Base it on haystack's `BaseSignalProcessor` or
+  import in 0.24.0. Base it on haystack's `BaseSignalProcessor` or
   `RealtimeSignalProcessor`, or on a copy of the adapter.
 - If you keep haystack for your own models, add
   `"EXCLUDED_INDEXES": ["scrud_django.search_indexes.ResourceIndex"]` to each
@@ -2728,12 +2728,12 @@ If you do not, stop using the adapter:
   indexes: `update_index`, `rebuild_index`, a query, a signal processor
   handling a save.)
 - If nothing else uses haystack, remove `haystack` from `INSTALLED_APPS`,
-  `HAYSTACK_CONNECTIONS` and the `search` extra (once 0.23.0 drops the extra,
+  `HAYSTACK_CONNECTIONS` and the `search` extra (once 0.24.0 drops the extra,
   an `INSTALLED_APPS` naming haystack would fail at startup, unless
   django-haystack is installed some other way).
 
 If you do query the index, depend on django-haystack directly and copy the
-adapter into your project before 0.23.0. Following either check's message
+adapter into your project before 0.24.0. Following either check's message
 alone, by excluding `ResourceIndex` or removing the processor, silently stops
 resource search, so copy first:
 
@@ -2747,7 +2747,7 @@ resource search, so copy first:
   which then only calls `super().__init__()`, can go too.
 - Make its `.models` and `.utils` imports absolute (`scrud_django.models`,
   `scrud_django.utils`).
-- Until you upgrade to 0.23.0, add the `EXCLUDED_INDEXES` entry above to each
+- Until you upgrade to 0.24.0, add the `EXCLUDED_INDEXES` entry above to each
   `HAYSTACK_CONNECTIONS` entry, so that scrud's own `ResourceIndex` and yours
   do not both handle `Resource`. Without it, haystack raises
   `ImproperlyConfigured` ("has more than one 'SearchIndex" handling the model)
@@ -2758,7 +2758,7 @@ resource search, so copy first:
   migration is a save, and it can leave the database partly migrated. The
   entry also stops scrud's index warning and W021.
 
-Until 0.23.0, to keep using it: with the `search` extra, also add `haystack`
+Until 0.24.0, to keep using it: with the `search` extra, also add `haystack`
 to `INSTALLED_APPS` and configure a connection, for example:
 
 ```python

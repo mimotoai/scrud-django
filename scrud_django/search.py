@@ -1,11 +1,11 @@
 """haystack integration (the ``search`` extra). DEPRECATED in 0.22.0, removed
-in 0.23.0.
+in 0.24.0.
 
 The adapter writes to an outside index after the commit, and scrud never
 queries that index. Search returns as a database-backed SearchDocument
 (planned, scrud-django issue #67).
 
-To keep using it until 0.23.0, set
+To keep using it until 0.24.0, set
 ``HAYSTACK_SIGNAL_PROCESSOR = "scrud_django.search.OnCommitSignalProcessor"``.
 `OnCommitSignalProcessor` updates the search index when a write commits, so a
 write rolled back (a post-save 403, any error) leaves the index as it was.

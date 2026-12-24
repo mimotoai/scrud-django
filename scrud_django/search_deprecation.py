@@ -6,7 +6,7 @@ connection does not exclude the index) can name it without importing
 haystack, which an app without the ``search`` extra does not have.
 """
 
-REMOVED_IN = "0.23.0"
+REMOVED_IN = "0.24.0"
 
 PROCESSOR_PATH = "scrud_django.search.OnCommitSignalProcessor"
 INDEX_PATH = "scrud_django.search_indexes.ResourceIndex"
