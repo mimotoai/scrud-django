@@ -1720,7 +1720,10 @@ def legacy_posts(workflow):
     (400, code `workflow_transition_invalid`) or a subclass
     (`HiddenWorkflowTransitionError` for a requester who may not read the
     policy or the row, `WorkflowInvalidInitialStateError`,
-    `WorkflowInvalidStateError`);
+    `WorkflowInvalidStateError`), or, for a transition's unmet
+    [requirements](#transition-requirements),
+    `scrud_django.exceptions.WorkflowRequirementUnmetError` (400, code
+    `workflow_requirement_unmet`), which is not a subclass of it;
   * a create whose `values` names a key the database assigns, a key
     value its field cannot take, or the natural key of a stored row (a
     create never updates one; see `save_checked` in
@@ -2096,7 +2099,7 @@ installed by default; see below):
 | `stored` | The content before the operation, as it is in the context evaluated. `null` for a create, a move into the context, or a list's request check. Unknown in an item route's request check, which runs before the lookup (see the deferral below). |
 | `proposed` | What the operation writes, as it is in the context evaluated. `null` for a read, a list, a delete. |
 | `prior_states` | The names of the states `stored` is in under the context's workflow policy: a list, `[]` with no `stored` or no policy. Unknown where `stored` is. In the `when` of a grant naming a flow (`policy`), the states under that flow. |
-| `transition` | The transition the workflow check is authorizing; `null` outside it. In the `when` of a grant naming a flow, the write's transition under that flow. |
+| `transition` | The transition the workflow check is authorizing; `null` outside it. In the `when` of a grant naming a flow, the write's transition under that flow, or, deciding whether the writer [may act from the prior state](#workflow-flows-shared-through-roles), a candidate one. |
 
 These names are reserved: a fact wins over a content field of the same name,
 and a body cannot set one.
@@ -2121,22 +2124,22 @@ string) is an evaluation error, which does not allow.
 
 A `scrud_workflow` condition may take a `when`, a CEL expression: a listed
 transition is then allowed only when `when` is `true`. Without one, the grant
-means what it always meant. `when` reads the body's top-level fields and
-the configured `REQUEST_FIELDS` hook's fields over them (an application's own
+means what it always meant. `when` reads the body's top-level fields and the
+configured `REQUEST_FIELDS` hook's fields over them (an application's own
 fields when its hook extends scrud's), as a CEL condition does, and scrud's
-facts over those: the facts `when` reads are always scrud's, whatever the
-hook answers for them. It is compiled in scoped-rbac's configured
-environment. A hook that fails (it cannot be resolved, raises, or answers
-something other than a mapping) is logged at ERROR and the `when` does not
-allow. It is evaluated in the workflow check, where every fact is
-known; in a write's other checks (its request, object and post-save checks)
-the operator allows as without it, as the workflow check follows and decides.
-An evaluation error, or a result that is not a `bool`, refuses the
-transition (400, `workflow-transition-invalid`). A `when` that is not a
-string, or does not compile, makes the condition invalid: it refuses
-everywhere and is logged at ERROR once per value, as a malformed
-`authorized_transitions` is. A superuser's write is not asked.
-`__INITIALIZE__` and `__SAME_STATE__` are transitions like any other here.
+facts over those: the facts `when` reads are always scrud's, whatever the hook
+answers for them. It is compiled in scoped-rbac's configured environment. A
+hook that fails (it cannot be resolved, raises, or answers something other than
+a mapping) is logged at ERROR and the `when` does not allow. It is evaluated in
+the workflow check, where every fact is known; in a write's other checks (its
+request, object and post-save checks) the operator allows as without it, as the
+workflow check follows and decides. An evaluation error, or a result that is
+not a `bool`, refuses the transition (400, `workflow-transition-invalid`, under
+a type-bound policy; 403 where only flows apply). A `when` that is not a
+string, or does not compile, makes the condition invalid: it refuses everywhere
+and is logged at ERROR once per value, as a malformed `authorized_transitions`
+is. A superuser's write is not asked. `__INITIALIZE__` and `__SAME_STATE__` are
+transitions like any other here.
 
 For example, on a checklist type whose states hold `assignees` (a mapping of
 a state's name to the IRI of the user who acts there), a Participant role in
@@ -2275,13 +2278,19 @@ only for the conditions that read it: one grant reading it makes every check
 of that requester's requests compute it. Each type's workflow policy in a
 context is looked up once per request.
 
-A 401 or 403 problem, and a workflow 400, carries `reasons`: the messages of
-the conditions that refused (a grant's `"message"`). A 404, and a workflow
-refusal answered as a 404 to hide the item, never carry it, nor does a refusal
-of a requester who may not read the object; the UI lists the reasons in its
-notice and its refused form. A refusal with no messages answers as before. A
-settings-default policy needs the list form for a condition with a message:
-`{ctx: {action: [{type: {"condition": ..., "message": ...}}]}}`.
+A 401 or 403 problem, and a workflow 400 other than
+`workflow-requirement-unmet` (which has its requirements' messages), carries
+`reasons`: the messages of the conditions that refused (a grant's `"message"`).
+The flows' `workflow-transition-invalid` (a write that is no valid transition
+under the flows that let the writer act, [Workflow flows shared through
+roles](#workflow-flows-shared-through-roles)) has none of those: its
+`reasons` name the flows tried.
+A 404, and a workflow refusal answered as a 404 to hide the item, never carry
+it, nor does a refusal of a requester who may not read the object; the UI lists
+the reasons in its notice and its refused form. A refusal with no messages
+answers as before. A settings-default policy needs the list form for a
+condition with a message: `{ctx: {action: [{type: {"condition": ..., "message":
+...}}]}}`.
 
 Deferred work on all this is in
 [Follow-ups](docs/follow-ups.md) (`own-model-drf-request-check`,
@@ -2517,9 +2526,11 @@ once; `limit=` caps the rows examined.
 Each move is answered:
 
 * **yes**: the PUT making the move is allowed for every body whose content is
-  in exactly the target state and keeps its contexts. (A body that moves the
-  content into other contexts is checked in the new ones; a body matching
-  several states is refused by the policy itself, whatever the grants.)
+  in exactly the target state, keeps its contexts and meets the transition's
+  [requirements](#transition-requirements), which are not evaluated here (a
+  body failing them is refused). (A body that moves the content into other
+  contexts is checked in the new ones; a body matching several states is
+  refused by the policy itself, whatever the grants.)
 * **no**: the PUT is refused for every body.
 * **depends**: anything else. A condition that reads the unknown body (`proposed`,
   or a plain field of what the PUT would write), such as the Assigner's
@@ -2778,7 +2789,8 @@ contexts), the same in every context the write is checked in, not the context
 being checked. State conditions are compiled without type checking, so a
 misspelled property (`stauts == "done"`) is accepted, never present, and its
 state unreachable: `manage.py check --database default` warns
-(`scrud_django.W005`) where a default policy's condition reads a property its
+(`scrud_django.W005`) where a default policy's state condition or transition
+requirement ([below](#transition-requirements)) reads a property its
 type's JSON Schema does not define (`rbac_context` is always allowed); stored
 type-bound policies are not checked (a flow's adopted revision is, against
 each type in its domain: `scrud_django.W022`, see
@@ -2837,26 +2849,87 @@ so that it excludes the others (`status == "review" && !published`, not
 Superusers override the workflow policy where it would refuse their write
 (#31). A superuser here is an active one (`is_active` and `is_superuser`,
 `scrud_django.core.authz.is_workflow_superuser`). In each context the write
-concerns, including those it enters (a create, a move in) and those it
-leaves, a write the policy would refuse is allowed for them: content stored
-or proposed in no state or in several, a transition the policy lacks, a
-`restrict_update` state edited in place, a create or move in in no initial
-state. Their write is then the transition `__OVERRIDE__` there (see
-"Workflow actions"), and is logged. Where the policy allows a superuser's
-write, it is reported as its real transition (`submit`, `__SAME_STATE__`,
-`__INITIALIZE__`), not as an override, and nothing is logged. What still
-applies to them: the type's JSON Schema (a body that fails it is a 400), the
-RBAC checks (request, object and post-save; scoped-rbac allows superusers),
-and the type's own hook checks (`TypeOptions.checks`), which are asked about
-the transition `__OVERRIDE__` (`current_transition()` returns it), so a hook
-can refuse an override. scoped-rbac decides superusers by `is_superuser`
-alone, without `is_active`, while the workflow requires an active user
-(`docs/follow-ups.md`, `superuser-is-active`). A grant conditioned on
-`scrud_workflow` that names `__OVERRIDE__` gives anyone else nothing: only a
-superuser's write is ever an override. A superuser is also outside every
-workflow flow (see
-[Workflow flows shared through roles](#workflow-flows-shared-through-roles)):
-their writes record no flow transition and fire no action keyed by one.
+concerns, including those it enters (a create, a move in) and those it leaves,
+a write the policy would refuse is allowed for them: content stored or proposed
+in no state or in several, a transition the policy lacks, a `restrict_update`
+state edited in place, a create or move in in no initial state. Their write is
+then the transition `__OVERRIDE__` there (see "Workflow actions"), and is
+logged. A transition's requirements ([below](#transition-requirements)) are not
+asked of them. Where the policy allows a superuser's write, it is reported as
+its real transition (`submit`, `__SAME_STATE__`, `__INITIALIZE__`), not as an
+override, and nothing is logged. What still applies to them: the type's JSON
+Schema (a body that fails it is a 400), the RBAC checks (request, object and
+post-save; scoped-rbac allows superusers), and the type's own hook checks
+(`TypeOptions.checks`), which are asked about the transition `__OVERRIDE__`
+(`current_transition()` returns it), so a hook can refuse an override.
+scoped-rbac decides superusers by `is_superuser` alone, without `is_active`,
+while the workflow requires an active user (`docs/follow-ups.md`,
+`superuser-is-active`). A grant conditioned on `scrud_workflow` that names
+`__OVERRIDE__` gives anyone else nothing: only a superuser's write is ever an
+override. A superuser is also outside every workflow flow (see [Workflow flows
+shared through roles](#workflow-flows-shared-through-roles)): their writes
+record no flow transition and fire no action keyed by one.
+
+#### Transition requirements
+
+A workflow answers two questions about a move. Who may take a transition is
+authorization: `scrud_workflow` grants, their `authorized_transitions` and
+`when`. What the content must meet for the move to be made, by the writers
+the workflow governs, is the transition's `requires`, a list of requirements:
+
+```json
+{
+  "submit": {
+    "from": "filling",
+    "to": "awaiting_approval",
+    "requires": [
+      {"if": "complete", "message": "Answer every required item before submitting.", "name": "complete"}
+    ]
+  }
+}
+```
+
+(a `transitions` object). State conditions only say where content is; keep a
+rule about a move in `requires`, so that content breaking it is told why and
+changing it strands no stored instance.
+
+- `if` (required) is a CEL condition, compiled and evaluated as a state
+  condition is, over the content to be stored: each top-level property a
+  variable (`rbac_context` its whole value, as a state condition reads it),
+  and nothing else. It cannot read
+  `requester`, `stored` or a grant's facts; what depends on who is writing
+  belongs in a grant's `when`.
+- `message` (required, a non-empty string) is shown to the refused writer as
+  written.
+- `name` (optional, a string, unique within the transition) lets a client map
+  an unmet requirement to a field or a hint.
+- `requires` may be left out or empty, and is accepted wherever `transitions`
+  is: a legacy policy, a revision (a flow's too) and a settings default. A
+  value that is not a list, an entry that is not an object with these keys
+  alone, a repeated `name`, an `if` that does not compile, and an `if` calling
+  a function the workflow's CEL environment lacks (it has CEL's standard
+  functions and macros, `has()` among them, and no registered one such as
+  `changed`) are refused (400, `workflow-policy-invalid`; a settings default
+  is `scrud_django.E001`, a stored policy or revision `scrud_django.E005`).
+
+A requirement is met only when its `if` is `true`. One that cannot be decided
+(an evaluation error, such as a property the content lacks, or a result that
+is not a boolean) is unmet, and is logged at WARNING on the
+`scrud_django.workflow` logger, naming the policy, the transition and the
+requirement (its name, else its position in the list).
+
+Requirements apply to the transitions a policy names, never to
+`__INITIALIZE__`, `__SAME_STATE__` or `__OVERRIDE__`: a create, and an edit
+within a state with no named transition from it to itself, are governed as
+before by `initial_states`, `restrict_update` and grants. A type-bound policy's
+requirements bind every writer it validates, plain grants included, superusers
+excepted; a flow's bind the writers who write through a grant naming it (see
+[Workflow flows shared through roles](#workflow-flows-shared-through-roles),
+which also says how a refusal is answered). The writer is authorized first: one
+who is not is never told of a requirement. Adopting a revision checks no
+requirement against stored instances, and asking what a user may do
+([above](#what-a-user-may-do-now-and-my-work)) evaluates none, having no
+content to ask it of.
 
 #### Policy revisions and adoption
 
@@ -3209,7 +3282,10 @@ or mount (`/api/v1/workflow-policies/12/`; only the route's key is used):
   to a `resource_type`, one whose domain does not cover the grant's type,
   or one adopting nothing (until it adopts a revision), and when the write
   is no valid transition under the flow (content in no state of it, or in
-  several, or no transition of it between the two states).
+  several, or no transition of it between the two states). A transition it
+  lists must also meet the flow's
+  [requirements](#transition-requirements) for it, or the grant allows
+  nothing (see "How a refused write is answered" below).
 - Naming a flow needs only the right to write the role: the role's writer
   and the requester need not be able to read it. Role writes are
   scoped-rbac's, which cannot refuse a bad `policy`; `manage.py check
@@ -3234,8 +3310,9 @@ flow transition. In each context of a write:
    invalid under it (content in no state or several, a transition it lacks,
    a `restrict_update` edit) is refused, whatever grants or flows say.
 2. Each of the writer's flows there computes its own prior and proposed
-   states and transition. A write invalid under a flow is not refused for
-   it: that flow's grants allow nothing.
+   states and transition. A write invalid under a flow, or one that does not
+   meet the requirements of its transition there, is allowed nothing by that
+   flow's grants; another grant may still allow it.
 3. The write is allowed when any grant allows it (scoped-rbac's any-of): a
    plain grant (no workflow restriction), a `scrud_workflow` grant without
    `policy` (under step 1), or one naming a flow (under step 2). In a
@@ -3259,9 +3336,107 @@ grants to nobody who acts in a flow, so every change records its transition
 and fires its actions. Tooling to find roles whose plain grants bypass a
 flow is later work (`docs/follow-ups.md`, `flow-plain-grant-tooling`). Two
 grants naming different flows for one type both apply: a transition either
-allows is allowed (overlapping flows, #40).
+allows is allowed (overlapping flows, #40). A plain grant is bound by no
+flow's [requirements](#transition-requirements) either; a type-bound policy's
+still bind it.
 
-A refusal's `reasons` name the flows tried, "The workflow
+**How a refused write is answered.** Under a flow, each step is asked in this
+order: the states of the content, the transition between them, whether a
+grant authorizes it (`authorized_transitions`, then `when`), and then the
+transition's requirements. Requirements bind everyone who writes through a
+grant naming the flow, an application administrator with `["*"]` included; a
+writer whose plain grant allows the write, and a superuser, are not bound.
+Where no type-bound policy applies in the context and no grant allows the
+write, the answer is the first of these that fits:
+
+1. **400, `workflow-requirement-unmet`**: a flow grant authorized the
+   transition, and the content does not meet the flow's requirements for it.
+2. **400, `workflow-transition-invalid`**: the write is no valid transition
+   under a flow (content in no state of it or in several, or a move it lacks),
+   and the writer *may act from the prior state* under that flow. That is: a
+   grant naming the flow, for the write's method and type in that context,
+   lists a candidate transition and its `when`, if any, holds with
+   `transition` bound to that candidate. The candidates are the flow's
+   transitions from the stored content's state, `__SAME_STATE__` among them
+   unless the state is in `restrict_update` or a named transition leads from
+   it to itself (from a `restrict_update` state, a transition leading back to
+   it is a candidate only when it is the state's in-place one); for a create,
+   or a move into the context, `__INITIALIZE__` alone. `["*"]` lists them
+   all, and the `when` is asked for each candidate listed, in turn, until one
+   holds (an evaluation error is not holding). Stored content in no state of
+   the flow, or in several, has no candidates (content in several is logged
+   at WARNING on the `scrud_django.workflow` logger, naming the flow, its
+   revision and the stored resource).
+3. **403**, as for any writer no grant authorizes, with the grants' messages.
+   A writer who is not authorized learns nothing of a flow's requirements.
+
+So an assignee who proposes content the flow has no state for is told so, and
+a bystander is told only that the write is not theirs. A write another grant
+allows is not refused by any of this. A check of the view or type that
+narrows the grants (DRF's `IsAuthorized` permissions, a type's
+`TypeOptions.checks`) is asked before either 400 is given: a write it
+refuses is refused as that check's refusal always was, whether a grant
+allowed the write or none did, so a writer it refuses learns nothing of a
+flow's requirements or states.
+
+Where a type-bound policy applies, it answers first, as before: a write
+invalid under it is its 400, and a writer it does not authorize gets its 400
+("The user isn't authorized to perform this state transition on this
+resource."), except that a flow grant that authorized the move, refused by its
+flow's requirements, makes it a `workflow-requirement-unmet`. Its own
+requirements are checked once the write is authorized by any grant; when a
+flow grant was to authorize it, the unmet requirements of the flow and of the
+policy are all listed. A write in several contexts is decided first in the
+contexts where a type-bound policy applies (a write invalid under any
+type-bound policy is that refusal, before any writer is authorized), then in
+those where none does; the first context that refuses it gives the answer.
+
+A `workflow-requirement-unmet` problem, the same from the ninja and the DRF
+API, to a writer who may read the flow:
+
+```json
+{
+  "type": "https://api.openteams.com/http-problem/workflow-requirement-unmet",
+  "title": "The move's requirements are not met",
+  "status": 400,
+  "detail": "Answer every required item before submitting.",
+  "unmet": [
+    {
+      "policy": "urn:scrud:workflow:checklists:review-and-approve",
+      "revision": 1,
+      "transition": "submit",
+      "requirements": [
+        {"name": "complete", "message": "Answer every required item before submitting."}
+      ]
+    }
+  ]
+}
+```
+
+- `unmet` is always a list, with one entry per flow (by URN) whose
+  requirements refused the write, then one for the type-bound policy;
+  `requirements` lists those unmet in the order the transition lists them,
+  `name` left out of an unnamed one. `detail` joins their messages with a
+  space. The problem has no `reasons`.
+- `policy` is the flow's or policy's URN and `revision` its adopted
+  revision's number, `null` for a type-bound policy without one (a settings
+  default has neither).
+- The messages are always shown. `policy`, `revision` and `transition` are
+  left out (the keys absent) for a writer who may not GET the policy and its
+  revision, or, for an update, the stored resource.
+- It is its own problem type, and in Python its own exception,
+  `scrud_django.exceptions.WorkflowRequirementUnmetError` (not a subclass of
+  `WorkflowTransitionError`).
+
+The `workflow-transition-invalid` of item 2 names no policy or states of its
+own: its `reasons` name the flows, "... saw no valid transition.", to a
+writer who may read them; where the content is in several states of a flow,
+its reason names them, "... saw no valid transition: the content meets the
+conditions of more than one of its states ('awaiting_approval',
+'flagged').".
+
+A 403's `reasons`, and a type-bound policy's refusal of a writer it does not
+authorize, name the flows tried, "The workflow
 urn:scrud:workflow:checklists:review-and-approve (revision 2) saw the
 transition 'approve'." (or "saw no valid transition"), each only for a
 writer who may GET both the flow and its adopted revision; to anyone else it
@@ -3282,7 +3457,9 @@ revision, `transition`, a `TransitionData`, and `entered`, the states
 entered) for each of the writer's flows in that context under which the
 write is a valid transition, by URN, whichever grant allowed it (a writer
 holding a plain grant beside a flow grant still records the flow's
-transition). A context where no type-bound policy applies now has a
+transition, even when that flow's requirements are unmet: the plain grant
+is bound by none, the transition is made, and actions on it run). A context
+where no type-bound policy applies now has a
 decision when the writer's flows record one there:
 `ContextDecision.flows_only` is true, and its `policy`, `transition` and
 `error` are `None`. A `scrud_post_save` receiver or `on_save` action that
@@ -3320,17 +3497,18 @@ in the run's context still names the flow is not asked. With
 `only_if_may_act`, a recipient counts only with an exit of the run's own
 flow (`Move.policy`, below), a type-bound run's only with a type-bound one.
 
-**Moves and my work** answer through the same flows as the write: the
-user's flows in each context add their states and moves after the
-type-bound ones, each `Move` naming its flow in `policy` (its URN; `None`
-for a move under the type-bound policy or a settings default), since two
-flows may each offer a `submit` to states of their own; `my-work/mine/`
-exits carry it too (`"policy": ...`), and an instance is listed when any of
-the user's flows offers it a move. Where no type-bound policy applies, a
-user whose grants name no flow there has no states and no in-place answer
-(`None`), while one whose grants name a flow gets the in-place answer even
-for content in none of the flow's states (no transition under the flow, so
-their other grants decide it: a plain grant answers yes).
+**Moves and my work** answer through the same flows as the write: the user's
+flows in each context add their states and moves after the type-bound ones,
+each `Move` naming its flow in `policy` (its URN; `None` for a move under the
+type-bound policy or a settings default), since two flows may each offer a
+`submit` to states of their own; `my-work/mine/` exits carry it too (`"policy":
+...`), and an instance is listed when any of the user's flows offers it a move.
+Neither evaluates a transition's requirements, which depend on the content the
+move would propose: a move offered may still be refused for them. Where no
+type-bound policy applies, a user whose grants name no flow there has no states
+and no in-place answer (`None`), while one whose grants name a flow gets the
+in-place answer even for content in none of the flow's states (no transition
+under the flow, so their other grants decide it: a plain grant answers yes).
 
 **Adopting** a revision of a flow (a PUT changing `adopted`) runs the
 stranded-instance check over:
@@ -3386,20 +3564,22 @@ races are the type-bound adoption's (`adoption-create-race`).
 flow with revisions is refused as any revisioned policy is.
 
 **The property warning.** A domain declares the types whose properties the
-flow's states read. `manage.py check --database default` warns
-(`scrud_django.W022`) for each state condition of a flow's adopted revision
-that reads a top-level property the JSON Schema of a type in its domain does
-not define (judged as `W005` judges a settings default's: `rbac_context`
-always allowed, nothing said for a schema that may allow other properties),
-naming the flow, the state, the type and the property; an adoption, and a
-PUT changing the domain of a flow adopting a revision, log the same at
-WARNING on the `scrud_django.workflow` logger. It is never a refusal: such
-content is in none of those states. `scrud_django.W018` (an action policy
-that never fires) is not said for a context where a role assigned there (or
-in `"*"`), or a settings default, names a flow covering the type. That is as
-loose as an adoption's scope: the role's grant naming the flow may be on
-another type, so a policy whose rules no grant there can trigger may go
-unreported (follow-up `flow-adoption-scope`).
+flow's states and requirements read. `manage.py check --database default` warns
+(`scrud_django.W022`) for each state condition and transition requirement of a
+flow's adopted revision that reads a top-level property the JSON Schema of a
+type in its domain does not define (judged as `W005` judges a settings
+default's: `rbac_context` always allowed, nothing said for a schema that may
+allow other properties), naming the flow, the state or requirement, the type
+and the property;
+an adoption, and a PUT changing the domain of a flow adopting a revision, log
+the same at WARNING on the `scrud_django.workflow` logger. It is never a
+refusal: such content is in none of those states, and meets no such
+requirement. `scrud_django.W018` (an action policy that never fires) is not
+said for a context where a role assigned there (or in `"*"`), or a settings
+default, names a flow covering the type. That is as loose as an adoption's
+scope: the role's grant naming the flow may be on another type, so a policy
+whose rules no grant there can trigger may go unreported (follow-up
+`flow-adoption-scope`).
 
 **Administering a shared flow.** Creating, adopting and deleting a flow
 need `http.POST`, `http.PUT` and `http.DELETE` on `WorkflowPolicy`, and
@@ -3463,7 +3643,13 @@ whose revision 1 is
     "approved": "step == \"approved\""
   },
   "transitions": {
-    "submit": {"from": "filling", "to": "awaiting_approval"},
+    "submit": {
+      "from": "filling",
+      "to": "awaiting_approval",
+      "requires": [
+        {"if": "complete", "message": "Answer every required item before submitting.", "name": "complete"}
+      ]
+    },
     "send_back": {"from": "awaiting_approval", "to": "filling"},
     "approve": {"from": "awaiting_approval", "to": "approved"}
   }
@@ -3506,23 +3692,26 @@ submit it:
 }
 ```
 
-Two organizations, `acme` and `globex`, each assign the Checklist admin
-role to their administrator and the Filler role to their fillers, in their
-own context. Acme's filler creates a release checklist in `acme`
-(`"step": "filling"`) and submits it (`"step": "awaiting_approval"`): the
-write's decision records `submit` under Review & approve, revision 1, and
-their moves offered `submit` (its `Move.policy` the flow's URN). They
-cannot approve it (403), nor skip from `filling` to `approved` (no
-transition of the flow, so their grant allows nothing); Acme's admin can
-approve it. Globex's admin may make every move on Globex's checklists and
-to-do lists, and none on Acme's (their role is assigned in `globex`
-only). A third organization whose roles name no
-flow is not governed by either: its writers' plain grants decide alone.
-When the app adopts revision 2 of Review & approve, every release checklist
-in `acme` and `globex` must be in exactly one state of it; that one
-adoption changes the flow for both organizations. Each flow's domain names
-only the type it governs: a domain of the whole family would make Review &
-approve's adoption check the to-do lists too (see "Adopting" above).
+Two organizations, `acme` and `globex`, each assign the Checklist admin role to
+their administrator and the Filler role to their fillers, in their own context.
+Acme's filler creates a release checklist in `acme` (`"step": "filling"`,
+`"complete": false`). Submitting it (`"step": "awaiting_approval"`) as it is is
+a 400, `workflow-requirement-unmet`, with "Answer every required item before
+submitting." (the Filler may not read the flow, so their `unmet` entry has
+`requirements` alone); once `complete` is `true` the same submit is made: the
+write's decision records `submit` under Review & approve, revision 1, and their
+moves offered `submit` (its `Move.policy` the flow's URN). They cannot approve
+it (403), nor skip from `filling` to `approved` (400,
+`workflow-transition-invalid`: no transition of the flow, and they may act from
+`filling`); Acme's admin can approve it. Globex's admin may make every move on
+Globex's checklists and to-do lists, and none on Acme's (their role is assigned
+in `globex` only). A third organization whose roles name no flow is not
+governed by either: its writers' plain grants decide alone. When the app adopts
+revision 2 of Review & approve, every release checklist in `acme` and `globex`
+must be in exactly one state of it; that one adoption changes the flow for both
+organizations. Each flow's domain names only the type it governs: a domain of
+the whole family would make Review & approve's adoption check the to-do lists
+too (see "Adopting" above).
 
 ### Workflow actions
 

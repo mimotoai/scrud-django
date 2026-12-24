@@ -4128,6 +4128,59 @@ Test (of a tightened rule): POST a policy with
 `"urn": "urn:scrud:workflow:someone-else:simple"` from an app not owning
 `someone-else`; it is accepted (201) today.
 
+<a id="move-exits-requirements"></a>
+## move-exits-requirements: a move's exits do not say what its transition requires
+
+`may_act`, `may_act_on`, `actionable` and `my-work/mine/` answer from the
+stored content and the user's grants, and evaluate no transition requirement
+(#73), which reads the content the move would propose. So a form offering a
+`submit` cannot show what the move needs until a write is refused for it. Each
+exit could carry its transition's requirement messages (and names), under the
+rule that shows the policy to the asker.
+
+Test (of the wanted behaviour): a flow whose `submit` requires `complete` with
+"Answer every required item before submitting."; `GET my-work/mine/` for an
+assignee of an incomplete instance. The `submit` exit names no requirement
+today; it should carry that message.
+
+<a id="requirement-warning-repeats"></a>
+## requirement-warning-repeats: one write can log an undecidable requirement's warning more than once
+
+`WorkflowPolicy.unmet_requirements` (`scrud_django/workflow.py`) logs its
+WARNING each time it is evaluated, and one write can evaluate a transition's
+requirements several times: once for each grant naming the flow, and again
+when a refusal asks the grants again with the findings in force: the
+grants-only question of `core.workflow._findings_are_why` (asked when a
+narrow check is given) and `refusal_reasons` (a refusal's `reasons`). The
+narrow checks' own question no longer re-evaluates them
+(`authz._not_finding_flows`). On DRF, `IsAuthorized`, the view's narrow
+check, also asks the grants again inside `allowed_on`, with the findings in
+force. The refusal is unaffected (`unmet` has one entry per flow); only the
+log repeats.
+
+Test: a flow whose `submit` requires `complete`, two roles of one writer each
+with an `http.PUT` grant naming it, and a PUT submitting content without
+`complete`, capturing `scrud_django.workflow` with `caplog`. There should be
+one "cannot be decided" record; count them.
+
+<a id="state-unknown-functions"></a>
+## state-unknown-functions: a state condition calling an unknown function is accepted
+
+A workflow state condition is compiled without type checking
+(`WorkflowPolicy.compile_expression`, `scrud_django/workflow.py`), so one
+calling a function the workflow's CEL environment lacks (`changed(s)`, or a
+misspelled `x.startswith('a')`) compiles, fails to evaluate on every content
+and is no match: no content is ever in that state. `W005` and `W022` report
+undeclared properties, not functions. A transition's requirements are
+refused for this when the policy is written (`unknown_functions`, #73);
+states were left as they are, as refusing them now could refuse a stored
+policy that loads today (`scrud_django.E005`).
+
+Test: POST a legacy `WorkflowPolicy` whose state `"open"` is
+`changed(step)`. It is stored (201) today; it should be refused (400
+`workflow-policy-invalid`) naming `changed`, or at least warned of by a
+system check.
+
 # Decided
 
 <a id="action-run-per-flow-source"></a>

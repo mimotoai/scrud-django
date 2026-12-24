@@ -332,6 +332,32 @@ def test_a_condition_reading_a_property_the_schema_lacks_is_a_warning():
 
 
 @pytest.mark.django_db
+def test_a_requirement_reading_a_property_the_schema_lacks_is_a_warning():
+    from scrud_django.checks import check_default_policy_conditions
+
+    reverse("todos-list")
+    transitions = dict(todo_policy()["transitions"])
+    transitions["finish"] = dict(
+        transitions["finish"],
+        requires=[{"name": "checked", "if": "chekced == true", "message": "Check."}],
+    )
+    policy = dict(todo_policy(), transitions=transitions)
+    with override_settings(
+        SCRUD_WORKFLOW={"DEFAULT_WORKFLOW_POLICIES": {TODO: policy}}
+    ):
+        assert check_default_workflow_policies(None) == []
+        found = check_default_policy_conditions(None, databases=["default"])
+
+    assert [(m.id, m.obj) for m in found] == [("scrud_django.W005", TODO)]
+    assert found[0].msg == (
+        "The condition of requirement 'checked' of transition 'finish' of the "
+        f"default workflow policy for {TODO!r} reads 'chekced', which the JSON "
+        f"Schema of {TODO!r} does not define: content that lacks it never meets "
+        "the condition."
+    )
+
+
+@pytest.mark.django_db
 def test_a_condition_may_read_rbac_context(monkeypatch):
     # Every resource may have one, whether its schema defines it or not.
     from scrud_django import checks as scrud_checks

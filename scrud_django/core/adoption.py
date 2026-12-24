@@ -42,8 +42,9 @@ of its own to scan: its adoption checks the types in its domain now
 it are assigned in, or every context holding such an instance when a
 settings default or a role assigned in ``"*"`` names it), each instance
 named with its ``type`` and ``context`` (`_check_domain_adoption`). It
-also logs the properties its states read that a domain type's schema
-lacks (`missing_properties`, ``scrud_django.W022``)."""
+also logs the properties its states and transition requirements read that
+a domain type's schema lacks (`missing_properties`,
+`missing_requirement_properties`, ``scrud_django.W022``)."""
 
 import logging
 from collections.abc import Iterator, Mapping
@@ -76,6 +77,7 @@ from scrud_django.workflow import (
     domain_entries,
     is_domain_form,
     is_revisioned,
+    requirement_conditions,
     state_fields_of,
     undeclared_properties,
 )
@@ -270,8 +272,9 @@ def _check_domain_adoption(saved: Resource, prior, using: str, *, request) -> No
     and counted as a type-bound adoption's are, each named once, with its
     ``type`` and the first ``context`` it was found stranded in. Then, an
     adoption or a write changing the domain of a policy adopting a revision
-    logs each property a state condition of it reads that a domain type's
-    schema lacks (`missing_properties`, ``scrud_django.W022``)."""
+    logs each property a state condition or transition requirement of it
+    reads that a domain type's schema lacks (`missing_properties`,
+    `missing_requirement_properties`, ``scrud_django.W022``)."""
     content = saved.content
     number = content.get("adopted")
     adopting_now = adopts(prior, content)
@@ -316,16 +319,20 @@ def _check_domain_adoption(saved: Resource, prior, using: str, *, request) -> No
                     stranded,
                 ),
             )
-    for type_uri, state, name in missing_properties(policy.policy, types, using):
+    missing = [
+        (type_uri, f"state {state!r}", name)
+        for type_uri, state, name in missing_properties(policy.policy, types, using)
+    ] + missing_requirement_properties(policy.policy, types, using)
+    for type_uri, where, name in missing:
         logger.warning(
             "Revision %s of workflow policy %s (WorkflowPolicy pk %s): the "
-            "condition of state %r reads %r, which the JSON Schema of %s, a "
+            "condition of %s reads %r, which the JSON Schema of %s, a "
             "type in its domain, does not define: content of that type never "
             "meets it (scrud_django.W022).",
             number,
             urn,
             saved.pk,
-            state,
+            where,
             name,
             type_uri,
         )
@@ -390,6 +397,33 @@ def missing_properties(
     (``initial_states``, then ``states``). A type whose schema is not
     stored there, or may allow other properties
     (``scrud_django.checks.schema_properties``), is not judged."""
+    conditions = [
+        (state, condition)
+        for key in ("initial_states", "states")
+        if isinstance(states.get(key), Mapping)
+        for state, condition in states[key].items()
+        if isinstance(condition, str)
+    ]
+    return _undeclared(conditions, types, using)
+
+
+def missing_requirement_properties(
+    states: Mapping, types: list[str], using: str
+) -> list[tuple[str, str, str]]:
+    """``(type IRI, where, property)`` for each property a transition
+    requirement of `states` reads that a type's schema lacks, `where` naming
+    the requirement (``scrud_django.workflow.requirement_conditions``), by
+    the rules of `missing_properties`: types in order, then
+    requirements."""
+    return _undeclared(requirement_conditions(states), types, using)
+
+
+def _undeclared(
+    conditions: list[tuple[str, str]], types: list[str], using: str
+) -> list[tuple[str, str, str]]:
+    """``(type IRI, label, property)`` for each property a condition of the
+    ``(label, condition)`` pairs `conditions` reads that the schema of a type
+    of `types` on `using` lacks (`missing_properties`)."""
     from scrud_django.checks import schema_properties
 
     schemas: dict[str, object] = {}
@@ -400,22 +434,15 @@ def missing_properties(
         .values_list("type_uri", "schema__content")
     ):
         schemas.setdefault(type_uri, schema)
-    conditions = [
-        (state, condition)
-        for key in ("initial_states", "states")
-        if isinstance(states.get(key), Mapping)
-        for state, condition in states[key].items()
-        if isinstance(condition, str)
-    ]
     found = []
     for type_uri in types:
         properties = schema_properties(schemas.get(type_uri))
         if properties is None:
             continue
         properties.add("rbac_context")
-        for state, condition in conditions:
+        for label, condition in conditions:
             for name in undeclared_properties(condition, properties):
-                found.append((type_uri, state, name))
+                found.append((type_uri, label, name))
     return found
 
 

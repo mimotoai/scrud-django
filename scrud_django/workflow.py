@@ -171,6 +171,65 @@ class TransitionData:
                 refuse(name, "proposed_state", "must not be None")
 
 
+# The keys of an entry of a transition's ``requires``, all strings.
+REQUIREMENT_KEYS = ("if", "message", "name")
+
+
+@dataclass(frozen=True, kw_only=True)
+class TransitionRequirement:
+    """One entry of a transition's ``requires``: the content of the move must
+    meet `condition` (its CEL ``if``), else the writer is told `message`.
+    `position` is its 1-based place in the list."""
+
+    condition: str
+    message: str
+    name: str | None = None
+    position: int
+
+    def data(self):
+        """What an error gives of the requirement: ``name``, if it has one,
+        and ``message``."""
+        name = {} if self.name is None else {"name": self.name}
+        return name | {"message": self.message}
+
+
+def _is_requirement(entry) -> bool:
+    """Whether `entry` has the shape of an entry of a transition's
+    ``requires``: an object with ``if``, a non-empty ``message`` and,
+    optionally, ``name``, all strings, and no other key."""
+    return (
+        isinstance(entry, Mapping)
+        and "if" in entry
+        and "message" in entry
+        and set(entry) <= set(REQUIREMENT_KEYS)
+        and all(isinstance(value, str) for value in entry.values())
+        and bool(entry["message"])
+    )
+
+
+def requirement_conditions(content: Mapping) -> list[tuple[str, str]]:
+    """``(where, condition)`` for each requirement ``if`` of the transitions
+    of `content` (a policy's or a revision's state fields), in order,
+    `where` naming it: ``requirement 'checked' of transition 'submit'``, or,
+    unnamed, its 1-based position in place of the name. Parts that are not
+    in the shape `WorkflowPolicy` accepts are skipped, never refused."""
+    transitions = content.get("transitions")
+    if not isinstance(transitions, Mapping):
+        return []
+    found = []
+    for transition, fields in transitions.items():
+        requires = fields.get("requires") if isinstance(fields, Mapping) else None
+        if not isinstance(requires, list):
+            continue
+        for position, entry in enumerate(requires, start=1):
+            if not _is_requirement(entry):
+                continue
+            label = repr(entry["name"]) if "name" in entry else position
+            where = f"requirement {label} of transition {transition!r}"
+            found.append((where, entry["if"]))
+    return found
+
+
 class WorkflowPolicy:
     """One workflow policy is in effect per resource type per access control
     context (see `workflow_policy_for`). A write is checked under the policy of
@@ -183,7 +242,8 @@ class WorkflowPolicy:
     not a string or does not compile, a state named in both ``initial_states``
     and ``states``, a transition that is not an object
     with ``from`` and ``to`` naming defined states or whose name starts with
-    ``__`` (reserved), two transitions that lead from one state to another
+    ``__`` (reserved), a ``requires`` that is not a list of requirements
+    (`compile_requirements`), two transitions that lead from one state to another
     (a pair of states has at most one transition), or a ``restrict_update``
     that is not a list of defined state names. These are the checks a
     ``WorkflowPolicy`` write must pass; they are not a proof that every write
@@ -213,6 +273,9 @@ class WorkflowPolicy:
         # state -> the transition whose "from" and "to" each name that state
         # alone: the one way to update a restrict_update state in place.
         self.in_place_transitions = {}
+        # transition name -> its requirements, and their compiled conditions
+        self.requirements = {}
+        self._requirement_programs = {}
         self.compile_state_expressions()
         self.compile_allowed_transitions()
         self.restrict_update = self.compile_restrict_update()
@@ -325,6 +388,36 @@ class WorkflowPolicy:
             if prior_state == proposed_state:
                 return TransitionData(proposed_state, prior_state, SAME_STATE)
         raise WorkflowTransitionError(self.reference, prior_state, proposed_state)
+
+    def transitions_from(self, state):
+        """The names of the transitions a write may make from `state` (#73),
+        as `determine_transition` decides them: each transition whose
+        ``from`` includes it (an in-place one included), in the order the
+        policy lists them, then ``__SAME_STATE__`` (`SAME_STATE`) when
+        staying in `state` is that transition: it is not in
+        ``restrict_update``, and no transition leads from it to itself. For
+        a ``restrict_update`` state, a transition leading from it back to it
+        is a move there only when it is its in-place transition
+        (`in_place_transitions`); one leading elsewhere too is a move
+        there. ``()`` for a state the policy does not define."""
+        if state not in self.state_expressions:
+            return ()
+        targets = self.allowed_transitions.get(state, {})
+        in_place = self.in_place_transitions.get(state)
+        names = tuple(
+            dict.fromkeys(
+                name
+                for target, name in targets.items()
+                if not (
+                    target == state
+                    and state in self.restrict_update
+                    and name != in_place
+                )
+            )
+        )
+        if state in self.restrict_update or state in targets:
+            return names
+        return (*names, SAME_STATE)
 
     def determine_state(self, data, state_expressions):
         """The one state of `state_expressions` whose condition `data`
@@ -446,6 +539,9 @@ class WorkflowPolicy:
                     f"Invalid workflow transition {transition_name!r}: it must be "
                     "an object with 'from' and 'to'."
                 )
+            self.compile_requirements(
+                transition_name, transition_policy.get("requires", [])
+            )
             transition_from = as_list(transition_policy["from"])
             transition_to = as_list(transition_policy["to"])
             for state in transition_from + transition_to:
@@ -469,6 +565,93 @@ class WorkflowPolicy:
                 source_transitions[target] = transition_name
             if len(sources) == 1 and sources == targets:
                 self.in_place_transitions[sources[0]] = transition_name
+
+    def compile_requirements(self, transition_name, requires):
+        """`requirements` of the transition `transition_name` from its
+        ``requires``: absent or a list of objects with ``if`` (a CEL
+        condition, compiled as a state condition is, and calling no function
+        the environment lacks: `unknown_functions`), ``message`` (a non-empty
+        string) and, optionally, ``name`` (a string unique in the list), and
+        no other key."""
+
+        def refuse(problem):
+            raise ImproperlyConfigured(
+                f"Invalid workflow transition {transition_name!r}: {problem}"
+            )
+
+        if not isinstance(requires, list):
+            refuse(f"'requires' must be a list, not {requires!r}.")
+        requirements = []
+        programs = []
+        names = set()
+        for position, entry in enumerate(requires, start=1):
+            what = f"requirement {position}"
+            if not _is_requirement(entry):
+                refuse(
+                    f"{what} must be an object with 'if' (a CEL condition), "
+                    "'message' (a non-empty string) and, optionally, 'name' (a "
+                    f"string), not {entry!r}."
+                )
+            name = entry.get("name")
+            if name is not None:
+                if name in names:
+                    refuse(f"{what} repeats the name {name!r}.")
+                names.add(name)
+            try:
+                programs.append(compile_expression(entry["if"], CEL_ENVIRONMENT))
+            except InvalidExpression as e:
+                refuse(f"the condition of {what} does not compile: {e}")
+            unknown = unknown_functions(entry["if"])
+            if unknown:
+                # Compiled unchecked, it would never be met: the move would
+                # be blocked for good.
+                refuse(
+                    f"the condition of {what} calls a function the workflow's "
+                    f"CEL environment does not have: {', '.join(unknown)}."
+                )
+            requirements.append(
+                TransitionRequirement(
+                    condition=entry["if"],
+                    message=entry["message"],
+                    name=name,
+                    position=position,
+                )
+            )
+        if requirements:
+            self.requirements[transition_name] = tuple(requirements)
+            self._requirement_programs[transition_name] = tuple(programs)
+
+    def unmet_requirements(self, transition, data):
+        """The requirements of the transition named `transition` that the
+        content `data` does not meet, in the order the policy lists them;
+        ``()`` for a reserved name (`RESERVED_TRANSITIONS`), an unknown one or
+        a transition without requirements. A condition is met only when it
+        evaluates to ``true``; data that is not a mapping meets none. One
+        that cannot be decided (an evaluation error, or not a boolean) is
+        logged at WARNING on the ``scrud_django.workflow`` logger."""
+        unmet = []
+        for requirement, program in zip(
+            self.requirements.get(transition, ()),
+            self._requirement_programs.get(transition, ()),
+            strict=True,
+        ):
+            outcome = evaluate(program, data) if isinstance(data, Mapping) else None
+            if outcome is True:
+                continue
+            unmet.append(requirement)
+            if outcome is None:
+                logger.warning(
+                    "Requirement %s (%r) of workflow transition %r of policy %r "
+                    "cannot be decided (an evaluation error, or not a boolean); "
+                    "it is unmet.",
+                    requirement.position
+                    if requirement.name is None
+                    else repr(requirement.name),
+                    requirement.condition,
+                    transition,
+                    self.reference,
+                )
+        return tuple(unmet)
 
     def compile_restrict_update(self):
         """The states whose content may not change in place (but through
@@ -509,10 +692,35 @@ def _undeclared_references(condition, variables):
     return set()
 
 
+def unknown_functions(condition):
+    """The functions the CEL `condition` calls that the workflow's
+    environment (`CEL_ENVIRONMENT`: CEL's standard functions and macros,
+    none registered) lacks, sorted. A condition is compiled without type
+    checking (`compile_expression`), so one calling an unknown function
+    compiles, and fails on every content. Type-checked with every name it
+    reads declared as a property (`_undeclared_references`), a name still
+    unresolved is a function (``foo(x)``, ``x.foo()``). A condition that does
+    not compile calls none. A failure of the type checker itself reports
+    none, and is logged at DEBUG on the ``scrud_django.workflow`` logger,
+    with its traceback."""
+    try:
+        names = _undeclared_references(condition, ())
+        if not names:
+            return []
+        return sorted(_undeclared_references(condition, names))
+    except Exception:  # noqa: BLE001
+        logger.debug(
+            "The functions CEL condition %r calls could not be told; none is reported.",
+            condition,
+            exc_info=True,
+        )
+        return []
+
+
 def undeclared_properties(condition, properties):
-    """The top-level properties the CEL state `condition` reads that are not
-    among `properties`, sorted. A state condition is compiled without type
-    checking (`compile_expression`), so one that reads a misspelled
+    """The top-level properties the CEL `condition` (a state's, or a
+    requirement's) reads that are not among `properties`, sorted. A
+    condition is compiled without type checking (`compile_expression`), so one that reads a misspelled
     property compiles, and that property is missing from every resource.
     The cel package exposes no expression's references; its type checker
     names the identifiers it cannot resolve, given the declared variables.
@@ -530,8 +738,8 @@ def undeclared_properties(condition, properties):
         # Never fail a system check on one condition; say why it reported
         # nothing.
         logger.debug(
-            "The properties workflow state condition %r reads could not be "
-            "told; none is reported.",
+            "The properties workflow condition %r reads could not be told; "
+            "none is reported.",
             condition,
             exc_info=True,
         )

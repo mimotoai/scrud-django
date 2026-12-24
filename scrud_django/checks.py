@@ -88,13 +88,14 @@ def schema_properties(schema):
 def check_default_policy_conditions(app_configs, databases=None, **kwargs):
     """A database check (``manage.py check --database default``, and
     ``migrate``): a Warning (``scrud_django.W005``) for each state condition
-    of a settings default workflow policy that reads a top-level property
-    (`scrud_django.workflow.undeclared_properties`) which the JSON Schema of
-    the policy's type, as stored on a migrated database of `databases`
-    (`not_checked` skips the others), does not define (`schema_properties`;
-    ``rbac_context`` is always allowed).
-    State conditions compile without type checking, so a misspelled
-    property passes ``scrud_django.E001`` and makes its state unreachable.
+    and transition requirement of a settings default workflow policy that
+    reads a top-level property (`scrud_django.workflow.undeclared_properties`)
+    which the JSON Schema of the policy's type, as stored on a migrated
+    database of `databases` (`not_checked` skips the others), does not define
+    (`schema_properties`; ``rbac_context`` is always allowed).
+    Conditions compile without type checking, so a misspelled property
+    passes ``scrud_django.E001`` and makes its state unreachable, or its
+    requirement never met.
     Nothing is reported for a type that is not registered there, whose
     schema is not stored (``schema_uri``) or may allow other properties, or
     for a default that is invalid (``scrud_django.E001`` reports it).
@@ -105,7 +106,7 @@ def check_default_policy_conditions(app_configs, databases=None, **kwargs):
 
     from scrud_django.conf import DefaultWorkflowPolicies
     from scrud_django.models import ResourceType
-    from scrud_django.workflow import undeclared_properties
+    from scrud_django.workflow import requirement_conditions, undeclared_properties
 
     found = []
     policies = DefaultWorkflowPolicies().policies
@@ -128,26 +129,30 @@ def check_default_policy_conditions(app_configs, databases=None, **kwargs):
                 continue
             properties.add("rbac_context")
             policy = policies[type_uri].policy
-            for key in ("initial_states", "states"):
-                for state, condition in policy.get(key, {}).items():
-                    for name in undeclared_properties(condition, properties):
-                        warning = checks.Warning(
-                            f"The condition of state {state!r} of the default "
-                            f"workflow policy for {type_uri!r} reads {name!r}, "
-                            f"which the JSON Schema of {type_uri!r} does not "
-                            "define: content that lacks it never meets the "
-                            "condition.",
-                            hint=(
-                                "Fix the condition (a misspelled property?) or "
-                                "define the property in the schema; a schema "
-                                "that expects other properties says so with "
-                                '"additionalProperties": true.'
-                            ),
-                            obj=type_uri,
-                            id="scrud_django.W005",
-                        )
-                        if warning not in found:
-                            found.append(warning)
+            conditions = [
+                (f"state {state!r}", condition)
+                for key in ("initial_states", "states")
+                for state, condition in policy.get(key, {}).items()
+            ] + requirement_conditions(policy)
+            for where, condition in conditions:
+                for name in undeclared_properties(condition, properties):
+                    warning = checks.Warning(
+                        f"The condition of {where} of the default "
+                        f"workflow policy for {type_uri!r} reads {name!r}, "
+                        f"which the JSON Schema of {type_uri!r} does not "
+                        "define: content that lacks it never meets the "
+                        "condition.",
+                        hint=(
+                            "Fix the condition (a misspelled property?) or "
+                            "define the property in the schema; a schema "
+                            "that expects other properties says so with "
+                            '"additionalProperties": true.'
+                        ),
+                        obj=type_uri,
+                        id="scrud_django.W005",
+                    )
+                    if warning not in found:
+                        found.append(warning)
     return found
 
 
@@ -2209,25 +2214,31 @@ def check_role_workflow_references(app_configs, databases=None, **kwargs):
 def check_domain_policy_properties(app_configs, databases=None, **kwargs):
     """A database check (``manage.py check --database <alias>``, and
     ``migrate``): a Warning (``scrud_django.W022``) for each state condition
-    of the adopted revision of a stored domain-form ``WorkflowPolicy`` (#70)
-    that reads a top-level property which the JSON Schema of a type in the
-    policy's domain now (``scrud_django.core.adoption.domain_types``) does
-    not define (`scrud_django.core.adoption.missing_properties`; as
-    ``scrud_django.W005`` judges a settings default's, ``rbac_context``
-    always allowed): content of that type never meets the condition. A
-    domain names the types whose properties its states read, so this is a
-    warning, never a refusal. Nothing is said for a policy adopting nothing
-    or a revision it lacks (``scrud_django.E021``), a revision whose states
-    do not compile (``scrud_django.E005``), nor for a type whose schema is
-    not stored or may allow other properties (`schema_properties`). Run on
-    the database ``Resource`` is written to (``router.db_for_write``), if
-    it is among `databases`, migrated and holds the tables (`not_checked`).
-    A database error is reported (`could_not_run`, ``scrud_django.W007``)."""
+    and transition requirement of the adopted revision of a stored domain-form
+    ``WorkflowPolicy`` (#70) that reads a top-level property which the JSON
+    Schema of a type in the policy's domain now
+    (``scrud_django.core.adoption.domain_types``) does not define
+    (`scrud_django.core.adoption.missing_properties`; as
+    ``scrud_django.W005`` judges a settings default's, ``rbac_context`` always
+    allowed; a requirement's by `missing_requirement_properties`): content of
+    that type never meets the condition. A domain names the types whose
+    properties its states and requirements read, so this is a warning,
+    never a refusal. Nothing is said for a policy adopting nothing or a
+    revision it lacks (``scrud_django.E021``), a revision whose states or
+    requirements do not compile (``scrud_django.E005``), nor for a type whose schema is not stored or may
+    allow other properties (`schema_properties`). Run on the database
+    ``Resource`` is written to (``router.db_for_write``), if it is among
+    `databases`, migrated and holds the tables (`not_checked`). A database
+    error is reported (`could_not_run`, ``scrud_django.W007``)."""
     from collections.abc import Mapping
 
     from django.db import router
 
-    from scrud_django.core.adoption import domain_types, missing_properties
+    from scrud_django.core.adoption import (
+        domain_types,
+        missing_properties,
+        missing_requirement_properties,
+    )
     from scrud_django.core.policy_revisions import adopted_revision
     from scrud_django.models import Resource
     from scrud_django.workflow import (
@@ -2258,10 +2269,14 @@ def check_domain_policy_properties(app_configs, databases=None, **kwargs):
             urn = policy.urn or content.get("urn")
             states = state_fields_of(revision.content)
             types = domain_types(content, alias)
-            for type_uri, state, name in missing_properties(states, types, alias):
+            missing = [
+                (type_uri, f"state {state!r}", name)
+                for type_uri, state, name in missing_properties(states, types, alias)
+            ] + missing_requirement_properties(states, types, alias)
+            for type_uri, where, name in missing:
                 found.append(
                     checks.Warning(
-                        f"The condition of state {state!r} of revision {number} "
+                        f"The condition of {where} of revision {number} "
                         f"of the workflow policy {urn} (WorkflowPolicy "
                         f"{policy.pk}) reads {name!r}, which the JSON Schema of "
                         f"{type_uri!r}, a type in the policy's domain, does not "

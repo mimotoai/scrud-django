@@ -19,12 +19,21 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from scoped_rbac import access, policy
 from scoped_rbac.policy import Permission
 
 from scrud_django.core.decisions import WorkflowDecision
+from scrud_django.exceptions import WorkflowAmbiguousStateError
 from scrud_django.mixins.resource_mixin import rbac_contexts_of
+from scrud_django.workflow import INITIALIZE
+from scrud_django.workflow import logger as workflow_logger
+
+if TYPE_CHECKING:
+    from scrud_django.core.flows import Flow
+    from scrud_django.workflow import TransitionRequirement
 
 # The logger keeps its historical name: operators' log filters match it.
 logger = logging.getLogger("scrud_django.permissions")
@@ -50,6 +59,17 @@ _transition = ContextVar("scrud_django_transition", default=_OUTSIDE)
 # (`checking_flows`). ``None`` anywhere else: a ``scrud_workflow`` grant
 # naming a ``policy`` allows nothing there.
 _flow_transitions = ContextVar("scrud_django_flow_transitions", default=None)
+
+# What the write check finds of the writer's flows in the context it asks
+# about (`FlowFindings`), while it asks (`finding_flows`): a
+# ``scrud_workflow`` grant naming a ``policy`` evaluates its flow's
+# transition requirements over its content and records what refused it,
+# and records the flows under which the write is no valid transition
+# though the grant lets the writer act from the prior state
+# (`_find_invalid`), the prior's state under each flow cached there.
+# ``None`` anywhere else, and inside any `checking_flows` block that sets no
+# findings of its own (may-act's): no requirement is evaluated there.
+_flow_findings = ContextVar("scrud_django_flow_findings", default=None)
 
 # The flow a ``scrud_workflow`` grant naming a ``policy`` is asking its
 # ``when`` under, ``(Flow, transition name)``, while the operator evaluates
@@ -208,12 +228,129 @@ def checking_flows(transitions: Mapping[int, str | None]):
     adopted revision (``None``: no valid transition there). A
     ``scrud_workflow`` grant naming a ``policy`` reads its flow's
     transition here (`authorized_transitions`); a flow missing from it
-    allows nothing. Reset when the block ends, however it ends."""
+    allows nothing. No findings are in force in the block (`finding_flows`
+    sets them inside it): asking what a user may do (``core.moves``), even
+    from within a write's check, evaluates no transition requirement. Reset
+    when the block ends, however it ends."""
     token = _flow_transitions.set(transitions)
+    findings_token = _flow_findings.set(None)
     try:
         yield
     finally:
+        _flow_findings.reset(findings_token)
         _flow_transitions.reset(token)
+
+
+@dataclass
+class FlowFindings:
+    """What the write check finds of the writer's flows in one context
+    (#73), while it asks the grants there (`finding_flows`):
+
+    - `permission` and `context`: the write's question (`allowed`'s
+      ``Permission``, its action and type IRI, and the context asked), the
+      one question whose grants record findings: one asked inside it (a
+      narrow check or a hook asking ``allowed`` of another type, or of
+      another context) records nothing;
+    - `content`: the content to be stored, which a flow's transition
+      requirements read;
+    - `entering`: whether the write enters the context (it has no prior
+      state there);
+    - `prior`: the stored content (``None``: a create), classified under a
+      flow lazily (`prior_state`), only when a grant naming a flow under
+      which the write is no valid transition is asked (`_find_invalid`): a
+      write valid under every flow asked pays nothing for it;
+    - `stored_pk`: the stored resource's pk (``None``: a create, or an
+      update that does not say), which a log of its content names;
+    - `priors`: flow pk -> the stored content's state under the flow, as
+      `prior_state` classified it, each flow once (``None``: entering, or
+      the content is in no state or several);
+    - `errors`: flow pk -> the workflow error that made the write no valid
+      transition under the flow (``core.workflow._FlowsIn.errors``), which
+      the refusal may name;
+    - `unmet`: flow pk -> ``(Flow, transition name, unmet requirements)``
+      for each flow whose grant authorized the write's transition but whose
+      requirements `content` does not meet, one entry per flow however
+      many grants name it or evaluations ask it;
+    - `invalid`: flow pk -> ``Flow`` for each flow under which the write is
+      no valid transition though a grant lets the writer act from the prior
+      state (`_flow_allows`), one entry per flow likewise."""
+
+    permission: Permission
+    context: str | None
+    content: Mapping
+    entering: bool = False
+    prior: Mapping | None = None
+    stored_pk: int | None = None
+    priors: dict[int, str | None] = field(default_factory=dict)
+    errors: Mapping[int, Exception] = field(default_factory=dict)
+    unmet: dict[int, tuple["Flow", str, tuple["TransitionRequirement", ...]]] = field(
+        default_factory=dict
+    )
+    invalid: dict[int, "Flow"] = field(default_factory=dict)
+
+    def prior_state(self, flow: "Flow") -> str | None:
+        """The state `prior` is in under `flow` (``WorkflowPolicy.state``),
+        classified the first time it is asked and kept in `priors`:
+        ``None`` when the write is `entering`, there is no `prior`, or it is
+        in no state of the flow or in several. Content in several
+        (``WorkflowAmbiguousStateError``) has no state to act from, so no
+        grant lets the writer act there (fail closed); that is logged at
+        WARNING on the ``scrud_django.workflow`` logger, naming the flow,
+        its revision, the stored resource (`stored_pk`) and the states."""
+        if flow.pk not in self.priors:
+            state = None
+            if not self.entering and self.prior is not None:
+                try:
+                    state = flow.policy.state(self.prior)
+                except WorkflowAmbiguousStateError as error:
+                    workflow_logger.warning(
+                        "The stored resource %s is in several states of the "
+                        "workflow %s (revision %s): %s; no transition leads "
+                        "from it, and a write under the flow is refused.",
+                        self.stored_pk,
+                        flow.urn,
+                        flow.revision,
+                        ", ".join(repr(name) for name in error.matching_states),
+                    )
+                    state = None
+            self.priors[flow.pk] = state
+        return self.priors[flow.pk]
+
+
+@contextmanager
+def finding_flows(findings: FlowFindings):
+    """While the block runs, a ``scrud_workflow`` grant naming a ``policy``
+    whose flow authorizes the write's transition also asks that
+    transition's requirements of ``findings.content``, and records in
+    `findings` the flows whose requirements refused it (`_flow_allows`);
+    one naming a flow under which the write is no valid transition records
+    the flow when it lets the writer act from the prior state
+    (`_find_invalid`), the prior's state under the flow cached in
+    ``findings.priors``. Only the write check sets it, inside its
+    `checking_flows` block (which clears it): asking what a user may do
+    never evaluates requirements. Reset when the block ends, however it
+    ends."""
+    token = _flow_findings.set(findings)
+    try:
+        yield
+    finally:
+        _flow_findings.reset(token)
+
+
+@contextmanager
+def _not_finding_flows():
+    """While the block runs, no findings are in force (`finding_flows`):
+    a ``scrud_workflow`` grant naming a ``policy`` asks no transition
+    requirement and records nothing, the writer's flows (`checking_flows`)
+    unchanged. The write check asks its narrow checks alone so
+    (``core.workflow._narrow_allows``): the grants one asks again are not
+    refused by the very findings whose report it decides. Reset when the
+    block ends, however it ends."""
+    token = _flow_findings.set(None)
+    try:
+        yield
+    finally:
+        _flow_findings.reset(token)
 
 
 @contextmanager
@@ -513,6 +650,9 @@ def authorized_transitions(resource, configuration):
     (`asked_flow`). A reference naming no flow, a flow that is not one of
     the writer's in that context (not adopted, its domain not covering the
     type), and a write that is no valid transition under it allow nothing.
+    In the write check a transition it authorizes must also meet the flow's
+    requirements for it (#73) over the content to be stored, or it allows
+    nothing (`_flow_allows`); asking what a user may do evaluates none.
     Without ``policy``, ``"*"`` is a transition's name, as before. In the
     other checks of a covered write it allows as without ``policy``.
 
@@ -578,7 +718,22 @@ def _flow_allows(reference, transitions, when, resource) -> bool | None:
     (``core.flows.flow_for_reference``), a flow that is not one of the
     writer's there (its domain does not cover the type, or no grant there
     names it) and a write that is no valid transition under it allow
-    nothing."""
+    nothing.
+
+    With findings in force (`finding_flows`, the write check's alone), a
+    transition so authorized must also meet its requirements (#73,
+    ``WorkflowPolicy.unmet_requirements``) over ``findings.content``: when
+    one is unmet the grant allows nothing, and the flow is recorded in
+    ``findings.unmet`` (replacing an earlier record of it, so that a flow
+    named by several grants, or asked again, has one entry). A reserved
+    transition (``__SAME_STATE__``, ``__INITIALIZE__``) has none. Where the
+    write is no valid transition under one of the writer's flows, the grant
+    allows nothing, and the flow is recorded in ``findings.invalid`` when
+    the grant lets the writer act from the prior state (`_find_invalid`).
+    Findings are recorded only while the write's own question is asked
+    (``findings.permission`` in ``findings.context``): a question asked
+    inside it, of another type or context (a narrow check's, a hook's),
+    is answered as without findings."""
     # Imported here: core.flows imports this module.
     from scrud_django.core.flows import flow_for_reference
 
@@ -589,13 +744,56 @@ def _flow_allows(reference, transitions, when, resource) -> bool | None:
     flow = flow_for_reference(question[0], reference)
     if flow is None:
         return False
+    findings = _flow_findings.get()
+    if findings is not None and (findings.permission, findings.context) != (
+        question[1],
+        question[2],
+    ):
+        # A question asked inside the write's (of another type, or
+        # context): its grants record nothing for the write.
+        findings = None
     name = flows.get(flow.pk)
     if name is None:
+        if findings is not None and flow.pk in flows:
+            _find_invalid(flow, transitions, when, resource, findings)
         return False
     if "*" not in transitions and name not in transitions:
         return False
     with _asking_flow(flow, name):
-        return _when_decides(when, resource)
+        decided = _when_decides(when, resource)
+    if decided is not True or findings is None:
+        return decided
+    unmet = flow.policy.unmet_requirements(name, findings.content)
+    if unmet:
+        findings.unmet[flow.pk] = (flow, name, unmet)
+        return False
+    return True
+
+
+def _find_invalid(flow, transitions, when, resource, findings: FlowFindings) -> None:
+    """Record `flow` in ``findings.invalid`` when the grant (its
+    `transitions` and `when`) lets the writer act from the prior state
+    under it, the write being no valid transition there (#73): its
+    candidates are ``__INITIALIZE__`` for a write entering the context,
+    else the flow's transitions from the stored content's state there
+    (``WorkflowPolicy.transitions_from``; none when it is in no state, or
+    several); ``"*"`` lists them all, else those the grant lists; and
+    `when` holds for one of them, asked with the facts under the flow and
+    that candidate as ``transition`` (`_asking_flow`), each in turn until
+    one does. An evaluation error is not holding: the next candidate is
+    asked."""
+    if findings.entering:
+        candidates = (INITIALIZE,)
+    else:
+        prior = findings.prior_state(flow)
+        candidates = () if prior is None else flow.policy.transitions_from(prior)
+    if "*" not in transitions:
+        candidates = tuple(c for c in candidates if c in transitions)
+    for candidate in candidates:
+        with _asking_flow(flow, candidate):
+            if _when_decides(when, resource) is True:
+                findings.invalid[flow.pk] = flow
+                return
 
 
 # The compiled ``when`` expressions, by text: ``text -> (environment,

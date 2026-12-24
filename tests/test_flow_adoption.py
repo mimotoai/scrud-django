@@ -400,6 +400,82 @@ def test_a_domain_change_logs_the_missing_property(front_end, caplog):
     assert any(B in message and "'step'" in message for message in logged), logged
 
 
+# Transition requirements (#73): their conditions are read by the property
+# warning too, and adopting them strands nothing.
+
+SUBMIT = {
+    "initial_states": {"filling": 'step == "filling"'},
+    "states": {"done": 'step == "done"'},
+    "transitions": {"submit": {"from": "filling", "to": "done"}},
+}
+
+
+def requiring(*requirements):
+    """`SUBMIT`, its ``submit`` requiring `requirements`."""
+    submit = dict(SUBMIT["transitions"]["submit"], requires=list(requirements))
+    return dict(SUBMIT, transitions={"submit": submit})
+
+
+MISSPELLED = requiring(
+    {"name": "checked", "if": "chekced == true", "message": "Check it."},
+    {"if": 'step == "done" && sined', "message": "Sign it."},
+)
+
+
+@pytest.mark.django_db
+def test_adopting_requirements_strands_nothing(front_end):
+    row = a_type()
+    requirement = {"if": 'step == "done"', "message": "Finish it."}
+    policy = a_flow(front_end, SUBMIT, requiring(requirement))
+    assert adopting(front_end, policy, 1).status_code == 200
+    naming_role("acme")
+    store(row, "acme", "filling")
+
+    response = adopting(front_end, policy, 2)
+
+    assert response.status_code == 200, response.content
+    assert adopted_of(policy) == 2
+
+
+@pytest.mark.django_db
+def test_w022_warns_on_a_requirement_reading_a_missing_property(front_end):
+    a_type()
+    policy = a_flow(front_end, MISSPELLED)
+    assert adopting(front_end, policy, 1).status_code == 200
+
+    found = w022()
+
+    assert [message.obj for message in found] == [A, A]
+    assert [message.msg.split(" of revision ")[0] for message in found] == [
+        "The condition of requirement 'checked' of transition 'submit'",
+        "The condition of requirement 2 of transition 'submit'",
+    ]
+    assert "reads 'chekced'" in found[0].msg
+    assert "reads 'sined'" in found[1].msg
+    assert all(URN in message.msg for message in found), found
+
+
+@pytest.mark.django_db
+def test_adoption_logs_a_requirement_reading_a_missing_property(front_end, caplog):
+    a_type()
+    policy = a_flow(front_end, MISSPELLED)
+
+    with caplog.at_level(logging.WARNING, logger="scrud_django.workflow"):
+        assert adopting(front_end, policy, 1).status_code == 200
+
+    logged = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "scrud_django.workflow" and record.levelno == logging.WARNING
+    ]
+    assert any(
+        "the condition of requirement 'checked' of transition 'submit' reads 'chekced'"
+        in message
+        and A in message
+        for message in logged
+    ), logged
+
+
 # An app's own model governed under a domain type (``tests.Article``,
 # governed as ``tests://Article``) is checked as #62 checks it, in the
 # contexts the policy is used in.
