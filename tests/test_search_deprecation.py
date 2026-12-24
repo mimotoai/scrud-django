@@ -206,7 +206,7 @@ def test_haystack_honours_the_exclusion_of_the_index(monkeypatch):
 def test_the_message_names_the_removal_and_what_to_do():
     assert search.deprecation_message(PROCESSOR_PATH) == (
         f"{PROCESSOR_PATH} is deprecated and will be removed in scrud-django "
-        "0.23.0: scrud never queries its index. Remove HAYSTACK_SIGNAL_PROCESSOR, "
+        "0.24.0: scrud never queries its index. Remove HAYSTACK_SIGNAL_PROCESSOR, "
         "or point it at haystack's RealtimeSignalProcessor (or your own) if "
         "your own models need signal indexing, as scrud's processor indexes "
         "every model with an index; if you query resources through haystack, "
@@ -218,7 +218,7 @@ def test_the_message_names_the_removal_and_what_to_do():
 def test_the_index_message_says_to_exclude_it_not_to_drop_the_processor():
     message = search.deprecation_message(INDEX_PATH)
     assert message.startswith(
-        f"{INDEX_PATH} is deprecated and will be removed in scrud-django 0.23.0: "
+        f"{INDEX_PATH} is deprecated and will be removed in scrud-django 0.24.0: "
         "scrud never queries its index."
     )
     assert f'"EXCLUDED_INDEXES": ["{INDEX_PATH}"]' in message
