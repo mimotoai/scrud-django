@@ -172,7 +172,14 @@ def test_my_work_lists_the_assignees_work(front_end):
                 "href": href(front_end, row, mine),
                 "type": CHECKLIST,
                 "states": ["filling"],
-                "exits": [{"name": "submit", "to": "awaiting", "answer": "yes"}],
+                "exits": [
+                    {
+                        "name": "submit",
+                        "to": "awaiting",
+                        "answer": "yes",
+                        "policy": None,
+                    }
+                ],
             }
         ],
         "complete": True,
@@ -210,7 +217,7 @@ def test_my_work_lists_depends_exits_and_leaves_out_no(front_end):
 
     assert hrefs(answer) == [href(front_end, row, owned)]
     assert answer["items"][0]["exits"] == [
-        {"name": "submit", "to": "awaiting", "answer": "depends"}
+        {"name": "submit", "to": "awaiting", "answer": "depends", "policy": None}
     ]
 
 

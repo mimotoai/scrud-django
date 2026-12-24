@@ -59,7 +59,11 @@ from scoped_rbac.policy import Permission
 from scrudful._django import precondition_headers
 
 from scrud_django.core import lists
-from scrud_django.core.adoption import check_adoption, row_databases
+from scrud_django.core.adoption import (
+    check_adoption,
+    domain_row_databases,
+    row_databases,
+)
 from scrud_django.core.authz import (
     _consume_workflow_mark,
     _workflow_decision,
@@ -114,6 +118,7 @@ from scrud_django.registration import ResourceRegistration, type_locked, write_d
 from scrud_django.workflow import (
     WORKFLOW_POLICY_REVISION_TYPE_URI,
     WORKFLOW_POLICY_TYPE_URI,
+    is_domain_form,
     lock_workflow_policy_type,
     takes_policy_lock,
 )
@@ -861,6 +866,11 @@ def save_checked(
                 and isinstance(prior.get("resource_type"), str)
             ):
                 others = row_databases(prior["resource_type"])
+            elif resource_type.type_uri == WORKFLOW_POLICY_TYPE_URI and is_domain_form(
+                prior
+            ):
+                # A domain policy's adoption scans its domain's types (#70).
+                others = domain_row_databases(prior, using)
         after_write = write_hooks(resource_type).after_write
         # The request's user acts for every save of the write: the one
         # checked, and those its post-save receivers and after_write make.

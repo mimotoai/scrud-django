@@ -1300,7 +1300,11 @@ def test_update_of_a_hidden_policy_without_a_load_is_404():
             requirement=[GrantsLeaf(WP)],
             using="default",
         )
-    assert row_of(stored) == (dict(policy, rbac_context="a"), stored.etag)
+    # The policy's generated URN is part of its content now.
+    assert row_of(stored) == (
+        dict(policy, rbac_context="a", urn=stored.urn),
+        stored.etag,
+    )
 
 
 # The write orchestration (`create_answer`, `item_write_answer`): each

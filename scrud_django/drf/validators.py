@@ -10,6 +10,7 @@ from scoped_rbac import access
 from scoped_rbac.permissions import drf_error
 
 from scrud_django.core import workflow as core_workflow
+from scrud_django.core.authz import is_workflow_superuser
 from scrud_django.core.decisions import context_transition
 from scrud_django.core.policy_revisions import validate_revision_write
 from scrud_django.core.workflow import (  # noqa: F401  (moved; re-exported)
@@ -267,19 +268,42 @@ class WorkflowValidator:
         )
 
     def authorize(
-        self, workflow_policy, transition_data, rbac_context, context, data=None
+        self,
+        workflow_policy,
+        transition_data,
+        rbac_context,
+        context,
+        data=None,
+        instance=None,
     ):
         """`scrud_django.core.workflow.authorize` for the request and type of
         the serializer `context`, narrowed by its view's ``IsAuthorized``
-        permissions (`narrow_of`): its refusal carries its reasons."""
+        permissions (`narrow_of`): its refusal carries its reasons. It asks
+        only the type-bound `workflow_policy`'s transition requirements
+        (#73; no flow's: no findings are in force), never of a superuser
+        (`is_workflow_superuser`); unmet, the refusal is a
+        ``WorkflowRequirementUnmetError`` (400, with ``unmet`` and no
+        ``reasons``). For an update, `instance` is the stored resource
+        (``None``: a create): the entry names the policy, its revision and
+        the transition only to a writer who may read the policy and that
+        resource (`stored_resource_readable`, as
+        `errors_hidden_unless_readable` reads it)."""
+        request = self.request_of(context)
         core_workflow.authorize(
-            self.request_of(context),
+            request,
             context.resource_type.type_uri,
             workflow_policy,
             transition_data,
             rbac_context,
             data,
             narrow_of(view_of(context)),
+            superuser=is_workflow_superuser(request),
+            prior=None if instance is None else prior_of(instance),
+            readable=(
+                None
+                if instance is None
+                else lambda: self.stored_resource_readable(request, instance, context)
+            ),
         )
 
     def authorize_without_policy(self, rbac_context, context, data):

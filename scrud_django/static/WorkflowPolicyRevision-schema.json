@@ -70,6 +70,9 @@
         },
         "to": {
           "$ref": "#/definitions/TransitionNodeDefinition"
+        },
+        "requires": {
+          "description": "What the content of the move must meet for the writers it binds (under a type-bound policy, every writer but a superuser; under a flow, those writing through a grant naming it): a list of objects with if (a CEL condition), message (a non-empty string) and, optionally, name (unique within the transition)."
         }
       }
     },

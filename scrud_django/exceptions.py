@@ -1,5 +1,6 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 from django.urls import NoReverseMatch
 
@@ -350,10 +351,25 @@ class TypeFamilyInUseError(ScrudException):
         self.title = "Type family in use"
 
 
+class ResourceUrnTakenError(ScrudException):
+    """A write of a resource whose URN another resource has: 409 Conflict,
+    with the reason as ``detail``."""
+
+    status_code = 409
+    default_detail = "Conflict"
+    default_code = "resource_urn_taken"
+
+    def __init__(self, detail):
+        super().__init__(detail)
+        self.type = "https://api.openteams.com/http-problem/resource-urn-taken"
+        self.title = "Resource URN taken"
+
+
 class WorkflowPolicyInUseError(ScrudException):
     """A delete of a ``WorkflowPolicy`` that still has revisions
-    (``WorkflowPolicyRevision`` resources): 409 Conflict, with the reason
-    (how many) as ``detail``."""
+    (``WorkflowPolicyRevision`` resources), or of a domain-form one that
+    stored roles' grants name: 409 Conflict, with the reason (how many
+    revisions, or the roles' pks) as ``detail``."""
 
     status_code = 409
     default_detail = "Conflict"
@@ -411,6 +427,84 @@ class WorkflowRevisionStrandsError(ScrudException):
         data["revision"] = self.revision
         data["count"] = self.count
         data["stranded"] = [dict(entry) for entry in self.stranded]
+        return data
+
+
+@dataclass(frozen=True)
+class UnmetRequirements:
+    """The requirements of ``transition`` that a write's content does not meet,
+    under one workflow (#73): each of ``requirements`` (at least one, kept
+    as a tuple) is a ``TransitionRequirement.data()``. ``visible``
+    (keyword-only, always said) is whether the writer may read where they
+    come from: a visible entry names its ``transition`` (its ``policy`` and
+    ``revision`` may be ``None``: a settings default, a legacy policy); a
+    hidden one holds none of ``policy``, ``revision`` and ``transition``
+    (all ``None``), so that nothing can tell them, and `data` names only the
+    requirements. Raises ``ValueError`` for anything else."""
+
+    policy: str | None
+    revision: int | None
+    transition: str | None
+    requirements: tuple[Mapping, ...]
+    visible: bool = field(kw_only=True)
+
+    def __post_init__(self):
+        object.__setattr__(self, "requirements", tuple(self.requirements))
+        if not self.requirements:
+            raise ValueError("An unmet requirements entry needs a requirement.")
+        if self.visible:
+            if self.transition is None:
+                raise ValueError(
+                    "A visible unmet requirements entry names its transition."
+                )
+        elif (self.policy, self.revision, self.transition) != (None, None, None):
+            raise ValueError(
+                "A hidden unmet requirements entry holds no policy, revision "
+                "or transition."
+            )
+
+    def data(self) -> dict:
+        data = {}
+        if self.visible:
+            data["policy"] = self.policy
+            data["revision"] = self.revision
+            data["transition"] = self.transition
+        data["requirements"] = [dict(entry) for entry in self.requirements]
+        return data
+
+
+class WorkflowRequirementUnmetError(ScrudException):
+    """A move whose requirements the write's content does not meet (#73): 400,
+    with the unmet requirements' messages, joined with a space, as
+    ``detail``. The body adds
+    ``unmet``, one entry per workflow (`UnmetRequirements.data`), in the order
+    given."""
+
+    status_code = 400
+    default_detail = "Bad Request"
+    default_code = "workflow_requirement_unmet"
+
+    def __init__(self, unmet: Sequence[UnmetRequirements]):
+        """Raises ``ValueError`` for no entry: there is nothing to refuse
+        for."""
+        if not unmet:
+            raise ValueError(
+                "A WorkflowRequirementUnmetError needs an unmet requirements entry."
+            )
+        super().__init__(
+            " ".join(
+                requirement["message"]
+                for entry in unmet
+                for requirement in entry.requirements
+            )
+        )
+        self.type = "https://api.openteams.com/http-problem/workflow-requirement-unmet"
+        self.title = "The move's requirements are not met"
+        self.unmet = tuple(unmet)
+
+    def response_data(self, context):
+        data = super().response_data(context)
+        data["unmet"] = [entry.data() for entry in self.unmet]
         return data
 
 
@@ -1050,6 +1144,12 @@ class StoredPolicyReference:
         if self.revision is None:
             return None
         return self.revision.content.get("revision")
+
+    @property
+    def urn(self) -> str | None:
+        """The policy's URN (``Resource.urn``), or ``None`` (a policy stored
+        before URNs, or a resource without one)."""
+        return getattr(self.resource, "urn", None)
 
     def url(self, request=None):
         """The policy's detail URL (absolute given a `request`), on the API

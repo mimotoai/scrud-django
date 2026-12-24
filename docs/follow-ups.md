@@ -3854,7 +3854,351 @@ it, and rendering it takes minutes. A fix: refuse loops over literals (or
 nesting deeper than a few levels) at validate, and cap the rendered size
 (render into a bounded buffer, failing the delivery past it).
 
+<a id="flow-adoption-scope"></a>
+## flow-adoption-scope: a flow's adoption checks every domain type in every context it is used in
+
+Adopting a revision of a domain-form `WorkflowPolicy` (a flow, #70)
+checks, in each context a role naming the flow is assigned in, every
+instance of every type in the flow's domain
+(`scrud_django/core/adoption.py`, `_check_domain_adoption`), as spec
+`2026-12-16-workflow-policies-by-role-design` §5 says. The contexts and the
+types are taken apart: a context is in because some grant there names the
+flow, on whichever type. So when a flow's domain is wider than the types
+its grants are on (a whole family, while each type's grants name its own
+flow), an instance governed by another flow, in none of this flow's
+states, refuses the adoption. The README says to give a flow the domain of
+the types it governs.
+
+Test: two flows over the family `F` (domain `[F]`), "Simple" (states read
+`done`) and "Review" (states read `step`); a role in "acme" naming Simple on
+`F/todo` and Review on `F/release`; a `F/todo` instance in "acme" in a
+Simple state. Adopting a revision of Review answers 409, listing the to-do
+list. A fix would check, per context, only the types the grants naming the
+flow there are on (the `(type key, context)` pairs of `roles_naming`'s
+grants; a `"*"` type key, or a settings default, keeping every domain type).
+
+`scrud_django.W018`'s suppression is as loose (`flows.flow_used_in`): an
+action policy for a type in a context is not reported when a role assigned
+there names a flow covering the type, though the role's grant naming it may
+be on another type, so no grant there can make the policy's rules fire.
+Test: a flow over `[F]`, a role in "acme" naming it on `F/release` only,
+no workflow policy for `F/todo`, and an action policy for `F/todo` in
+"acme": W018 says nothing for it. The same pair-scoped fix applies.
+
+<a id="flow-adoption-cost"></a>
+## flow-adoption-cost: adopting a flow used in every context scans every context, under the global type lock
+
+When a role naming a flow (#70) is assigned in `"*"`, or a settings
+default names it, `contexts_using` answers `ALL_CONTEXTS`, and the adoption
+of the flow's revision (`scrud_django/core/adoption.py`, around lines
+288-305) first finds every context any instance of a domain type is in
+(`_every_context`: the distinct `ResourceContext` contexts, the resources
+without a context row read whole, and every row of every governed own model
+of the domain types scanned through its default manager), then runs one
+stranded-instance scan per type and context (`stranded_resources` and
+`stranded_rows`, the latter scanning the model's rows again for each context
+before locking them, around line 529). All of it runs under the
+`WorkflowPolicy` type lock (`lock_workflow_policy_type`), which every
+policy write and every adoption, of any type, takes: a large deployment's
+adoption holds every other policy write for as long as types x contexts
+scans take. The test that would expose it: a flow over two types named by a
+role assigned in `"*"`, instances in 50 contexts, and an own model governed
+under one type with rows in them; count the queries of the adoption (with
+`CaptureQueriesContext`): they grow with types x contexts, and the own
+model's table is read once per context. A fix: scan each type once, grouping
+its instances by context (one query per type, the rows' contexts read
+once), or check only the contexts holding instances of each type.
+
+<a id="flow-gathering-cost"></a>
+## flow-gathering-cost: a write under a plain grant reads the writer's role assignments again
+
+The write check (`core/workflow.py`, `_flows_by_context`) finds the
+writer's flows (#70, `flows.requester_flows`), which reads their role
+assignments a second time (scoped-rbac read them to build the merged
+policy) and checks each role's definition again. It is skipped where
+`flows.may_name_flows` answers no from the merged policy, but that answers
+yes wherever an allow-all node stands on the way (a plain grant, or a
+superuser's policy): merging drops the conditions beside an allow-all node,
+so a flow grant there may have been dropped. So every write by an
+authenticated non-superuser holding a plain grant on the type costs one
+`RoleAssignment` query more than before #70, in an app with no flow at all.
+The test that would expose it: `test_write_without_flows_reads_no_grants_again`
+of `tests/test_flow_writes.py` with the writer's grant a plain
+`{"http.PUT": [NOTE]}`: the PUT reads `scoped_rbac_roleassignment` twice, a
+GET once. A fix needs what scoped-rbac read (the unmerged grants of the
+request's policy, kept on the request), or an indicator of whether any role
+or settings default names a flow, kept in step with role writes across
+processes; both are design changes.
+
+<a id="flow-delete-role-race"></a>
+## flow-delete-role-race: a flow's delete can race a role write naming it
+
+The delete of a domain-form `WorkflowPolicy` is refused while a stored role
+names it (`policy_revisions.refuse_delete`, `flows.roles_naming`), checked
+under the `WorkflowPolicy` type lock. Role writes are scoped-rbac's and take
+no scrud lock, so a role saved naming the flow between the check and the
+delete's commit is not seen: the flow is deleted and the role's grant
+names nothing (it allows nothing, fail closed, and `scrud_django.W023`
+reports it afterwards). The test that would expose it (on PostgreSQL or
+MySQL, two connections): open the delete's transaction past
+`refuse_delete`, save a role naming the flow on another connection, commit
+both: the flow is gone and the role names it. A fix needs a lock role writes
+take too (a scoped-rbac hook, follow-up `role-policy-validator-hook`), or
+a re-check after the delete in the same transaction under a lock on the role
+table.
+
+<a id="only-if-may-act-cross-flow-depends"></a>
+## only-if-may-act-cross-flow-depends: a recipient is counted for a type-bound run through a flow's grant
+
+An action run's `only_if_may_act` keeps a recipient with a move out of the
+trigger's states under the run's policy that is not answered no
+(`outbox/resolution.py`, `_may_move_on`; `Move.policy` `None` for a
+type-bound run). `may_act` answers a type-bound move with the recipient's
+flows in the context asked as the body would decide them
+(`_Possible.any_of`): a flow grant allowing any one of that flow's
+transitions from the content's states makes the type-bound move "depends",
+though no body making that move under the type-bound policy is a transition
+the flow grant allows. So a recipient holding only a flow's grant receives
+the type-bound policy's runs. The test that would expose it: the "quick"
+flow of `tests/test_flow_writes.py` and the type-bound "Review & approve"
+policy for `tests://Note` in "acme"; a recipient holding only
+`flow_grant(["close"], QUICK_URN)` in "acme"; a note in "filling".
+`may_act_on(recipient, note, grants_only=True)` answers the type-bound
+`submit` move `DEPENDS`, though the recipient's PUT of the note to
+`awaiting_approval` or to `approved` is refused (400), and the run of an
+action policy's `only_if_may_act` rule on `enter: filling` in "acme", fired
+by the note's create (a type-bound `__INITIALIZE__`), is sent to them. A
+fix: answer a move under one
+policy with each other policy's transition as the same body makes it (the
+body that makes `submit` under Review makes `park` under Quick), or ask a
+type-bound run's recipients without their flows.
+
+<a id="moves-in-place-origin"></a>
+## moves-in-place-origin: `in_place` takes the first flow as its origin, even when the content is in none of its states
+
+Where no type-bound policy applies in any context of the content,
+`may_act`'s `in_place` (`core/moves.py`, around line 401) takes the first
+flow found as the policy whose in-place transition is known, and asks every
+other flow as the body would decide (`_Possible.any_of`). When the content
+is in none of the first flow's states, its in-place transition is none
+(the edit allows nothing under it), while a flow the content is in has its
+own in-place transition, read only as one of many: the answer is
+"depends" where that flow's in-place grant decides it exactly, and it
+changes with the order the writer's grants are read in. The test that
+would expose it: two flows over `tests://Note`, "Other" (states reading a
+`phase` field the note lacks) and "Review & approve"; a writer holding
+Other's `["age"]` (read first) and Review's `["__SAME_STATE__"]` in "acme";
+a note in "filling": `may_act_on(...).in_place` is `DEPENDS`, though a PUT
+changing only another field is allowed (200), and `YES` with the two roles'
+order swapped. A fix: take as origin the first flow (or type-bound policy)
+the content is in a state of.
+
+<a id="flow-role-write-tooling"></a>
+## flow-role-write-tooling: role writes, and domain changes, are not checked against stranded instances
+
+A role naming a flow (#70), and the assignment of such a role in a new
+context, are scoped-rbac's writes: scrud neither refuses nor reports them
+when they bring a flow into a context holding instances in no state of it
+(spec §5, owner: "tooling later"). Nor does a PUT widening a flow's
+`domain`, or a type added to a family a domain names: only an adoption runs
+the stranded-instance check. Such instances' next writes through the flow's
+grants are refused (the transition is invalid under the flow) until they
+are fixed.
+
+Test: a flow adopting a revision with states `a` and `b`; an instance in
+"acme" in state `c`; assign a role naming the flow in "acme". Nothing
+refuses or reports it, and a PUT of the instance through the role's grant
+is a 403. A tool would list, for each flow, the instances in the contexts
+it is used in that are in no state, or several, of its adopted revision
+(the adoption's scan without the adoption), and could back a role write
+check once scoped-rbac offers a hook (`role-policy-validator-hook`).
+
+<a id="flow-plain-grant-tooling"></a>
+## flow-plain-grant-tooling: nothing finds the plain grants that bypass a flow
+
+A plain grant (no `scrud_workflow` condition) is restricted by no flow
+(#70, owner decision 2): a role holding one on a type in a context where
+another role names a flow moves content into any state, or none, and
+records no flow transition. That is by design; finding such roles is later
+work (spec, "Non-goals").
+
+Test: a flow named by a role in "acme" on `tests://Note`, and another role
+in "acme" with a plain `http.PUT` on `tests://Note`. Nothing reports the
+second role. A tool (a system check, or a management command) would list
+the roles whose plain write grants on a type overlap a context and type
+where a flow is named.
+
+<a id="role-policy-validator-hook"></a>
+## role-policy-validator-hook: role writes cannot refuse a bad flow reference
+
+scoped-rbac 0.14 validates a role definition only by its operators being
+registered (`scoped_rbac/definitions.py`), with no hook for an operator's
+configuration, and the role routes are scoped-rbac's. So a
+`scrud_workflow` grant whose `policy` is malformed, names no policy, a
+type-bound one, or one whose domain does not cover the grant's type, is
+stored; `scrud_django.W023` reports it and the grant fails closed (#70,
+spec §3). An upstream validator hook (scoped-rbac calling a registered
+operator's configuration check on a role write) would let scrud refuse it
+with a 400.
+
+Test: POST a role whose `http.PUT` grant on `tests://Note` is a
+`scrud_workflow` condition with `"policy": "urn:scrud:workflow:x:missing"`
+to scoped-rbac's role route. It is stored (201) today; with the hook it
+would be a 400.
+
+<a id="flow-reference-refusal-reasons"></a>
+## flow-reference-refusal-reasons: a refusal does not say why a grant's flow reference did not apply
+
+Spec §3 (#70): a grant whose `policy` does not resolve, or names a policy
+whose domain does not cover the type, allows nothing, "and the write's
+refusal says why when the writer may read the role". The refusal's
+`reasons` name the flows tried (`core.workflow.flows_tried_reasons`), which
+are only the ones that resolved and cover the type: a reference that did
+not is not named. `scrud_django.W023` reports such references to
+administrators.
+
+Test: a user whose role (which they may GET) has a `scrud_workflow` grant on
+`tests://Note` naming `urn:scrud:workflow:x:missing`; their PUT of a note
+is refused, and its `reasons` say nothing of the reference. A fix would add
+a reason per unresolved reference of the requester's grants, when they may
+read the role (`flows_tried_reasons`, from `requester_flows`' gathering).
+
+<a id="flow-default-references"></a>
+## flow-default-references: settings defaults naming a flow are neither checked nor counted by a delete
+
+`scrud_django.W023` reports bad flow references in stored roles, and a
+delete of a flow is refused while a stored role names it
+(`core.policy_revisions`, `roles_naming`). A settings default
+(`SCOPED_RBAC["POLICY_FOR_AUTHENTICATED"]`, `POLICY_FOR_STAFF`,
+`POLICY_FOR_UNAUTHENTICATED`) naming a flow is code, and is neither: a bad
+reference there fails closed silently, and the flow it names can be
+deleted (#70, ruling T4-c).
+
+Test: `POLICY_FOR_AUTHENTICATED` with a `scrud_workflow` grant naming
+`urn:scrud:workflow:x:missing`: `manage.py check --database default` says
+nothing. Name a stored flow there and DELETE the flow (with no revisions):
+it is deleted (204). A fix: W023 over the defaults too, and the delete
+refusal reading them (`contexts_using` already does).
+
+<a id="flow-run-role-recheck"></a>
+## flow-run-role-recheck: a flow's action run is sent whether or not a role still names the flow
+
+An `ActionRun` from a flow (#70: its trigger names `workflow`) is judged at
+send time under the flow's adopted revision then
+(`outbox.resolution.states_in_context`, `flow_now`): gone, adopting
+nothing, or no longer covering the type, it is skipped as `"no workflow"`.
+It is not asked whether a role assigned in the run's context still names
+the flow, so a run recorded before the role was removed is still sent
+(each recipient still decided by their own GET and, with
+`only_if_may_act`, their own moves).
+
+Test: a flow named by a role in "acme"; a write recording a state rule's
+run under it; delete the role's assignment; `send_actions()` sends the run.
+A fix, if wanted: skip as `"no workflow"` when `contexts_using` of the
+flow no longer reaches the run's context.
+
+<a id="action-policy-domains"></a>
+## action-policy-domains: one action policy for several types
+
+An `ActionPolicy` names one `resource_type` in one context (#63). A
+checklist app whose flows (#70) serve many types and organizations needs a
+copy per type per context to notify on the same flow everywhere. A
+follow-up may reuse the flow's design: a `domain` (type IRIs and family
+prefixes) in place of `resource_type`, and a URN, with the policy applying
+wherever a role names it, or a `policy` filter on a rule naming the flow it
+fires for.
+
+Test (of the wanted behaviour): an action policy with `"domain":
+["https://checklists.example/types/"]` stored in "checklists" fires for a
+write of any type in the family in any organization's context. Today it is
+refused (400: `resource_type` is required).
+
+<a id="workflow-urn-authority"></a>
+## workflow-urn-authority: the URN authority rule is provisional
+
+A workflow URN is `urn:scrud:workflow:<authority>:<name>`, and the
+authority is chosen freely by whoever writes the policy (#70, owner:
+provisional). Two apps choosing the same authority and name conflict when
+installed together (409 at install), and nothing ties an authority to a
+deployment or an organization. The owner may tighten it (a registered
+authority per app, or a domain name), which would refuse URNs accepted
+today.
+
+Test (of a tightened rule): POST a policy with
+`"urn": "urn:scrud:workflow:someone-else:simple"` from an app not owning
+`someone-else`; it is accepted (201) today.
+
+<a id="move-exits-requirements"></a>
+## move-exits-requirements: a move's exits do not say what its transition requires
+
+`may_act`, `may_act_on`, `actionable` and `my-work/mine/` answer from the
+stored content and the user's grants, and evaluate no transition requirement
+(#73), which reads the content the move would propose. So a form offering a
+`submit` cannot show what the move needs until a write is refused for it. Each
+exit could carry its transition's requirement messages (and names), under the
+rule that shows the policy to the asker.
+
+Test (of the wanted behaviour): a flow whose `submit` requires `complete` with
+"Answer every required item before submitting."; `GET my-work/mine/` for an
+assignee of an incomplete instance. The `submit` exit names no requirement
+today; it should carry that message.
+
+<a id="requirement-warning-repeats"></a>
+## requirement-warning-repeats: one write can log an undecidable requirement's warning more than once
+
+`WorkflowPolicy.unmet_requirements` (`scrud_django/workflow.py`) logs its
+WARNING each time it is evaluated, and one write can evaluate a transition's
+requirements several times: once for each grant naming the flow, and again
+when a refusal asks the grants again with the findings in force: the
+grants-only question of `core.workflow._findings_are_why` (asked when a
+narrow check is given) and `refusal_reasons` (a refusal's `reasons`). The
+narrow checks' own question no longer re-evaluates them
+(`authz._not_finding_flows`). On DRF, `IsAuthorized`, the view's narrow
+check, also asks the grants again inside `allowed_on`, with the findings in
+force. The refusal is unaffected (`unmet` has one entry per flow); only the
+log repeats.
+
+Test: a flow whose `submit` requires `complete`, two roles of one writer each
+with an `http.PUT` grant naming it, and a PUT submitting content without
+`complete`, capturing `scrud_django.workflow` with `caplog`. There should be
+one "cannot be decided" record; count them.
+
+<a id="state-unknown-functions"></a>
+## state-unknown-functions: a state condition calling an unknown function is accepted
+
+A workflow state condition is compiled without type checking
+(`WorkflowPolicy.compile_expression`, `scrud_django/workflow.py`), so one
+calling a function the workflow's CEL environment lacks (`changed(s)`, or a
+misspelled `x.startswith('a')`) compiles, fails to evaluate on every content
+and is no match: no content is ever in that state. `W005` and `W022` report
+undeclared properties, not functions. A transition's requirements are
+refused for this when the policy is written (`unknown_functions`, #73);
+states were left as they are, as refusing them now could refuse a stored
+policy that loads today (`scrud_django.E005`).
+
+Test: POST a legacy `WorkflowPolicy` whose state `"open"` is
+`changed(step)`. It is stored (201) today; it should be refused (400
+`workflow-policy-invalid`) naming `changed`, or at least warned of by a
+system check.
+
 # Decided
+
+<a id="action-run-per-flow-source"></a>
+## action-run-per-flow-source: one rule records a run for each policy a transition was taken under
+
+Decision (#70, ruling T7-b): a rule of an `ActionPolicy` records one
+`ActionRun` per source of its trigger in a context: the type-bound policy's
+transition, and each of the writer's flows' (`outbox.triggers`,
+`ContextDecision.flows`). Each is a distinct transition the write made,
+named by its trigger (`workflow`, `revision`), judged at send time under its
+own policy. Merging them would be a design change. The cost: where a
+type-bound policy and a flow (or two flows) both take a transition of one
+name, or enter a state of one name, a rule keyed by it emails each
+recipient once per source. The README says so ("Workflow flows shared
+through roles"); `action-notification-digest` would collapse them.
+
+`tests/test_action_flows.py::test_transition_rule_fires_from_flow` pins a run
+from each policy beside a type-bound one.
 
 <a id="core-allowed-methods-existence-leak"></a>
 ## core-allowed-methods-existence-leak: `core.allowed_methods` takes a loaded item

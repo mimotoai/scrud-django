@@ -39,7 +39,9 @@ def my_work(request, key: str) -> dict:
     move along on their own grants (`scrud_django.core.moves.actionable`,
     ``grants_only``: an exit answered yes or depends), most recently
     modified first, then by key, each with its URL in the serving API,
-    type, states and those exits.
+    type, states and those exits (each its ``name``, target state ``to``,
+    ``answer`` and ``policy``: the URN of the flow it is under, #70, or
+    ``None`` under the type-bound policy or the settings default).
 
     The rows are read in that order in one query across every type, and at
     most ``SCRUD_MY_WORK_MAX_ROWS`` (`max_rows`; default: scoped-rbac's
@@ -96,6 +98,7 @@ def my_work(request, key: str) -> dict:
                             "name": move.name,
                             "to": move.to_state,
                             "answer": move.answer.value,
+                            "policy": move.policy,
                         }
                         for move in moves.exits
                         if move.answer is not Answer.NO

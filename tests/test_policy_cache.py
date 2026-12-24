@@ -96,7 +96,8 @@ def test_two_writes_compile_once_and_an_update_recompiles(compiled):
         HTTP_IF_MATCH=quote_etag(todo.etag),
     )
     assert response.status_code == 200, response.content
-    assert compiled == [policy]
+    # The stored policy has its generated URN.
+    assert compiled == [dict(policy, urn=stored.urn)]
 
     updated = dict(policy, initial_states={"titled": "title != ''"})
     ResourceRegistration.update(
@@ -108,9 +109,10 @@ def test_two_writes_compile_once_and_an_update_recompiles(compiled):
             reverse("todos-list"), {"title": title, "rbac_context": "p"}, format="json"
         )
         assert response.status_code == 201, response.content
-    assert compiled == [updated]
-    assert workflow_policy_for(TODO, "p").policy == updated
-    assert compiled == [updated]
+    # The update omits the URN, so the policy keeps its generated one.
+    assert compiled == [dict(updated, urn=stored.urn)]
+    assert workflow_policy_for(TODO, "p").policy == dict(updated, urn=stored.urn)
+    assert compiled == [dict(updated, urn=stored.urn)]
 
 
 @pytest.mark.django_db

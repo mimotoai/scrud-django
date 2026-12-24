@@ -240,6 +240,36 @@ taken by `core.writes.serialized_policy_save`), and
 `workflow.workflow_policies_for` stays the one lookup, answering a
 revisioned policy by its adopted revision.
 
+A third form, the domain form (#70, README "Workflow flows shared through
+roles"; spec `docs/superpowers/specs/2026-12-16-workflow-policies-by-role-design.md`),
+is a *flow*: a `domain` (type IRIs and family prefixes) in place of
+`resource_type`, revisioned, identified by its URN (`core/urns.py`; the
+content's `urn`, mirrored into the unique `Resource.urn` column by
+`Resource.save`), never found by `workflow_policies_for`: it applies only
+through `scrud_workflow` grants naming it in `policy`.
+`scrud_django/core/flows.py` (read its docstring) is the one place a
+requester's flows are found: `resolve_reference` (a URN or a relative URI
+of any API's `workflow-policies` detail route), `flow_of`, `covers`, and
+`requester_flows`, which reads the requester's role assignments and the
+settings defaults directly (never scoped-rbac's merged policy, which drops
+conditions beside an allow-all node), cached per request; a superuser has
+none. The write check (`core/workflow.py`) computes the transition under
+each flow per context and sets them for the operator
+(`core.authz.checking_flows`; a flow grant's `when` reads that flow's facts,
+`authz.asked_flow`), records `ContextDecision.flows` (`flows_only` entries
+where no type-bound policy applies, whose `policy` is `None`), and
+`core.moves` (`Move.policy`), my-work, the outbox's events
+(`flow_transitions`) and action runs (trigger `workflow`, `revision`) read
+the same flows. A transition's `requires` (#73) is evaluated for a flow in
+`authz._flow_allows` only under `authz.finding_flows`, which the write check
+(`core/workflow.py`) sets and `core.moves` never does; a type-bound policy's
+is asked by `core.workflow.authorize`. In reverse, `roles_naming` and
+`contexts_using` (contexts a role naming a flow is assigned in, or
+`ALL_CONTEXTS`) feed the adoption of a flow's revision (`core.adoption`,
+`domain_types`), the delete refusal, and the checks `scrud_django.W022` (a
+flow's states or transition requirements read a property a domain type's
+schema lacks) and `W023` (a role's bad `policy`).
+
 The operation's facts that grant conditions read (#60) live in
 `scrud_django/core/facts.py` (read its docstring): scoped-rbac's
 `SCOPED_RBAC["REQUEST_FIELDS"]` hook `request_fields`, installed as scoped-rbac's

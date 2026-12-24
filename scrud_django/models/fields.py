@@ -34,3 +34,10 @@ class ContextField(models.CharField):
         if isinstance(value, (bytes, bytearray, memoryview)):
             return bytes(value).decode("utf-8", "surrogatepass")
         return value
+
+
+class UrnField(ContextField):
+    """A URN (`scrud_django.core.urns`), compared exactly on every database,
+    as `ContextField` is (a MySQL or MariaDB collation would take two URNs
+    that differ by case as one, which the unique index would refuse). A URN
+    is ASCII, so its `max_length` in bytes is its length in characters."""
